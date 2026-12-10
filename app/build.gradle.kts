@@ -29,11 +29,33 @@ android {
 
   signingConfigs {
     create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
+      // Read signing credentials from environment variables first, falling back to a local
+      // outside-repo ~/.mintlayer-aio/signing.properties file (KEY=VALUE per line, literal values).
+      val localSigningProps = mutableMapOf<String, String>()
+      val signingPropsFile = File(System.getProperty("user.home"), ".mintlayer-aio/signing.properties")
+      if (signingPropsFile.isFile) {
+        signingPropsFile.readLines(Charsets.UTF_8).forEach { rawLine ->
+          val line = rawLine.trim()
+          if (line.isNotEmpty() && !line.startsWith("#")) {
+            val eqIdx = line.indexOf('=')
+            if (eqIdx > 0) {
+              val key = line.substring(0, eqIdx).trim()
+              val value = line.substring(eqIdx + 1).trim()
+              if (key.isNotEmpty() && value.isNotEmpty()) {
+                localSigningProps[key] = value
+              }
+            }
+          }
+        }
+      }
+      fun resolveSigningProp(name: String): String? =
+        System.getenv(name)?.takeIf { it.isNotBlank() } ?: localSigningProps[name]
+
+      val keystorePath = resolveSigningProp("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
       storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = System.getenv("KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
+      storePassword = resolveSigningProp("STORE_PASSWORD")
+      keyAlias = resolveSigningProp("KEY_ALIAS") ?: "upload"
+      keyPassword = resolveSigningProp("KEY_PASSWORD")
       enableV1Signing = false
       enableV2Signing = true
       enableV3Signing = true
