@@ -1,0 +1,965 @@
+package com.example.poolops
+
+import com.example.util.BoundedLruMap
+import com.example.util.SharedNetworkPool
+import com.example.util.optCleanString
+import com.example.util.readBoundedUtf8
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
+import javax.net.ssl.X509TrustManager
+
+/**
+ * Versioned (`v1`) HTTP + Server-Sent Events (SSE) companion client for `ml-poolops` per
+ * `POOLOPS_INTEROP.md`. Strictly read-only telemetry + portable watchlist sync; never transmits
+ * private keys or wallet secrets.
+ */
+class PoolOpsCompanionClient(
+    private val restClient: OkHttpClient = SharedNetworkPool.baseHttpClient.newBuilder()
+        .connectionSpecs(SharedNetworkPool.tlsOnlyConnectionSpecs)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build(),
+    private val sseClient: OkHttpClient = SharedNetworkPool.baseHttpClient.newBuilder()
+        .connectionSpecs(SharedNetworkPool.tlsOnlyConnectionSpecs)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.SECONDS) // Long-lived SSE stream
+        .callTimeout(0, TimeUnit.SECONDS)
+        .pingInterval(25, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+) {
+    private val broadcastClient: OkHttpClient = restClient.newBuilder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    private val pinnedRestClients = BoundedLruMap<String, OkHttpClient>(maxEntries = 16, registerWithMemoryGuard = false)
+    private val pinnedBroadcastClients = BoundedLruMap<String, OkHttpClient>(maxEntries = 16, registerWithMemoryGuard = false)
+    private val pinnedSseClients = BoundedLruMap<String, OkHttpClient>(maxEntries = 16, registerWithMemoryGuard = false)
+
+    private fun resolveClientForEndpoint(
+        base: OkHttpClient,
+        cache: BoundedLruMap<String, OkHttpClient>,
+        baseUrl: String,
+        rawCertPinSha256: String
+    ): Pair<String, OkHttpClient> {
+        val (normalizedUrl, normalizedPin) = PoolOpsTransportGuard.validatePairingConfig(
+            baseUrl = baseUrl,
+            certFingerprintSha256 = rawCertPinSha256,
+            allowPrivateHttp = false
+        ).getOrThrow()
+        if (normalizedPin.isEmpty()) return normalizedUrl to base
+        val pinned = cache.getOrPut(normalizedPin) {
+            buildPinnedClient(base, normalizedPin)
+        }
+        return normalizedUrl to pinned
+    }
+
+    suspend fun exchangePairingCode(
+        baseUrl: String,
+        sixDigitCode: String,
+        certFingerprintSha256: String = "",
+        allowPrivateHttp: Boolean = false
+    ): Result<ParsedPoolOpsPairingUri> = withContext(Dispatchers.IO) {
+        val cleanCode = sixDigitCode.filter { it.isDigit() }
+        if (cleanCode.length != 6) {
+            return@withContext Result.failure(IllegalArgumentException("Enter the 6-digit code shown on ML-PoolOps."))
+        }
+        val bodyJson = JSONObject().apply { put("code", cleanCode) }.toString()
+        executePairExchange(
+            baseUrl = baseUrl,
+            certFingerprintSha256 = certFingerprintSha256,
+            bodyJson = bodyJson
+        )
+    }
+
+    /**
+     * Exchanges a 3-minute single-use `mlpo_pair_...` QR/URI bootstrap token over pinned HTTPS
+     * for a dedicated per-device `mlpo_live_...` (`read:telemetry`) bearer token.
+     */
+    suspend fun exchangeBootstrapToken(
+        baseUrl: String,
+        bootstrapToken: String,
+        certFingerprintSha256: String = ""
+    ): Result<ParsedPoolOpsPairingUri> = withContext(Dispatchers.IO) {
+        val cleanBootstrap = bootstrapToken.trim()
+        if (cleanBootstrap.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("Bootstrap pairing token is empty."))
+        }
+        val bodyJson = JSONObject().apply {
+            put("bootstrap_token", cleanBootstrap)
+            put("token", cleanBootstrap)
+        }.toString()
+        executePairExchange(
+            baseUrl = baseUrl,
+            certFingerprintSha256 = certFingerprintSha256,
+            bodyJson = bodyJson
+        )
+    }
+
+    private fun executePairExchange(
+        baseUrl: String,
+        certFingerprintSha256: String,
+        bodyJson: String
+    ): Result<ParsedPoolOpsPairingUri> {
+        val validated = PoolOpsTransportGuard.validatePairingConfig(
+            baseUrl = baseUrl,
+            certFingerprintSha256 = certFingerprintSha256,
+            allowPrivateHttp = false
+        )
+        if (validated.isFailure) {
+            return Result.failure(validated.exceptionOrNull()!!)
+        }
+        val (normalizedBaseUrl, requestedPin) = validated.getOrThrow()
+        val url = "$normalizedBaseUrl$API_PREFIX/pair/exchange"
+        return runCatching {
+            val (_, client) = resolveClientForEndpoint(
+                base = broadcastClient,
+                cache = pinnedBroadcastClients,
+                baseUrl = normalizedBaseUrl,
+                rawCertPinSha256 = requestedPin
+            )
+            val req = Request.Builder()
+                .url(url)
+                .header("X-PoolOps-Client", CLIENT_HEADER_VALUE)
+                .header("Accept", "application/json")
+                .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body.readBoundedUtf8(MAX_REST_BODY_BYTES).orEmpty()
+                val obj = runCatching { JSONObject(raw) }.getOrNull()
+                if (!resp.isSuccessful || obj == null || !obj.optBoolean("ok", false)) {
+                    val errMsg = obj?.optCleanString("error")?.takeIf { it.isNotBlank() }
+                        ?: when (resp.code) {
+                            401 -> "Incorrect or expired pairing code / bootstrap token."
+                            429 -> "Too many attempts. Wait 2 minutes and generate a new code on PC."
+                            else -> "Pairing exchange failed (HTTP ${resp.code})."
+                        }
+                    throw PoolOpsServerRejectedException(resp.code, errMsg)
+                }
+                val token = obj.optCleanString("token")
+                val nodeId = obj.optCleanString("node_id")
+                val label = obj.optCleanString("label", nodeId).ifBlank { nodeId }
+                val returnedFpRaw = obj.optCleanString("cert_fingerprint_sha256")
+                    .ifBlank { obj.optCleanString("fp") }
+                if (token.isEmpty() || nodeId.isEmpty()) {
+                    throw IllegalStateException("Incomplete pairing response from ML-PoolOps.")
+                }
+                val returnedFp = PoolOpsTransportGuard.normalizeAndValidateCertFingerprintSha256(returnedFpRaw).getOrThrow()
+                if (requestedPin.isNotEmpty() && returnedFp.isNotEmpty() && !returnedFp.equals(requestedPin, ignoreCase = true)) {
+                    throw CertificateException("Server returned a certificate fingerprint that does not match the pinned TLS fingerprint.")
+                }
+                val peerLeaf = resp.handshake?.peerCertificates?.firstOrNull() as? X509Certificate
+                if (peerLeaf != null) {
+                    peerLeaf.checkValidity()
+                    if (returnedFp.isNotEmpty() && !verifyCertificateSha256Pin(peerLeaf.encoded, returnedFp)) {
+                        throw CertificateException("Server advertised a TLS fingerprint that does not match the live TLS peer certificate.")
+                    }
+                }
+                val effectivePin = requestedPin.ifBlank { returnedFp }
+                ParsedPoolOpsPairingUri(
+                    version = 1,
+                    baseUrl = normalizedBaseUrl,
+                    token = token,
+                    nodeId = nodeId,
+                    label = label,
+                    certFingerprintSha256 = effectivePin
+                )
+            }
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+    }
+
+    suspend fun fetchHealth(
+        config: PoolOpsPairingConfig,
+        bearerToken: String
+    ): Result<PoolOpsHealthSnapshot> = withContext(Dispatchers.IO) {
+        val startNs = System.nanoTime()
+        runCatching {
+            val (normalizedUrl, client) = resolveClientForEndpoint(
+                base = restClient,
+                cache = pinnedRestClients,
+                baseUrl = config.baseUrl,
+                rawCertPinSha256 = config.certFingerprintSha256
+            )
+            val url = "$normalizedUrl$API_PREFIX/health"
+            val req = buildAuthedRequest(url, bearerToken).build()
+            client.newCall(req).execute().use { resp ->
+                val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                when (resp.code) {
+                    in 200..299 -> {
+                        val body = resp.body.readBoundedUtf8(MAX_REST_BODY_BYTES).orEmpty()
+                        parseHealthJson(body, fallbackNodeId = config.nodeId, latencyMs = latencyMs)
+                    }
+                    401 -> throw PoolOpsServerRejectedException(401, "Token unauthorized or revoked (HTTP 401). Re-pair in PoolOps.")
+                    403 -> throw PoolOpsServerRejectedException(403, "Access forbidden by PoolOps (HTTP 403).")
+                    429 -> {
+                        val retry = resp.header("Retry-After")?.let { " Retry after ${it}s." }.orEmpty()
+                        throw PoolOpsServerRejectedException(429, "PoolOps rate limited (HTTP 429).$retry")
+                    }
+                    else -> throw PoolOpsHttpStatusException(resp.code, "PoolOps health check failed (HTTP ${resp.code}).")
+                }
+            }
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+    }
+
+    suspend fun fetchPools(
+        config: PoolOpsPairingConfig,
+        bearerToken: String
+    ): Result<List<PoolOpsPoolSnapshot>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (normalizedUrl, client) = resolveClientForEndpoint(
+                base = restClient,
+                cache = pinnedRestClients,
+                baseUrl = config.baseUrl,
+                rawCertPinSha256 = config.certFingerprintSha256
+            )
+            val url = "$normalizedUrl$API_PREFIX/pools"
+            val req = buildAuthedRequest(url, bearerToken).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    if (resp.code == 401 || resp.code == 403 || resp.code == 429) {
+                        throw PoolOpsServerRejectedException(resp.code, "PoolOps pools fetch rejected (HTTP ${resp.code}).")
+                    }
+                    throw PoolOpsHttpStatusException(resp.code, "PoolOps pools fetch failed (HTTP ${resp.code}).")
+                }
+                val body = resp.body.readBoundedUtf8(MAX_REST_BODY_BYTES).orEmpty()
+                parsePoolsJson(body)
+            }
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+    }
+
+    suspend fun fetchWatchlist(
+        config: PoolOpsPairingConfig,
+        bearerToken: String
+    ): Result<PoolOpsWatchlistBundle> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (normalizedUrl, client) = resolveClientForEndpoint(
+                base = restClient,
+                cache = pinnedRestClients,
+                baseUrl = config.baseUrl,
+                rawCertPinSha256 = config.certFingerprintSha256
+            )
+            val url = "$normalizedUrl$API_PREFIX/watchlist"
+            val req = buildAuthedRequest(url, bearerToken).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    if (resp.code == 401 || resp.code == 403 || resp.code == 429) {
+                        throw PoolOpsServerRejectedException(resp.code, "PoolOps watchlist fetch rejected (HTTP ${resp.code}).")
+                    }
+                    throw PoolOpsHttpStatusException(resp.code, "PoolOps watchlist fetch failed (HTTP ${resp.code}).")
+                }
+                parseWatchlistJson(resp.body.readBoundedUtf8(MAX_REST_BODY_BYTES).orEmpty())
+            }
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+    }
+
+    suspend fun pushWatchlist(
+        config: PoolOpsPairingConfig,
+        bearerToken: String,
+        bundle: PoolOpsWatchlistBundle
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (normalizedUrl, client) = resolveClientForEndpoint(
+                base = restClient,
+                cache = pinnedRestClients,
+                baseUrl = config.baseUrl,
+                rawCertPinSha256 = config.certFingerprintSha256
+            )
+            val url = "$normalizedUrl$API_PREFIX/watchlist/import"
+            val payload = serializeWatchlistJson(bundle).toRequestBody("application/json; charset=utf-8".toMediaType())
+            val req = buildAuthedRequest(url, bearerToken)
+                .post(payload)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    if (resp.code == 401 || resp.code == 403 || resp.code == 429) {
+                        throw PoolOpsServerRejectedException(resp.code, "PoolOps watchlist push rejected (HTTP ${resp.code}).")
+                    }
+                    throw PoolOpsHttpStatusException(resp.code, "PoolOps watchlist push failed (HTTP ${resp.code}).")
+                }
+                true
+            }
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+    }
+
+    /**
+     * Submits a signed cold-decommission transaction hex back to the paired ML-PoolOps server
+     * (`POST /api/poolops/v1/cold-decommission/broadcast`), forwarding `pool_id` / `expectedPoolId`
+     * and the single-use `broadcast_nonce` (both in JSON body and `X-PoolOps-Decommission-Nonce`
+     * header) per Wave 1 cross-app security contract.
+     *
+     * Untrusted `callbackUrlOverride` values are strictly rejected unless they use HTTPS and match
+     * BOTH the paired `config.baseUrl` origin AND exact path `/api/poolops/v1/cold-decommission/broadcast`.
+     * Explicit server rejections (HTTP 400/401/403/409 or `{ ok: false }`) throw
+     * [PoolOpsServerRejectedException] so callers never silently bypass server safety gates.
+     */
+    suspend fun broadcastSignedColdDecommission(
+        config: PoolOpsPairingConfig?,
+        bearerToken: String?,
+        signedTxHex: String,
+        callbackUrlOverride: String = "",
+        expectedPoolId: String = "",
+        broadcastNonce: String = ""
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val cleanHex = signedTxHex.trim().removePrefix("0x").removePrefix("0X")
+        if (cleanHex.length < 20 || cleanHex.length % 2 != 0 || !cleanHex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+            return@withContext Result.failure(IllegalArgumentException("Signed transaction must be valid even-length hex."))
+        }
+        val cleanPoolId = expectedPoolId.trim()
+        val cleanNonce = broadcastNonce.trim()
+        val rawOverride = callbackUrlOverride.trim()
+        val targetUrl = if (rawOverride.isNotEmpty() && !isLoopbackUrl(rawOverride)) {
+            val validatedCb = PoolOpsTransportGuard.validateColdDecommissionCallbackUrl(rawOverride, config)
+            if (validatedCb.isFailure) {
+                return@withContext Result.failure(validatedCb.exceptionOrNull()!!)
+            }
+            validatedCb.getOrThrow()
+        } else {
+            val base = config?.baseUrl?.trimEnd('/').orEmpty()
+            if (base.isEmpty()) "" else "$base$API_PREFIX/cold-decommission/broadcast"
+        }
+        if (targetUrl.isEmpty() || config == null) {
+            return@withContext Result.failure(
+                IllegalStateException("Pair with ML-PoolOps over HTTPS to broadcast via Companion.")
+            )
+        }
+        val shouldAttachBearer = !bearerToken.isNullOrBlank() &&
+            PoolOpsTransportGuard.isSameOrigin(targetUrl, config.baseUrl)
+        runCatching {
+            val (_, client) = resolveClientForEndpoint(
+                base = broadcastClient,
+                cache = pinnedBroadcastClients,
+                baseUrl = targetUrl,
+                rawCertPinSha256 = config.certFingerprintSha256
+            )
+            val payloadJson = JSONObject().apply {
+                put("signed_tx_hex", cleanHex)
+                put("signedTxHex", cleanHex)
+                if (cleanPoolId.isNotEmpty()) {
+                    put("pool_id", cleanPoolId)
+                    put("expectedPoolId", cleanPoolId)
+                }
+                if (cleanNonce.isNotEmpty()) {
+                    put("broadcast_nonce", cleanNonce)
+                }
+            }.toString()
+            val body = payloadJson.toRequestBody("application/json; charset=utf-8".toMediaType())
+            val reqBuilder = if (shouldAttachBearer) {
+                buildAuthedRequest(targetUrl, bearerToken!!)
+            } else {
+                Request.Builder()
+                    .url(targetUrl)
+                    .header("X-PoolOps-Client", CLIENT_HEADER_VALUE)
+                    .header("Accept", "application/json")
+            }
+            if (cleanNonce.isNotEmpty()) {
+                reqBuilder.header(DECOMMISSION_NONCE_HEADER, cleanNonce)
+            }
+            client.newCall(reqBuilder.post(body).build()).execute().use { resp ->
+                val rawResp = resp.body.readBoundedUtf8(MAX_REST_BODY_BYTES).orEmpty()
+                val parsed = runCatching { JSONObject(rawResp) }.getOrNull()
+                if (!resp.isSuccessful) {
+                    val errText = parsed?.optCleanString("error")?.takeIf { it.isNotBlank() }
+                        ?: "Broadcast failed (HTTP ${resp.code})."
+                    if (resp.code == 400 || resp.code == 401 || resp.code == 403 || resp.code == 409) {
+                        throw PoolOpsServerRejectedException(resp.code, errText)
+                    }
+                    throw PoolOpsHttpStatusException(resp.code, errText)
+                }
+                if (parsed != null && !parsed.optBoolean("ok", true)) {
+                    throw PoolOpsServerRejectedException(
+                        resp.code,
+                        parsed.optCleanString("error", "Broadcast rejected by ML-PoolOps.")
+                    )
+                }
+                parsed?.optCleanString("result").orEmpty().ifBlank { "Signed transaction submitted to ML-PoolOps." }
+            }
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+    }
+
+    /**
+     * Opens a single read-only SSE session to `/api/poolops/v1/events/stream` with `Last-Event-ID`
+     * resume support, delivering parsed [PoolOpsSseEvent] frames to [onEvent].
+     */
+    suspend fun streamEventsOnce(
+        config: PoolOpsPairingConfig,
+        bearerToken: String,
+        lastEventId: String?,
+        onEvent: suspend (PoolOpsSseEvent) -> Unit
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (normalizedUrl, client) = resolveClientForEndpoint(
+                base = sseClient,
+                cache = pinnedSseClients,
+                baseUrl = config.baseUrl,
+                rawCertPinSha256 = config.certFingerprintSha256
+            )
+            val base = "$normalizedUrl$API_PREFIX/events/stream?types=$DEFAULT_EVENT_TYPES"
+            val cleanLastId = lastEventId?.trim()?.replace("\r", "")?.replace("\n", "")
+            val url = if (!cleanLastId.isNullOrBlank()) {
+                "$base&since_id=${java.net.URLEncoder.encode(cleanLastId, "UTF-8")}"
+            } else {
+                base
+            }
+            val builder = buildAuthedRequest(url, bearerToken)
+                .header("Accept", "text/event-stream")
+                .header("Cache-Control", "no-cache")
+            if (!cleanLastId.isNullOrBlank()) {
+                builder.header("Last-Event-ID", cleanLastId)
+            }
+            val call = client.newCall(builder.build())
+            val cancelHandle = currentCoroutineContext()[kotlinx.coroutines.Job]?.invokeOnCompletion {
+                call.cancel()
+            }
+            try {
+                call.execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val msg = "SSE stream returned HTTP ${resp.code}"
+                        if (resp.code == 401 || resp.code == 403 || resp.code == 429) {
+                            throw PoolOpsServerRejectedException(resp.code, msg)
+                        }
+                        throw PoolOpsHttpStatusException(resp.code, msg)
+                    }
+                    val stream = resp.body?.byteStream() ?: return@use
+                    BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                        var currentId = ""
+                        var currentEventType = ""
+                        val dataBuf = StringBuilder()
+                        var oversizedFrame = false
+
+                        while (currentCoroutineContext().isActive) {
+                            val line = reader.readLine() ?: break
+                            when {
+                                line.isEmpty() -> {
+                                    if (!oversizedFrame && dataBuf.isNotEmpty()) {
+                                        val parsed = parseSseEventJson(
+                                            rawData = dataBuf.toString(),
+                                            frameId = currentId,
+                                            frameEvent = currentEventType
+                                        )
+                                        if (parsed != null) {
+                                            onEvent(parsed)
+                                        }
+                                    }
+                                    dataBuf.setLength(0)
+                                    oversizedFrame = false
+                                    currentId = ""
+                                    currentEventType = ""
+                                }
+                                line.startsWith(":") -> Unit // Keep-alive comment
+                                line.startsWith("id:") -> currentId = line.removePrefix("id:").trim().take(256)
+                                line.startsWith("event:") -> currentEventType = line.removePrefix("event:").trim().take(128)
+                                line.startsWith("data:") -> {
+                                    if (!oversizedFrame) {
+                                        val payload = line.removePrefix("data:").trim()
+                                        if (dataBuf.length + payload.length + 1 > MAX_SSE_EVENT_BYTES) {
+                                            oversizedFrame = true
+                                            dataBuf.setLength(0)
+                                        } else {
+                                            if (dataBuf.isNotEmpty()) dataBuf.append('\n')
+                                            dataBuf.append(payload)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                cancelHandle?.dispose()
+            }
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+    }
+
+    private fun isLoopbackUrl(url: String): Boolean {
+        val host = runCatching { java.net.URI(url.trim()).host?.lowercase(java.util.Locale.US) }.getOrNull()
+            ?: return false
+        return host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
+    }
+
+    private fun buildAuthedRequest(url: String, bearerToken: String): Request.Builder {
+        return Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer ${bearerToken.trim()}")
+            .header("X-PoolOps-Client", CLIENT_HEADER_VALUE)
+            .header("Accept", "application/json")
+    }
+
+    companion object {
+        const val API_PREFIX = "/api/poolops/v1"
+        const val CLIENT_HEADER_VALUE = "mintlayer-aio-android/2.1.4"
+        const val DECOMMISSION_NONCE_HEADER = "X-PoolOps-Decommission-Nonce"
+        const val MAX_REST_BODY_BYTES = 2 * 1024 * 1024
+        const val MAX_SSE_EVENT_BYTES = 256 * 1024
+        const val DEFAULT_EVENT_TYPES =
+            "pool_decommissioned,pool_margin_changed,pool_cost_changed,delegation_surge,block_produced,node_lag,staking_stopped,mempool_tx_seen"
+
+        fun sha256Hex(bytes: ByteArray): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+            val hexChars = "0123456789abcdef"
+            return buildString(digest.size * 2) {
+                for (b in digest) {
+                    val v = b.toInt() and 0xFF
+                    append(hexChars[v ushr 4])
+                    append(hexChars[v and 0x0F])
+                }
+            }
+        }
+
+        fun verifyCertificateSha256Pin(certEncoded: ByteArray, expectedHexPin: String): Boolean {
+            val normalized = PoolOpsTransportGuard.normalizeAndValidateCertFingerprintSha256(expectedHexPin)
+                .getOrNull()
+                ?.takeIf { it.length == 64 }
+                ?: return false
+            val expectedBytes = ByteArray(32) { i ->
+                normalized.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+            }
+            val actualBytes = MessageDigest.getInstance("SHA-256").digest(certEncoded)
+            return MessageDigest.isEqual(actualBytes, expectedBytes)
+        }
+
+        internal fun createPinnedTrustManager(normalizedHexPin: String): X509TrustManager {
+            val validatedPin = PoolOpsTransportGuard.normalizeAndValidateCertFingerprintSha256(normalizedHexPin).getOrThrow()
+            require(validatedPin.length == 64) { "Pinned TLS trust manager requires a 64-hex SHA-256 fingerprint." }
+            return object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                    throw CertificateException("Client certificate authentication is not supported.")
+                }
+
+                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                    if (chain.isNullOrEmpty()) {
+                        throw CertificateException("Empty server certificate chain from ML-PoolOps.")
+                    }
+                    val leaf = chain[0]
+                    leaf.checkValidity()
+                    if (!verifyCertificateSha256Pin(leaf.encoded, validatedPin)) {
+                        throw CertificateException(
+                            "ML-PoolOps TLS certificate SHA-256 pin mismatch (expected $validatedPin)."
+                        )
+                    }
+                }
+
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            }
+        }
+
+        private fun buildPinnedClient(base: OkHttpClient, normalizedHexPin: String): OkHttpClient {
+            val trustManager = createPinnedTrustManager(normalizedHexPin)
+            val sslContext = SSLContext.getInstance("TLS").apply {
+                init(null, arrayOf(trustManager), SecureRandom())
+            }
+            return base.newBuilder()
+                .sslSocketFactory(sslContext.socketFactory, trustManager)
+                .hostnameVerifier { _, session ->
+                    val peerCerts = runCatching { session.peerCertificates }.getOrNull()
+                    val leaf = peerCerts?.firstOrNull() as? X509Certificate ?: return@hostnameVerifier false
+                    runCatching { leaf.checkValidity() }.isSuccess &&
+                        verifyCertificateSha256Pin(leaf.encoded, normalizedHexPin)
+                }
+                .build()
+        }
+
+        fun parseHealthJson(
+            rawJson: String,
+            fallbackNodeId: String = "",
+            latencyMs: Long = 0L
+        ): PoolOpsHealthSnapshot {
+            val obj = JSONObject(rawJson)
+            val syncObj = obj.optJSONObject("sync")
+            val stakingObj = obj.optJSONObject("staking")
+            val telObj = obj.optJSONObject("telemetry")
+            val isSyncedVal = syncObj?.optBoolean("is_synced", false) ?: false
+            val syncProgressVal = syncObj?.let { s ->
+                if (s.has("sync_progress_pct") && !s.isNull("sync_progress_pct")) {
+                    s.optDouble("sync_progress_pct", if (isSyncedVal) 100.0 else 0.0)
+                        .takeIf { !it.isNaN() } ?: if (isSyncedVal) 100.0 else 0.0
+                } else {
+                    if (isSyncedVal) 100.0 else 0.0
+                }
+            } ?: 0.0
+
+            val parsedTelemetry = telObj?.let { t ->
+                val pulseObj = t.optJSONObject("network_pulse")
+                val yieldObj = t.optJSONObject("fleet_yield")
+                val harvObj = t.optJSONObject("harvest_queue")
+                val rpcObj = t.optJSONObject("rpc_indexer")
+                val safetyObj = t.optJSONObject("pc_safety")
+                val anomaliesArr = t.optJSONArray("anomalies")
+                val anomalies = buildList {
+                    if (anomaliesArr != null) {
+                        for (i in 0 until anomaliesArr.length()) {
+                            val a = anomaliesArr.optJSONObject(i) ?: continue
+                            val title = a.optCleanString("title")
+                            if (title.isEmpty()) continue
+                            add(
+                                PoolOpsAnomalyItem(
+                                    id = a.optCleanString("id", "anom_$i"),
+                                    severity = a.optCleanString("severity", "warning"),
+                                    title = title,
+                                    detail = a.optCleanString("detail"),
+                                    poolId = a.optCleanString("pool_id")
+                                )
+                            )
+                        }
+                    }
+                }
+                fun JSONObject?.optFiniteDouble(key: String, fallback: Double = 0.0): Double {
+                    if (this == null || !has(key) || isNull(key)) return fallback
+                    val v = optDouble(key, fallback)
+                    return if (v.isNaN() || v.isInfinite()) fallback else v
+                }
+                fun JSONObject?.optNullableDouble(key: String): Double? {
+                    if (this == null || !has(key) || isNull(key)) return null
+                    val v = optDouble(key, Double.NaN)
+                    return if (v.isNaN() || v.isInfinite()) null else v
+                }
+                fun JSONObject?.optNullableLong(key: String): Long? {
+                    if (this == null || !has(key) || isNull(key)) return null
+                    return runCatching { getLong(key) }.getOrNull()
+                }
+                fun JSONObject?.optNullableInt(key: String): Int? {
+                    if (this == null || !has(key) || isNull(key)) return null
+                    return runCatching { getInt(key) }.getOrNull()
+                }
+
+                PoolOpsCompanionTelemetry(
+                    nodeDaemonReachable = t.optBoolean("node_daemon_reachable", false),
+                    walletDaemonReachable = t.optBoolean("wallet_daemon_reachable", false),
+                    walletLiquidMl = t.optFiniteDouble("wallet_liquid_ml", 0.0),
+                    walletPendingRewardsMl = t.optFiniteDouble("wallet_pending_rewards_ml", 0.0),
+                    networkPulse = PoolOpsNetworkPulseTelemetry(
+                        currentHeight = pulseObj?.optLong("current_height", 0L) ?: 0L,
+                        targetBlockTimeSec = pulseObj?.optInt("target_block_time_sec", 120) ?: 120,
+                        observedAvgBlockTimeSec = pulseObj.optNullableDouble("observed_avg_block_time_sec"),
+                        lastBlockTimestamp = pulseObj?.optCleanString("last_block_timestamp").orEmpty(),
+                        sampleCount = pulseObj?.optInt("sample_count", 0) ?: 0
+                    ),
+                    fleetYield = PoolOpsFleetYieldTelemetry(
+                        activePoolCount = yieldObj?.optInt("active_pool_count", 0) ?: 0,
+                        totalPledgeMl = yieldObj.optFiniteDouble("total_pledge_ml", 0.0),
+                        totalDelegatedMl = yieldObj.optFiniteDouble("total_delegated_ml", 0.0),
+                        totalFleetStakeMl = yieldObj.optFiniteDouble("total_fleet_stake_ml", 0.0),
+                        blocks24h = yieldObj?.optInt("blocks_24h", 0) ?: 0,
+                        blocks7d = yieldObj?.optInt("blocks_7d", 0) ?: 0,
+                        blocks30d = yieldObj?.optInt("blocks_30d", 0) ?: 0,
+                        estDailyYieldMl = yieldObj.optFiniteDouble("est_daily_yield_ml", 0.0),
+                        estMonthlyYieldMl = yieldObj.optFiniteDouble("est_monthly_yield_ml", 0.0)
+                    ),
+                    harvestQueue = PoolOpsHarvestQueueTelemetry(
+                        eligiblePoolCount = harvObj?.optInt("eligible_pool_count", 0) ?: 0,
+                        nextBatchCount = harvObj?.optInt("next_batch_count", 0) ?: 0,
+                        remainingAfterNextBatch = harvObj?.optInt("remaining_after_next_batch", 0) ?: 0,
+                        inMempoolCooldownCount = harvObj?.optInt("in_mempool_cooldown_count", 0) ?: 0,
+                        maxPerTick = harvObj?.optInt("max_per_tick", 5) ?: 5,
+                        lastHarvestAt = harvObj?.optCleanString("last_harvest_at").orEmpty(),
+                        totalAutoHarvestedMl = harvObj.optFiniteDouble("total_auto_harvested_ml", 0.0),
+                        nextAutopilotSyncInSec = harvObj.optNullableInt("next_autopilot_sync_in_sec")
+                    ),
+                    rpcIndexer = PoolOpsRpcIndexerTelemetry(
+                        walletRpcLastLatencyMs = rpcObj.optNullableLong("wallet_rpc_last_latency_ms"),
+                        walletRpcAvgLatencyMs = rpcObj.optNullableLong("wallet_rpc_avg_latency_ms"),
+                        walletRpcErrorCount = rpcObj?.optInt("wallet_rpc_error_count", 0) ?: 0,
+                        nodeRpcLastLatencyMs = rpcObj.optNullableLong("node_rpc_last_latency_ms"),
+                        indexerFreshPools = rpcObj?.optInt("indexer_fresh_pools", 0) ?: 0,
+                        indexerStalePools = rpcObj?.optInt("indexer_stale_pools", 0) ?: 0,
+                        indexerTotalPools = rpcObj?.optInt("indexer_total_pools", 0) ?: 0,
+                        indexer429Count = rpcObj?.optInt("indexer_429_count", 0) ?: 0,
+                        indexerErrorCount = rpcObj?.optInt("indexer_error_count", 0) ?: 0
+                    ),
+                    pcSafety = PoolOpsPcSafetyTelemetry(
+                        activeTier = safetyObj?.optCleanString("active_tier", "conservative").orEmpty()
+                            .ifBlank { "conservative" },
+                        activePools = safetyObj?.optInt("active_pools", 0) ?: 0,
+                        maxSafePools = safetyObj?.optInt("max_safe_pools", 0) ?: 0,
+                        globalHardCap = safetyObj?.optInt("global_hard_cap", 250) ?: 250,
+                        ramUsedPct = safetyObj.optFiniteDouble("ram_used_pct", 0.0),
+                        ramUsedGb = safetyObj.optFiniteDouble("ram_used_gb", 0.0),
+                        ramTotalGb = safetyObj.optFiniteDouble("ram_total_gb", 0.0),
+                        ramPressureGatePct = safetyObj.optFiniteDouble("ram_pressure_gate_pct", 90.0),
+                        ramPressureBlocked = safetyObj?.optBoolean("ram_pressure_blocked", false) ?: false,
+                        ssdFreeGb = safetyObj.optFiniteDouble("ssd_free_gb", 0.0),
+                        lowDiskBrakeActive = safetyObj?.optBoolean("low_disk_brake_active", false) ?: false,
+                        lowDiskThresholdGb = safetyObj.optFiniteDouble("low_disk_threshold_gb", 5.0)
+                    ),
+                    anomalies = anomalies
+                )
+            }
+
+            val nodeVersionStr = obj.optCleanString("node_version")
+            val networkStr = obj.optCleanString("network", "mainnet")
+            val bestBlockHeightVal = syncObj?.optLong("best_block_height", 0L) ?: 0L
+            val isIbdVal = when {
+                syncObj != null && syncObj.has("is_initial_block_download") && !syncObj.isNull("is_initial_block_download") ->
+                    syncObj.optBoolean("is_initial_block_download", false)
+                obj.has("is_initial_block_download") && !obj.isNull("is_initial_block_download") ->
+                    obj.optBoolean("is_initial_block_download", false)
+                telObj != null && telObj.has("is_initial_block_download") && !telObj.isNull("is_initial_block_download") ->
+                    telObj.optBoolean("is_initial_block_download", false)
+                else -> false
+            }
+
+            // Forward-compatible Core v1.5.0 / Mainnet block 806,500 upgrade readiness parsing
+            val upgradeObj = obj.optJSONObject("upgrade_readiness")
+                ?: obj.optJSONObject("core_upgrade")
+                ?: obj.optJSONObject("consensus_upgrade")
+                ?: telObj?.optJSONObject("upgrade_readiness")
+                ?: telObj?.optJSONObject("core_upgrade")
+            val hasTopLevelUpgradeHint = obj.has("v150_ready") ||
+                obj.has("upgrade_required") ||
+                obj.has("consensus_fork_height")
+            val inferredAtLeastV150 = PoolOpsCoreUpgradeReadiness.isVersionAtLeast(nodeVersionStr, 1, 5, 0)
+            val parsedUpgradeReadiness: PoolOpsCoreUpgradeReadiness? = if (
+                upgradeObj != null || hasTopLevelUpgradeHint || inferredAtLeastV150 != null
+            ) {
+                val targetVer = upgradeObj?.optCleanString("target_version").orEmpty()
+                    .ifBlank { upgradeObj?.optCleanString("required_version").orEmpty() }
+                    .ifBlank { PoolOpsCoreUpgradeReadiness.CORE_V150_TARGET_VERSION }
+                val forkHeight = listOf(
+                    upgradeObj?.optLong("consensus_fork_height", -1L),
+                    upgradeObj?.optLong("activation_height", -1L),
+                    upgradeObj?.optLong("fork_height", -1L),
+                    obj.optLong("consensus_fork_height", -1L).takeIf { obj.has("consensus_fork_height") }
+                ).firstOrNull { it != null && it > 0L } ?: PoolOpsCoreUpgradeReadiness.CORE_V150_MAINNET_FORK_HEIGHT
+                val explicitBlocksRem = listOf(
+                    upgradeObj?.takeIf { it.has("blocks_remaining") && !it.isNull("blocks_remaining") }
+                        ?.optLong("blocks_remaining", -1L),
+                    upgradeObj?.takeIf { it.has("blocks_until_activation") && !it.isNull("blocks_until_activation") }
+                        ?.optLong("blocks_until_activation", -1L)
+                ).firstOrNull { it != null && it >= 0L }
+                val computedBlocksRem = explicitBlocksRem ?: if (bestBlockHeightVal > 0L) {
+                    (forkHeight - bestBlockHeightVal).coerceAtLeast(0L)
+                } else {
+                    null
+                }
+                val isReady = when {
+                    upgradeObj != null && upgradeObj.has("is_ready") && !upgradeObj.isNull("is_ready") ->
+                        upgradeObj.optBoolean("is_ready", false)
+                    upgradeObj != null && upgradeObj.has("node_ready") && !upgradeObj.isNull("node_ready") ->
+                        upgradeObj.optBoolean("node_ready", false)
+                    upgradeObj != null && upgradeObj.has("v150_ready") && !upgradeObj.isNull("v150_ready") ->
+                        upgradeObj.optBoolean("v150_ready", false)
+                    obj.has("v150_ready") && !obj.isNull("v150_ready") ->
+                        obj.optBoolean("v150_ready", false)
+                    inferredAtLeastV150 != null -> inferredAtLeastV150
+                    else -> false
+                }
+                val upgradeReq = when {
+                    upgradeObj != null && upgradeObj.has("upgrade_required") && !upgradeObj.isNull("upgrade_required") ->
+                        upgradeObj.optBoolean("upgrade_required", !isReady)
+                    obj.has("upgrade_required") && !obj.isNull("upgrade_required") ->
+                        obj.optBoolean("upgrade_required", !isReady)
+                    else -> !isReady
+                }
+                val statusLbl = upgradeObj?.optCleanString("status").orEmpty()
+                    .ifBlank { if (isReady) "CORE v$targetVer READY" else "UPGRADE TO v$targetVer REQUIRED" }
+                val warningMsg = upgradeObj?.optCleanString("warning").orEmpty()
+                    .ifBlank { upgradeObj?.optCleanString("message").orEmpty() }
+                PoolOpsCoreUpgradeReadiness(
+                    targetVersion = targetVer,
+                    consensusForkHeight = forkHeight,
+                    blocksRemaining = computedBlocksRem,
+                    isNodeReady = isReady,
+                    upgradeRequired = upgradeReq,
+                    statusLabel = statusLbl,
+                    warningMessage = warningMsg
+                )
+            } else {
+                null
+            }
+
+            return PoolOpsHealthSnapshot(
+                schemaVersion = obj.optInt("schema_version", 1),
+                timestampMs = obj.optLong("timestamp_ms", System.currentTimeMillis()),
+                nodeId = obj.optCleanString("node_id", fallbackNodeId).ifBlank { fallbackNodeId },
+                network = networkStr,
+                nodeVersion = nodeVersionStr,
+                poolopsVersion = obj.optCleanString("poolops_version"),
+                sync = PoolOpsSyncTelemetry(
+                    isSynced = isSyncedVal,
+                    syncProgressPct = syncProgressVal,
+                    isInitialBlockDownload = isIbdVal,
+                    bestBlockHeight = bestBlockHeightVal,
+                    bestBlockId = syncObj?.optCleanString("best_block_id").orEmpty(),
+                    bestBlockTimestampSec = syncObj?.optLong("best_block_timestamp_sec", 0L) ?: 0L,
+                    tipLagSeconds = syncObj?.optLong("tip_lag_seconds", 0L) ?: 0L,
+                    peerCount = syncObj?.optInt("peer_count", 0) ?: 0
+                ),
+                staking = PoolOpsStakingTelemetry(
+                    stakingEnabled = stakingObj?.optBoolean("staking_enabled", false) ?: false,
+                    activePoolsOperated = stakingObj?.optInt("active_pools_operated", 0) ?: 0,
+                    walletLocked = stakingObj?.optBoolean("wallet_locked", false) ?: false,
+                    lastBlockProducedHeight = stakingObj?.optLong("last_block_produced_height", 0L) ?: 0L,
+                    lastBlockProducedAtMs = stakingObj?.optLong("last_block_produced_at_ms", 0L) ?: 0L,
+                    blocksProduced24h = stakingObj?.optInt("blocks_produced_24h", 0) ?: 0,
+                    blocksProduced7d = stakingObj?.optInt("blocks_produced_7d", 0) ?: 0,
+                    blocksProduced30d = stakingObj?.optInt("blocks_produced_30d", 0) ?: 0,
+                    expectedBlocks7d = stakingObj?.optDouble("expected_blocks_7d", 0.0)?.takeIf { it.isFinite() } ?: 0.0,
+                    uptimeSeconds = stakingObj?.optLong("uptime_seconds", 0L) ?: 0L
+                ),
+                status = PoolOpsNodeStatus.fromWire(obj.optCleanString("status", "OFFLINE")),
+                latencyMs = latencyMs,
+                telemetry = parsedTelemetry,
+                upgradeReadiness = parsedUpgradeReadiness
+            )
+        }
+
+        fun parsePoolsJson(rawJson: String): List<PoolOpsPoolSnapshot> {
+            val root = JSONObject(rawJson)
+            val arr = root.optJSONArray("pools") ?: return emptyList()
+            return buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val poolId = o.optCleanString("pool_id")
+                    if (poolId.isEmpty()) continue
+                    val flagsArr = o.optJSONArray("health_flags")
+                    val flags = buildList {
+                        if (flagsArr != null) {
+                            for (j in 0 until flagsArr.length()) {
+                                if (flagsArr.isNull(j)) continue
+                                val f = flagsArr.optString(j, "").trim()
+                                if (f.isNotEmpty() && !f.equals("null", ignoreCase = true)) add(f)
+                            }
+                        }
+                    }
+                    add(
+                        PoolOpsPoolSnapshot(
+                            poolId = poolId,
+                            poolName = o.optCleanString("pool_name", poolId.take(14)),
+                            role = o.optCleanString("role", "OPERATED"),
+                            operatorAddress = o.optCleanString("operator_address"),
+                            decommissionDestination = o.optCleanString("decommission_destination"),
+                            vrfPublicKey = o.optCleanString("vrf_public_key"),
+                            isDecommissioned = o.optBoolean("is_decommissioned", false),
+                            statusLabel = o.optCleanString("status_label"),
+                            totalStakedMl = o.optDouble("total_staked_ml", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                            operatorPledgeMl = o.optDouble("operator_pledge_ml", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                            delegatedBalanceMl = o.optDouble("delegated_balance_ml", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                            marginPercent = o.optDouble("margin_percent", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                            costPerBlockMl = o.optDouble("cost_per_block_ml", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                            effectiveApyPercent = o.optDouble("effective_apy_percent", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                            saturationPercent = o.optDouble("saturation_percent", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                            delegatorCount = o.optInt("delegator_count", 0),
+                            blocksProduced24h = o.optInt("blocks_produced_24h", 0),
+                            blocksProduced7d = o.optInt("blocks_produced_7d", 0),
+                            rewardsEarned24hMl = o.optDouble("rewards_earned_24h_ml", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                            lastParameterChangeHeight = o.optLong("last_parameter_change_height", 0L),
+                            healthFlags = flags
+                        )
+                    )
+                }
+            }
+        }
+
+        fun parseSseEventJson(
+            rawData: String,
+            frameId: String = "",
+            frameEvent: String = ""
+        ): PoolOpsSseEvent? {
+            return runCatching {
+                val o = JSONObject(rawData)
+                val evType = o.optCleanString("event_type", frameEvent.trim())
+                if (evType.isEmpty()) return null
+                val evId = o.optCleanString("event_id", frameId.trim()).ifBlank { "${evType}_${System.currentTimeMillis()}" }
+                PoolOpsSseEvent(
+                    schemaVersion = o.optInt("schema_version", 1),
+                    eventId = evId,
+                    eventType = evType,
+                    severity = o.optCleanString("severity", "INFO"),
+                    timestampMs = o.optLong("timestamp_ms", System.currentTimeMillis()),
+                    poolId = o.optCleanString("pool_id"),
+                    walletAddress = o.optCleanString("wallet_address"),
+                    delegationId = o.optCleanString("delegation_id"),
+                    txHash = o.optCleanString("tx_hash"),
+                    direction = o.optCleanString("direction"),
+                    amountMl = o.optDouble("amount_ml", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                    previousValue = if (o.has("previous_value") && !o.isNull("previous_value")) {
+                        o.optDouble("previous_value", Double.NaN).takeIf { it.isFinite() }
+                    } else null,
+                    newValue = if (o.has("new_value") && !o.isNull("new_value")) {
+                        o.optDouble("new_value", Double.NaN).takeIf { it.isFinite() }
+                    } else null,
+                    title = o.optCleanString("title", evType.replace('_', ' ').uppercase()),
+                    message = o.optCleanString("message")
+                )
+            }.getOrNull()
+        }
+
+        fun parseWatchlistJson(rawJson: String): PoolOpsWatchlistBundle {
+            val root = JSONObject(rawJson)
+            val arr = root.optJSONArray("entries") ?: JSONArray()
+            val entries = buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optCleanString("identifier")
+                    if (id.isEmpty()) continue
+                    add(
+                        PoolOpsWatchlistEntry(
+                            identifier = id,
+                            kind = o.optCleanString("kind", "WALLET_ADDRESS"),
+                            nickname = o.optCleanString("nickname", id.take(14)),
+                            category = o.optCleanString("category", "Staking Pool"),
+                            notes = o.optCleanString("notes"),
+                            alertsEnabled = o.optBoolean("alerts_enabled", true),
+                            minAlertAmountMl = o.optDouble("min_alert_amount_ml", 5_000.0).takeIf { it.isFinite() } ?: 5_000.0
+                        )
+                    )
+                }
+            }
+            return PoolOpsWatchlistBundle(
+                schemaVersion = root.optInt("schema_version", 1),
+                exportedAtMs = root.optLong("exported_at_ms", System.currentTimeMillis()),
+                source = root.optCleanString("source", "ml-poolops"),
+                network = root.optCleanString("network", "mainnet"),
+                entries = entries
+            )
+        }
+
+        fun serializeWatchlistJson(bundle: PoolOpsWatchlistBundle): String {
+            val entriesArr = JSONArray()
+            bundle.entries.forEach { e ->
+                entriesArr.put(
+                    JSONObject().apply {
+                        put("identifier", e.identifier)
+                        put("kind", e.kind)
+                        put("nickname", e.nickname)
+                        put("category", e.category)
+                        put("notes", e.notes)
+                        put("alerts_enabled", e.alertsEnabled)
+                        put("min_alert_amount_ml", e.minAlertAmountMl)
+                    }
+                )
+            }
+            return JSONObject().apply {
+                put("schema_version", bundle.schemaVersion)
+                put("exported_at_ms", bundle.exportedAtMs)
+                put("source", bundle.source)
+                put("network", bundle.network)
+                put("entries", entriesArr)
+            }.toString(2)
+        }
+    }
+}

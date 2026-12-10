@@ -1,0 +1,752 @@
+package com.example.poolops
+
+import android.net.Uri
+import java.net.URI
+import java.util.Locale
+import kotlin.math.roundToInt
+
+open class PoolOpsHttpStatusException(
+    val httpCode: Int,
+    message: String
+) : IllegalStateException(message)
+
+class PoolOpsServerRejectedException(
+    httpCode: Int,
+    message: String
+) : PoolOpsHttpStatusException(httpCode, message)
+
+enum class PoolOpsNodeStatus(val badgeLabel: String) {
+    HEALTHY("HEALTHY"),
+    SYNCING("SYNCING"),
+    DEGRADED("DEGRADED"),
+    STAKING_PAUSED("STAKING PAUSED"),
+    OFFLINE("OFFLINE");
+
+    companion object {
+        fun fromWire(raw: String?): PoolOpsNodeStatus {
+            return when (raw?.trim()?.uppercase(Locale.US)) {
+                "HEALTHY" -> HEALTHY
+                "SYNCING" -> SYNCING
+                "DEGRADED" -> DEGRADED
+                "STAKING_PAUSED", "PAUSED" -> STAKING_PAUSED
+                else -> OFFLINE
+            }
+        }
+    }
+}
+
+data class PoolOpsPairingConfig(
+    val nodeId: String,
+    val label: String,
+    val baseUrl: String,
+    val certFingerprintSha256: String = "",
+    val allowPrivateHttp: Boolean = false,
+    val pairedAtMs: Long = System.currentTimeMillis()
+)
+
+data class ParsedPoolOpsPairingUri(
+    val version: Int,
+    val baseUrl: String,
+    val token: String,
+    val nodeId: String,
+    val label: String,
+    val certFingerprintSha256: String
+) {
+    override fun toString(): String {
+        return "ParsedPoolOpsPairingUri(version=$version, baseUrl=$baseUrl, nodeId=$nodeId, label=$label, token=<REDACTED>)"
+    }
+}
+
+data class PoolOpsTransportValidation(
+    val isValid: Boolean,
+    val normalizedBaseUrl: String = "",
+    val isPrivateHttpOrigin: Boolean = false,
+    val requiresPrivateHttpConfirmation: Boolean = false,
+    val errorMessage: String = ""
+)
+
+data class PoolOpsSyncTelemetry(
+    val isSynced: Boolean = false,
+    val syncProgressPct: Double = 0.0,
+    val isInitialBlockDownload: Boolean = false,
+    val bestBlockHeight: Long = 0L,
+    val bestBlockId: String = "",
+    val bestBlockTimestampSec: Long = 0L,
+    val tipLagSeconds: Long = 0L,
+    val peerCount: Int = 0
+)
+
+data class PoolOpsStakingTelemetry(
+    val stakingEnabled: Boolean = false,
+    val activePoolsOperated: Int = 0,
+    val walletLocked: Boolean = false,
+    val lastBlockProducedHeight: Long = 0L,
+    val lastBlockProducedAtMs: Long = 0L,
+    val blocksProduced24h: Int = 0,
+    val blocksProduced7d: Int = 0,
+    val blocksProduced30d: Int = 0,
+    val expectedBlocks7d: Double = 0.0,
+    val uptimeSeconds: Long = 0L
+)
+
+data class PoolOpsNetworkPulseTelemetry(
+    val currentHeight: Long = 0L,
+    val targetBlockTimeSec: Int = 120,
+    val observedAvgBlockTimeSec: Double? = null,
+    val lastBlockTimestamp: String = "",
+    val sampleCount: Int = 0
+)
+
+data class PoolOpsFleetYieldTelemetry(
+    val activePoolCount: Int = 0,
+    val totalPledgeMl: Double = 0.0,
+    val totalDelegatedMl: Double = 0.0,
+    val totalFleetStakeMl: Double = 0.0,
+    val blocks24h: Int = 0,
+    val blocks7d: Int = 0,
+    val blocks30d: Int = 0,
+    val estDailyYieldMl: Double = 0.0,
+    val estMonthlyYieldMl: Double = 0.0
+)
+
+data class PoolOpsHarvestQueueTelemetry(
+    val eligiblePoolCount: Int = 0,
+    val nextBatchCount: Int = 0,
+    val remainingAfterNextBatch: Int = 0,
+    val inMempoolCooldownCount: Int = 0,
+    val maxPerTick: Int = 5,
+    val lastHarvestAt: String = "",
+    val totalAutoHarvestedMl: Double = 0.0,
+    val nextAutopilotSyncInSec: Int? = null
+)
+
+data class PoolOpsRpcIndexerTelemetry(
+    val walletRpcLastLatencyMs: Long? = null,
+    val walletRpcAvgLatencyMs: Long? = null,
+    val walletRpcErrorCount: Int = 0,
+    val nodeRpcLastLatencyMs: Long? = null,
+    val indexerFreshPools: Int = 0,
+    val indexerStalePools: Int = 0,
+    val indexerTotalPools: Int = 0,
+    val indexer429Count: Int = 0,
+    val indexerErrorCount: Int = 0
+)
+
+data class PoolOpsPcSafetyTelemetry(
+    val activeTier: String = "conservative",
+    val activePools: Int = 0,
+    val maxSafePools: Int = 0,
+    val globalHardCap: Int = 250,
+    val ramUsedPct: Double = 0.0,
+    val ramUsedGb: Double = 0.0,
+    val ramTotalGb: Double = 0.0,
+    val ramPressureGatePct: Double = 90.0,
+    val ramPressureBlocked: Boolean = false,
+    val ssdFreeGb: Double = 0.0,
+    val lowDiskBrakeActive: Boolean = false,
+    val lowDiskThresholdGb: Double = 5.0
+)
+
+data class PoolOpsAnomalyItem(
+    val id: String = "",
+    val severity: String = "warning",
+    val title: String = "",
+    val detail: String = "",
+    val poolId: String = ""
+)
+
+data class PoolOpsCompanionTelemetry(
+    val nodeDaemonReachable: Boolean = false,
+    val walletDaemonReachable: Boolean = false,
+    val walletLiquidMl: Double = 0.0,
+    val walletPendingRewardsMl: Double = 0.0,
+    val networkPulse: PoolOpsNetworkPulseTelemetry = PoolOpsNetworkPulseTelemetry(),
+    val fleetYield: PoolOpsFleetYieldTelemetry = PoolOpsFleetYieldTelemetry(),
+    val harvestQueue: PoolOpsHarvestQueueTelemetry = PoolOpsHarvestQueueTelemetry(),
+    val rpcIndexer: PoolOpsRpcIndexerTelemetry = PoolOpsRpcIndexerTelemetry(),
+    val pcSafety: PoolOpsPcSafetyTelemetry = PoolOpsPcSafetyTelemetry(),
+    val anomalies: List<PoolOpsAnomalyItem> = emptyList()
+)
+
+data class PoolOpsCoreUpgradeReadiness(
+    val targetVersion: String = "1.5.0",
+    val consensusForkHeight: Long = 806_500L,
+    val blocksRemaining: Long? = null,
+    val isNodeReady: Boolean = false,
+    val upgradeRequired: Boolean = false,
+    val statusLabel: String = "",
+    val warningMessage: String = ""
+) {
+    companion object {
+        const val CORE_V150_TARGET_VERSION = "1.5.0"
+        const val CORE_V150_MAINNET_FORK_HEIGHT = 806_500L
+
+        /**
+         * Semver comparator for Mintlayer Core `node_version` strings (e.g. `"1.5.0"`, `"v1.5.0"`, `"1.5.0-rc1"`).
+         * Returns `null` when the version string cannot be parsed cleanly.
+         */
+        fun isVersionAtLeast(
+            rawVersion: String?,
+            minMajor: Int = 1,
+            minMinor: Int = 5,
+            minPatch: Int = 0
+        ): Boolean? {
+            val clean = rawVersion?.trim().orEmpty()
+                .removePrefix("v")
+                .removePrefix("V")
+                .substringBefore('-')
+                .substringBefore('+')
+                .substringBefore(' ')
+            if (clean.isEmpty()) return null
+            val parts = clean.split('.')
+            if (parts.size < 2) return null
+            val major = parts[0].toIntOrNull() ?: return null
+            val minor = parts[1].toIntOrNull() ?: return null
+            val patch = parts.getOrNull(2)?.toIntOrNull() ?: 0
+            if (major != minMajor) return major > minMajor
+            if (minor != minMinor) return minor > minMinor
+            return patch >= minPatch
+        }
+    }
+}
+
+data class PoolOpsHealthSnapshot(
+    val schemaVersion: Int = 1,
+    val timestampMs: Long = System.currentTimeMillis(),
+    val nodeId: String = "",
+    val network: String = "mainnet",
+    val nodeVersion: String = "",
+    val poolopsVersion: String = "",
+    val sync: PoolOpsSyncTelemetry = PoolOpsSyncTelemetry(),
+    val staking: PoolOpsStakingTelemetry = PoolOpsStakingTelemetry(),
+    val status: PoolOpsNodeStatus = PoolOpsNodeStatus.OFFLINE,
+    val latencyMs: Long = 0L,
+    val errorNote: String = "",
+    val telemetry: PoolOpsCompanionTelemetry? = null,
+    val upgradeReadiness: PoolOpsCoreUpgradeReadiness? = null
+)
+
+data class PoolOpsPoolSnapshot(
+    val poolId: String,
+    val poolName: String,
+    val role: String = "OPERATED", // OPERATED | WATCHED
+    val operatorAddress: String = "",
+    val decommissionDestination: String = "",
+    val vrfPublicKey: String = "",
+    val isDecommissioned: Boolean = false,
+    val statusLabel: String = "",
+    val totalStakedMl: Double = 0.0,
+    val operatorPledgeMl: Double = 0.0,
+    val delegatedBalanceMl: Double = 0.0,
+    val marginPercent: Double = 0.0,
+    val costPerBlockMl: Double = 0.0,
+    val effectiveApyPercent: Double = 0.0,
+    val saturationPercent: Double = 0.0,
+    val delegatorCount: Int = 0,
+    val blocksProduced24h: Int = 0,
+    val blocksProduced7d: Int = 0,
+    val rewardsEarned24hMl: Double = 0.0,
+    val lastParameterChangeHeight: Long = 0L,
+    val healthFlags: List<String> = emptyList()
+)
+
+data class PoolOpsSseEvent(
+    val schemaVersion: Int = 1,
+    val eventId: String,
+    val eventType: String,
+    val severity: String = "INFO", // CRITICAL | HIGH | MEDIUM | INFO
+    val timestampMs: Long = System.currentTimeMillis(),
+    val poolId: String = "",
+    val walletAddress: String = "",
+    val delegationId: String = "",
+    val txHash: String = "",
+    val direction: String = "",
+    val amountMl: Double = 0.0,
+    val previousValue: Double? = null,
+    val newValue: Double? = null,
+    val title: String = "",
+    val message: String = ""
+) {
+    /**
+     * Deterministic canonical deduplication key per POOLOPS_INTEROP.md Section 5 so companion
+     * SSE alerts and standalone public `/api/v2/pool` watchdog alerts never duplicate.
+     */
+    fun canonicalDedupeKey(): String {
+        val cleanPool = poolId.trim().lowercase(Locale.US)
+        val cleanTx = txHash.trim().lowercase(Locale.US)
+        return when (eventType.trim().lowercase(Locale.US)) {
+            "pool_decommissioned" -> "pool_decomm_$cleanPool"
+            "pool_margin_changed" -> {
+                val safeVal = (newValue?.takeIf { it.isFinite() } ?: 0.0).coerceIn(-10_000.0, 10_000.0)
+                val bps = (safeVal * 100.0).roundToInt()
+                "pool_margin_${cleanPool}_$bps"
+            }
+            "pool_cost_changed" -> {
+                val safeVal = (newValue?.takeIf { it.isFinite() } ?: 0.0).coerceIn(-100_000_000.0, 100_000_000.0)
+                val tenths = (safeVal * 10.0).roundToInt()
+                "pool_cost_${cleanPool}_$tenths"
+            }
+            "delegation_surge" -> {
+                val safeAmt = amountMl.takeIf { it.isFinite() }?.coerceIn(0.0, 1_000_000_000_000.0) ?: 0.0
+                val bucket = cleanTx.ifBlank { "${(safeAmt / 1_000.0).roundToInt()}k_${timestampMs / 300_000L}" }
+                "pool_dlg_${cleanPool}_$bucket"
+            }
+            "mempool_tx_seen" -> "mempool_$cleanTx"
+            else -> "poolops_${eventId.ifBlank { "${eventType}_$timestampMs" }}"
+        }
+    }
+}
+
+data class PoolOpsWatchlistEntry(
+    val identifier: String,
+    val kind: String = "WALLET_ADDRESS", // STAKING_POOL | WALLET_ADDRESS | DELEGATION
+    val nickname: String = "",
+    val category: String = "Staking Pool",
+    val notes: String = "",
+    val alertsEnabled: Boolean = true,
+    val minAlertAmountMl: Double = 5_000.0
+)
+
+data class PoolOpsWatchlistBundle(
+    val schemaVersion: Int = 1,
+    val exportedAtMs: Long = System.currentTimeMillis(),
+    val source: String = "mintlayer-aio",
+    val network: String = "mainnet",
+    val entries: List<PoolOpsWatchlistEntry> = emptyList()
+)
+
+/**
+ * Enforces strict Zero-Exposure HTTPS Transport policy for ML-PoolOps Companion:
+ *  - Cleartext `http://` is UNCONDITIONALLY BLOCKED everywhere (public internet, RFC1918 LAN,
+ *    Tailscale CGNAT, and loopback) to prevent LAN MitM and roaming RFC1918 bearer-token leakage.
+ *  - `https://` is required for all companion URLs, with no credentials (`userInfo`), query,
+ *    fragment, or path traversal (`..`).
+ *  - Self-signed LAN / private-IP / Tailscale-IP HTTPS endpoints MUST include a 64-hex SHA-256
+ *    leaf certificate fingerprint pin (`fp=sha256:<64-hex>`). CA-trusted Tailscale MagicDNS
+ *    (`https://<host>.ts.net`) and public CA-signed HTTPS hostnames verify via system trust roots
+ *    (and additionally enforce `fp` whenever provided).
+ */
+object PoolOpsTransportGuard {
+
+    fun validateBaseUrl(rawUrl: String, allowPrivateHttp: Boolean = false): PoolOpsTransportValidation {
+        val trimmed = rawUrl.trim().trimEnd('/')
+        if (trimmed.isEmpty()) {
+            return PoolOpsTransportValidation(false, errorMessage = "Enter a PoolOps HTTPS server URL.")
+        }
+        if (trimmed.any { it.isISOControl() || it.isWhitespace() }) {
+            return PoolOpsTransportValidation(false, errorMessage = "URL must not contain spaces or control characters.")
+        }
+        val parsed = runCatching { URI(trimmed) }.getOrNull()
+            ?: return PoolOpsTransportValidation(false, errorMessage = "Invalid URL syntax.")
+        if (parsed.rawUserInfo != null ||
+            parsed.rawAuthority?.contains('@') == true ||
+            !parsed.rawQuery.isNullOrEmpty() ||
+            !parsed.rawFragment.isNullOrEmpty()
+        ) {
+            return PoolOpsTransportValidation(
+                isValid = false,
+                errorMessage = "PoolOps base URL must not include credentials, query parameters, or fragments."
+            )
+        }
+        val rawPath = parsed.rawPath.orEmpty()
+        if (rawPath.contains("..")) {
+            return PoolOpsTransportValidation(false, errorMessage = "PoolOps base URL must not contain path traversal segments.")
+        }
+        val scheme = parsed.scheme?.lowercase(Locale.US).orEmpty()
+        val host = parsed.host?.lowercase(Locale.US).orEmpty()
+        if (host.isEmpty()) {
+            return PoolOpsTransportValidation(false, errorMessage = "URL must include a hostname or IP address.")
+        }
+        if (parsed.port != -1 && parsed.port !in 1..65535) {
+            return PoolOpsTransportValidation(false, errorMessage = "URL port must be between 1 and 65535.")
+        }
+        if (scheme == "https") {
+            return PoolOpsTransportValidation(
+                isValid = true,
+                normalizedBaseUrl = trimmed,
+                isPrivateHttpOrigin = false,
+                requiresPrivateHttpConfirmation = false
+            )
+        }
+        if (scheme == "http") {
+            val isPrivate = isPrivateOrTailscaleHost(host)
+            return PoolOpsTransportValidation(
+                isValid = false,
+                normalizedBaseUrl = trimmed,
+                isPrivateHttpOrigin = isPrivate,
+                requiresPrivateHttpConfirmation = false,
+                errorMessage = "Cleartext HTTP is blocked (including LAN/Tailscale). Use HTTPS with a SHA-256 certificate fingerprint (fp) or Tailscale HTTPS (https://*.ts.net)."
+            )
+        }
+        return PoolOpsTransportValidation(
+            isValid = false,
+            errorMessage = "Unsupported URL scheme '$scheme'. Only https:// is permitted."
+        )
+    }
+
+    /**
+     * Returns true when [baseUrl] targets a LAN/private/Tailscale/loopback IP literal or `.local`/`.lan`
+     * host that serves a self-signed TLS certificate and therefore MUST be pinned by SHA-256 leaf fingerprint.
+     * Tailscale MagicDNS (`https://<host>.ts.net`) uses CA-signed TLS certificates and does not require a pin
+     * (though an explicit `fp` is still enforced when provided).
+     */
+    fun requiresCertPin(baseUrl: String): Boolean {
+        val parsed = runCatching { URI(baseUrl.trim()) }.getOrNull() ?: return true
+        val host = parsed.host?.trim()?.removeSurrounding("[", "]")?.lowercase(Locale.US).orEmpty()
+        if (host.isEmpty()) return true
+        if (host.endsWith(".ts.net")) return false
+        if (isIpv4Literal(host) || host.contains(':')) return true
+        return isPrivateOrTailscaleHost(host)
+    }
+
+    /**
+     * Enforces complete HTTPS + certificate-pinning policy for pairing, storage, and requests:
+     *  - Rejects all cleartext `http://` URLs (even if `allowPrivateHttp` was passed).
+     *  - Normalizes and validates `fp` when present.
+     *  - Fails closed when a self-signed LAN / private-IP / IP-literal endpoint omits `fp`.
+     */
+    fun validatePairingConfig(
+        baseUrl: String,
+        certFingerprintSha256: String,
+        allowPrivateHttp: Boolean = false
+    ): Result<Pair<String, String>> {
+        val transport = validateBaseUrl(baseUrl, allowPrivateHttp = false)
+        if (!transport.isValid) {
+            return Result.failure(IllegalArgumentException(transport.errorMessage))
+        }
+        val normalizedPin = normalizeAndValidateCertFingerprintSha256(certFingerprintSha256)
+            .getOrElse { return Result.failure(it) }
+        if (requiresCertPin(transport.normalizedBaseUrl) && normalizedPin.isEmpty()) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "LAN / private-IP HTTPS connections require a 64-hex SHA-256 TLS certificate fingerprint (fp). " +
+                        "Scan the ML-PoolOps QR code or paste its certificate fingerprint."
+                )
+            )
+        }
+        return Result.success(transport.normalizedBaseUrl to normalizedPin)
+    }
+
+    private fun isIpv4Literal(host: String): Boolean {
+        val parts = host.split('.')
+        return parts.size == 4 && parts.all { p -> p.isNotEmpty() && p.all(Char::isDigit) && p.toIntOrNull()?.let { it in 0..255 } == true }
+    }
+
+    private fun isPrivateOrReservedIpv4(a: Int, b: Int): Boolean {
+        if (a == 0) return true // 0.0.0.0/8 ("this host")
+        if (a == 127) return true // Loopback 127.0.0.0/8
+        if (a == 10) return true // RFC1918 10.0.0.0/8
+        if (a == 192 && b == 168) return true // RFC1918 192.168.0.0/16
+        if (a == 172 && b in 16..31) return true // RFC1918 172.16.0.0/12
+        if (a == 100 && b in 64..127) return true // Tailscale CGNAT 100.64.0.0/10
+        if (a == 169 && b == 254) return true // Link-local 169.254.0.0/16
+        if (a in 224..255) return true // Multicast / reserved
+        return false
+    }
+
+    fun isPrivateOrTailscaleHost(host: String): Boolean {
+        val clean = host.trim().removeSurrounding("[", "]").substringBefore('%').lowercase(Locale.US)
+        if (clean == "localhost" ||
+            clean == "::1" ||
+            clean == "::" ||
+            clean == "0:0:0:0:0:0:0:1" ||
+            clean == "0:0:0:0:0:0:0:0" ||
+            clean.endsWith(".local") ||
+            clean.endsWith(".ts.net") ||
+            clean.endsWith(".lan")
+        ) {
+            return true
+        }
+        if (clean.contains(':')) {
+            // Handle IPv4-mapped IPv6 addresses (e.g. ::ffff:192.168.1.1 or ::ffff:c0a8:0101)
+            val mappedIdx = clean.indexOf(":ffff:")
+            if (mappedIdx >= 0) {
+                val tail = clean.substring(mappedIdx + 6)
+                val dotted = tail.split('.')
+                if (dotted.size == 4 && dotted.all { p -> p.toIntOrNull()?.let { it in 0..255 } == true }) {
+                    return isPrivateOrReservedIpv4(dotted[0].toInt(), dotted[1].toInt())
+                }
+                val hexPair = tail.split(':')
+                if (hexPair.size == 2 && hexPair.all { it.length in 1..4 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }) {
+                    val hi = hexPair[0].toInt(16)
+                    val a = (hi ushr 8) and 0xFF
+                    val b = hi and 0xFF
+                    return isPrivateOrReservedIpv4(a, b)
+                }
+            }
+            // Exact first-hextet parsing so fc1::1 (= 0fc1::1) and fd1::1 (= 0fd1::1) are NOT
+            // misclassified as RFC4193 fc00::/7 ULA (first byte 0xFC or 0xFD -> 0xFC00..0xFDFF).
+            val firstGroup = clean.substringBefore(':')
+            if (firstGroup.length in 1..4 && firstGroup.all { c -> c in '0'..'9' || c in 'a'..'f' }) {
+                val g0 = firstGroup.toInt(16)
+                val firstByte = (g0 ushr 8) and 0xFF
+                if (firstByte == 0xFC || firstByte == 0xFD) return true // RFC4193 IPv6 ULA fc00::/7
+                if (g0 in 0xFE80..0xFEBF) return true // IPv6 link-local fe80::/10
+                if (g0 in 0xFF00..0xFFFF) return true // IPv6 multicast ff00::/8
+            }
+            // Also detect expanded or leading-zero loopback/unspecified IPv6 literals (e.g. 0::1, ::0001)
+            // without misclassifying non-loopback addresses like `1::` (`0001:0000:...`).
+            val rawGroups = clean.split(':')
+            val nonEmptyGroups = rawGroups.filter { it.isNotEmpty() }
+            if (nonEmptyGroups.isEmpty() ||
+                nonEmptyGroups.all { g -> g.length <= 4 && g.all { it == '0' } }
+            ) {
+                return true
+            }
+            if (!clean.endsWith(":") &&
+                rawGroups.dropLast(1).all { g -> g.isEmpty() || (g.length <= 4 && g.all { it == '0' }) } &&
+                rawGroups.last().let { last -> last.length in 1..4 && last.all { c -> c in '0'..'9' || c in 'a'..'f' } && last.toInt(16) == 1 }
+            ) {
+                return true
+            }
+            return false
+        }
+        val ipv4Parts = clean.split('.')
+        if (ipv4Parts.size == 4 && ipv4Parts.all { part -> part.toIntOrNull()?.let { it in 0..255 } == true }) {
+            return isPrivateOrReservedIpv4(ipv4Parts[0].toInt(), ipv4Parts[1].toInt())
+        }
+        return false
+    }
+
+    /**
+     * Validates and canonicalizes an optional leaf-certificate SHA-256 fingerprint (`fp`).
+     * Empty/blank returns `Result.success("")` (no pin configured). Non-blank values must contain
+     * exactly 64 hexadecimal characters (after stripping optional `sha256:` prefix and `:`/`-`/spaces).
+     */
+    fun normalizeAndValidateCertFingerprintSha256(raw: String?): Result<String> {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return Result.success("")
+        val withoutPrefix = when {
+            trimmed.startsWith("sha256:", ignoreCase = true) -> trimmed.substring(7)
+            trimmed.startsWith("sha-256:", ignoreCase = true) -> trimmed.substring(8)
+            else -> trimmed
+        }
+        val cleaned = withoutPrefix.filter { !it.isWhitespace() && it != ':' && it != '-' }
+        if (cleaned.length != 64 || !cleaned.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Invalid TLS certificate SHA-256 fingerprint: expected 64 hex characters."
+                )
+            )
+        }
+        return Result.success(cleaned.lowercase(Locale.US))
+    }
+
+    fun isSameOrigin(urlA: String, urlB: String): Boolean {
+        val a = runCatching { URI(urlA.trim()) }.getOrNull() ?: return false
+        val b = runCatching { URI(urlB.trim()) }.getOrNull() ?: return false
+        val schemeA = a.scheme?.lowercase(Locale.US) ?: return false
+        val schemeB = b.scheme?.lowercase(Locale.US) ?: return false
+        val hostA = a.host?.lowercase(Locale.US) ?: return false
+        val hostB = b.host?.lowercase(Locale.US) ?: return false
+        val portA = if (a.port != -1) a.port else if (schemeA == "https") 443 else 80
+        val portB = if (b.port != -1) b.port else if (schemeB == "https") 443 else 80
+        return schemeA == schemeB && hostA == hostB && portA == portB
+    }
+
+    /**
+     * Enforces strict cold-decommission callback origin & endpoint pinning: an untrusted deep-link
+     * or QR `callback_url` is ONLY accepted when paired AND matching the exact paired PoolOps
+     * origin AND normalized path `/api/poolops/v1/cold-decommission/broadcast`.
+     */
+    fun validateColdDecommissionCallbackUrl(
+        callbackUrl: String,
+        pairedConfig: PoolOpsPairingConfig?
+    ): Result<String> {
+        val clean = callbackUrl.trim()
+        if (clean.isEmpty()) return Result.success("")
+        if (pairedConfig == null || pairedConfig.baseUrl.isBlank()) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Untrusted callback_url rejected: pair with ML-PoolOps first so callback origin can be verified."
+                )
+            )
+        }
+        val parsed = runCatching { URI(clean) }.getOrNull()
+            ?: return Result.failure(IllegalArgumentException("Malformed callback_url syntax."))
+        if (!parsed.scheme.equals("https", ignoreCase = true)) {
+            return Result.failure(IllegalArgumentException("Callback URL must use HTTPS."))
+        }
+        if (parsed.rawUserInfo != null ||
+            parsed.rawAuthority?.contains('@') == true ||
+            !parsed.rawQuery.isNullOrEmpty() ||
+            !parsed.rawFragment.isNullOrEmpty()
+        ) {
+            return Result.failure(IllegalArgumentException("Callback URL must not include credentials, query, or fragment."))
+        }
+        if (!isSameOrigin(clean, pairedConfig.baseUrl)) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Callback URL origin does not match paired ML-PoolOps server (${pairedConfig.baseUrl})."
+                )
+            )
+        }
+        val normalizedPath = parsed.normalize().path.orEmpty().trimEnd('/')
+        if (normalizedPath != "/api/poolops/v1/cold-decommission/broadcast") {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Callback URL path '$normalizedPath' is not /api/poolops/v1/cold-decommission/broadcast."
+                )
+            )
+        }
+        return Result.success(clean.trimEnd('/'))
+    }
+}
+
+object PoolOpsPairingUriParser {
+    private const val MAX_URI_LENGTH = 8_192
+
+    fun parse(rawUri: String): Result<ParsedPoolOpsPairingUri> {
+        val clean = rawUri.trim()
+        if (clean.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Pairing URI is empty."))
+        }
+        if (clean.length > MAX_URI_LENGTH) {
+            return Result.failure(IllegalArgumentException("Pairing URI exceeds maximum allowed length."))
+        }
+        val uri = runCatching { Uri.parse(clean) }.getOrNull()
+            ?: return Result.failure(IllegalArgumentException("Malformed pairing URI."))
+
+        val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
+        val host = uri.host?.lowercase(Locale.US).orEmpty()
+        if (scheme !in setOf("mlsurveillance", "mintlayeraio") || host != "pair-poolops") {
+            return Result.failure(
+                IllegalArgumentException("Expected mlsurveillance://pair-poolops?... pairing URI.")
+            )
+        }
+
+        val version = uri.getQueryParameter("v")?.toIntOrNull() ?: 0
+        if (version != 1) {
+            return Result.failure(IllegalArgumentException("Unsupported PoolOps pairing version: $version (expected v=1)."))
+        }
+
+        val baseUrl = uri.getQueryParameter("base_url")?.trim().orEmpty().trimEnd('/')
+        val token = uri.getQueryParameter("token")?.trim().orEmpty()
+        val nodeId = uri.getQueryParameter("node_id")?.trim().orEmpty()
+        val fp = uri.getQueryParameter("fp")?.trim().orEmpty()
+        val label = uri.getQueryParameter("label")?.trim().orEmpty().ifBlank { nodeId }
+
+        if (baseUrl.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Missing required base_url parameter."))
+        }
+        if (token.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Missing required token parameter."))
+        }
+        if (nodeId.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Missing required node_id parameter."))
+        }
+
+        val (validatedBaseUrl, normalizedFp) = PoolOpsTransportGuard.validatePairingConfig(
+            baseUrl = baseUrl,
+            certFingerprintSha256 = fp,
+            allowPrivateHttp = false
+        ).getOrElse { err ->
+            return Result.failure(err)
+        }
+
+        return Result.success(
+            ParsedPoolOpsPairingUri(
+                version = version,
+                baseUrl = validatedBaseUrl,
+                token = token,
+                nodeId = nodeId,
+                label = label,
+                certFingerprintSha256 = normalizedFp
+            )
+        )
+    }
+}
+
+data class ParsedColdDecommissionUri(
+    val version: Int = 1,
+    val poolId: String,
+    val outputAddress: String,
+    val unsignedHex: String,
+    val callbackUrl: String = "",
+    val broadcastNonce: String = ""
+) {
+    override fun toString(): String {
+        return "ParsedColdDecommissionUri(version=$version, poolId=$poolId, outputAddress=$outputAddress, " +
+            "unsignedHexLen=${unsignedHex.length}, callbackUrl=$callbackUrl, " +
+            "broadcastNonce=${if (broadcastNonce.isNotBlank()) "<REDACTED>" else ""})"
+    }
+}
+
+object PoolOpsColdDecommissionUriParser {
+    private const val MAX_URI_LENGTH = 16_384
+    private val HEX_REGEX = Regex("^[0-9a-fA-F]+$")
+    private val NONCE_REGEX = Regex("^[0-9a-fA-F]{16,128}$")
+    private val POOL_ID_REGEX = Regex("^mpool1[a-z0-9]{4,110}$", RegexOption.IGNORE_CASE)
+    private val MTC_ADDR_REGEX = Regex("^mtc1[a-z0-9]{6,110}$", RegexOption.IGNORE_CASE)
+
+    fun parse(rawUri: String): Result<ParsedColdDecommissionUri> {
+        val clean = rawUri.trim()
+        if (clean.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Cold decommission URI is empty."))
+        }
+        if (clean.length > MAX_URI_LENGTH) {
+            return Result.failure(IllegalArgumentException("Cold decommission URI exceeds maximum allowed length."))
+        }
+        val uri = runCatching { Uri.parse(clean) }.getOrNull()
+            ?: return Result.failure(IllegalArgumentException("Malformed cold decommission URI."))
+
+        val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
+        val host = uri.host?.lowercase(Locale.US).orEmpty()
+        if (scheme !in setOf("mintlayeraio", "mlsurveillance") || host != "sign-cold-decommission") {
+            return Result.failure(
+                IllegalArgumentException("Expected mintlayeraio://sign-cold-decommission?... URI.")
+            )
+        }
+
+        val version = uri.getQueryParameter("v")?.toIntOrNull() ?: 1
+        if (version != 1) {
+            return Result.failure(
+                IllegalArgumentException("Unsupported cold decommission URI version: $version (expected v=1).")
+            )
+        }
+
+        val poolId = uri.getQueryParameter("pool_id")?.trim().orEmpty()
+        val outputAddress = uri.getQueryParameter("output_address")?.trim().orEmpty()
+        val unsignedHex = uri.getQueryParameter("unsigned_hex")?.trim().orEmpty().removePrefix("0x").removePrefix("0X")
+        val callbackUrl = uri.getQueryParameter("callback_url")?.trim().orEmpty()
+        val broadcastNonce = uri.getQueryParameter("nonce")?.trim().orEmpty()
+            .ifBlank { uri.getQueryParameter("broadcast_nonce")?.trim().orEmpty() }
+
+        if (poolId.isEmpty() || !POOL_ID_REGEX.matches(poolId)) {
+            return Result.failure(IllegalArgumentException("Invalid or missing Mainnet mpool1... pool_id parameter."))
+        }
+        if (outputAddress.isNotEmpty() && !MTC_ADDR_REGEX.matches(outputAddress)) {
+            return Result.failure(IllegalArgumentException("Invalid Mainnet mtc1... output_address parameter."))
+        }
+        if (callbackUrl.isNotEmpty()) {
+            val cbUri = runCatching { URI(callbackUrl) }.getOrNull()
+            if (cbUri == null ||
+                !cbUri.scheme.equals("https", ignoreCase = true) ||
+                cbUri.rawUserInfo != null ||
+                cbUri.rawAuthority?.contains('@') == true ||
+                !cbUri.rawQuery.isNullOrEmpty() ||
+                !cbUri.rawFragment.isNullOrEmpty() ||
+                callbackUrl.any { it.isISOControl() || it.isWhitespace() }
+            ) {
+                return Result.failure(IllegalArgumentException("Invalid callback_url parameter: HTTPS without query/fragment/credentials required."))
+            }
+        }
+        if (broadcastNonce.isNotEmpty() && !NONCE_REGEX.matches(broadcastNonce)) {
+            return Result.failure(IllegalArgumentException("Invalid broadcast nonce format."))
+        }
+        if (unsignedHex.length < 20 || unsignedHex.length % 2 != 0 || !HEX_REGEX.matches(unsignedHex)) {
+            return Result.failure(IllegalArgumentException("unsigned_hex must be a valid even-length hex transaction string."))
+        }
+
+        return Result.success(
+            ParsedColdDecommissionUri(
+                version = version,
+                poolId = poolId,
+                outputAddress = outputAddress,
+                unsignedHex = unsignedHex,
+                callbackUrl = callbackUrl,
+                broadcastNonce = broadcastNonce
+            )
+        )
+    }
+}

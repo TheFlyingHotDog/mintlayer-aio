@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Hexagonal outer vault frame + bold geometric M prism for Android 13+ Themed Icons -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,23 L78,37 L78,71 L54,85 L30,71 L30,37 Z M54,29.5 L35.5,40.2 L35.5,67.8 L54,78.5 L72.5,67.8 L72.5,40.2 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M34,39 L40,39 L54,53 L68,39 L74,39 L74,69 L67.5,69 L67.5,49 L54,62 L40.5,49 L40.5,69 L34,69 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,50 L59,53 L59,59 L54,62 L49,59 L49,53 Z" />
+</vector>

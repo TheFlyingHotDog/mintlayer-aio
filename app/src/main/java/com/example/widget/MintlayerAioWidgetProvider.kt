@@ -1,0 +1,969 @@
+package com.example.widget
+
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.util.TypedValue
+import android.view.View
+import android.widget.RemoteViews
+import com.example.MainActivity
+import com.example.R
+import com.example.data.local.AppPrivacyAndLockStore
+import com.example.poolops.PoolOpsCompanionClient
+import com.example.poolops.PoolOpsHealthSnapshot
+import com.example.poolops.PoolOpsNodeStatus
+import com.example.poolops.PoolOpsVaultStore
+import com.example.util.SharedNetworkPool
+import com.example.util.readBoundedUtf8
+import com.example.wallet.NonCustodialSnapshotCacheStore
+import com.example.wallet.NonCustodialVaultProfile
+import com.example.wallet.WalletVaultManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+data class MintlayerWidgetSnapshot(
+    val mlPriceUsd: Double = 0.0,
+    val mlChange24hPct: Double = 0.0,
+    val btcPriceUsd: Double = 0.0,
+    val poolOpsLabel: String = "",
+    val poolOpsStatus: String = "",
+    val updatedAtMs: Long = 0L,
+    // Basic 1: Node & Sync Health
+    val nodeDaemonReachable: Boolean = false,
+    val walletDaemonReachable: Boolean = false,
+    val syncProgressPct: Double = 0.0,
+    val isInitialBlockDownload: Boolean = false,
+    val peerCount: Int = 0,
+    val uptimeSeconds: Long = 0L,
+    val walletLocked: Boolean = false,
+    // Basic 2: Wallet & Staking Overview
+    val walletLiquidMl: Double = 0.0,
+    val walletStakedMl: Double = 0.0,
+    val walletUnbondingMl: Double = 0.0,
+    val walletPendingRewardsMl: Double = 0.0,
+    val stakingActive: Boolean = false,
+    val activePoolsOperated: Int = 0,
+    // Basic 3: Network Pulse
+    val chainHeight: Long = 0L,
+    val targetBlockTimeSec: Int = 120,
+    val observedAvgBlockTimeSec: Double = 0.0,
+    val lastBlockTimestampMs: Long = 0L,
+    // PoolOps 1: Fleet Yield & Block Production
+    val fleetTotalPledgeMl: Double = 0.0,
+    val fleetTotalDelegatedMl: Double = 0.0,
+    val fleetTotalStakeMl: Double = 0.0,
+    val blocks24h: Int = 0,
+    val blocks7d: Int = 0,
+    val blocks30d: Int = 0,
+    val estDailyYieldMl: Double = 0.0,
+    val estMonthlyYieldMl: Double = 0.0,
+    // PoolOps 2: Autopilot & Harvest Queue
+    val harvestEligibleCount: Int = 0,
+    val harvestNextBatchCount: Int = 0,
+    val harvestMaxPerTick: Int = 5,
+    val harvestCooldownCount: Int = 0,
+    val lastHarvestAtMs: Long = 0L,
+    val totalAutoHarvestedMl: Double = 0.0,
+    // PoolOps 3: RPC & Indexer Telemetry
+    val walletRpcLastLatencyMs: Long = -1L,
+    val walletRpcAvgLatencyMs: Long = -1L,
+    val walletRpcErrorCount: Int = 0,
+    val indexerFreshPools: Int = 0,
+    val indexerStalePools: Int = 0,
+    val indexerTotalPools: Int = 0,
+    val indexer429Count: Int = 0,
+    val indexerErrorCount: Int = 0,
+    // PoolOps 4: PC Safety & Scaling Headroom
+    val pcSafetyTier: String = "",
+    val pcSafetyActivePools: Int = 0,
+    val pcSafetyMaxSafePools: Int = 0,
+    val pcSafetyRamUsedPct: Double = 0.0,
+    val pcSafetyRamGatePct: Double = 90.0,
+    val pcSafetyRamBlocked: Boolean = false,
+    val pcSafetySsdFreeGb: Double = 0.0,
+    val pcSafetyDiskBrakeActive: Boolean = false,
+    val pcSafetyDiskThresholdGb: Double = 5.0,
+    // PoolOps 5: Fleet Alerts & Anomalies
+    val anomalyCount: Int = 0,
+    val anomalyCriticalCount: Int = 0,
+    val topAnomalyTitle: String = "",
+    val topAnomalyDetail: String = ""
+)
+
+object MintlayerAioWidgetStore {
+    private const val PREFS_NAME = "mintlayer_aio_widget_v1"
+    private const val KEY_ML_PRICE = "ml_price_usd"
+    private const val KEY_ML_CHANGE = "ml_change_24h"
+    private const val KEY_BTC_PRICE = "btc_price_usd"
+    private const val KEY_POOLOPS_LABEL = "poolops_label"
+    private const val KEY_POOLOPS_STATUS = "poolops_status"
+    private const val KEY_UPDATED_AT = "updated_at_ms"
+    private const val KEY_EXT_JSON = "extended_telemetry_v2_json"
+
+    @Synchronized
+    fun load(context: Context): MintlayerWidgetSnapshot {
+        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val ext = runCatching {
+            sp.getString(KEY_EXT_JSON, null)?.takeIf { it.isNotBlank() }?.let { JSONObject(it) }
+        }.getOrNull()
+
+        return MintlayerWidgetSnapshot(
+            mlPriceUsd = Double.fromBits(sp.getLong(KEY_ML_PRICE, 0.0.toRawBits())),
+            mlChange24hPct = Double.fromBits(sp.getLong(KEY_ML_CHANGE, 0.0.toRawBits())),
+            btcPriceUsd = Double.fromBits(sp.getLong(KEY_BTC_PRICE, 0.0.toRawBits())),
+            poolOpsLabel = sp.getString(KEY_POOLOPS_LABEL, "").orEmpty(),
+            poolOpsStatus = sp.getString(KEY_POOLOPS_STATUS, "").orEmpty(),
+            updatedAtMs = sp.getLong(KEY_UPDATED_AT, 0L),
+            nodeDaemonReachable = ext?.optBoolean("node_up", false) ?: false,
+            walletDaemonReachable = ext?.optBoolean("wallet_up", false) ?: false,
+            syncProgressPct = ext?.optDouble("sync_pct", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
+            isInitialBlockDownload = ext?.optBoolean("ibd", false) ?: false,
+            peerCount = ext?.optInt("peers", 0) ?: 0,
+            uptimeSeconds = ext?.optLong("uptime_s", 0L) ?: 0L,
+            walletLocked = ext?.optBoolean("w_locked", false) ?: false,
+            walletLiquidMl = ext?.optDouble("w_liq", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
+            walletStakedMl = ext?.optDouble("w_stk", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
+            walletUnbondingMl = ext?.optDouble("w_unb", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
+            walletPendingRewardsMl = ext?.optDouble("w_rew", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
+            stakingActive = ext?.optBoolean("stk_act", false) ?: false,
+            activePoolsOperated = ext?.optInt("act_pools", 0) ?: 0,
+            chainHeight = ext?.optLong("height", 0L) ?: 0L,
+            targetBlockTimeSec = ext?.optInt("blk_tgt", 120) ?: 120,
+            observedAvgBlockTimeSec = ext?.optDouble("blk_avg", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
+            lastBlockTimestampMs = ext?.optLong("blk_ts", 0L) ?: 0L,
+            fleetTotalPledgeMl = ext?.optDouble("fl_pl", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
+            fleetTotalDelegatedMl = ext?.optDouble("fl_dlg", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
+            fleetTotalStakeMl = ext?.optDouble("fl_tot", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
+            blocks24h = ext?.optInt("b24", 0) ?: 0,
+            blocks7d = ext?.optInt("b7", 0) ?: 0,
+            blocks30d = ext?.optInt("b30", 0) ?: 0,
+            estDailyYieldMl = ext?.optDouble("y_day", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
+            estMonthlyYieldMl = ext?.optDouble("y_mo", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
+            harvestEligibleCount = ext?.optInt("h_elig", 0) ?: 0,
+            harvestNextBatchCount = ext?.optInt("h_next", 0) ?: 0,
+            harvestMaxPerTick = ext?.optInt("h_max", 5) ?: 5,
+            harvestCooldownCount = ext?.optInt("h_cd", 0) ?: 0,
+            lastHarvestAtMs = ext?.optLong("h_ts", 0L) ?: 0L,
+            totalAutoHarvestedMl = ext?.optDouble("h_tot", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
+            walletRpcLastLatencyMs = ext?.optLong("rpc_last", -1L) ?: -1L,
+            walletRpcAvgLatencyMs = ext?.optLong("rpc_avg", -1L) ?: -1L,
+            walletRpcErrorCount = ext?.optInt("rpc_err", 0) ?: 0,
+            indexerFreshPools = ext?.optInt("idx_fr", 0) ?: 0,
+            indexerStalePools = ext?.optInt("idx_st", 0) ?: 0,
+            indexerTotalPools = ext?.optInt("idx_tot", 0) ?: 0,
+            indexer429Count = ext?.optInt("idx_429", 0) ?: 0,
+            indexerErrorCount = ext?.optInt("idx_err", 0) ?: 0,
+            pcSafetyTier = ext?.optString("sf_tier", "").orEmpty(),
+            pcSafetyActivePools = ext?.optInt("sf_act", 0) ?: 0,
+            pcSafetyMaxSafePools = ext?.optInt("sf_cap", 0) ?: 0,
+            pcSafetyRamUsedPct = ext?.optDouble("sf_ram", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
+            pcSafetyRamGatePct = ext?.optDouble("sf_gate", 90.0)?.takeIf { !it.isNaN() } ?: 90.0,
+            pcSafetyRamBlocked = ext?.optBoolean("sf_rblk", false) ?: false,
+            pcSafetySsdFreeGb = ext?.optDouble("sf_ssd", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
+            pcSafetyDiskBrakeActive = ext?.optBoolean("sf_dblk", false) ?: false,
+            pcSafetyDiskThresholdGb = ext?.optDouble("sf_dthr", 5.0)?.takeIf { !it.isNaN() } ?: 5.0,
+            anomalyCount = ext?.optInt("an_cnt", 0) ?: 0,
+            anomalyCriticalCount = ext?.optInt("an_crit", 0) ?: 0,
+            topAnomalyTitle = ext?.optString("an_title", "").orEmpty(),
+            topAnomalyDetail = ext?.optString("an_det", "").orEmpty()
+        )
+    }
+
+    @Synchronized
+    fun save(context: Context, snapshot: MintlayerWidgetSnapshot) {
+        val ext = JSONObject().apply {
+            put("node_up", snapshot.nodeDaemonReachable)
+            put("wallet_up", snapshot.walletDaemonReachable)
+            put("sync_pct", snapshot.syncProgressPct)
+            put("ibd", snapshot.isInitialBlockDownload)
+            put("peers", snapshot.peerCount)
+            put("uptime_s", snapshot.uptimeSeconds)
+            put("w_locked", snapshot.walletLocked)
+            put("w_liq", snapshot.walletLiquidMl)
+            put("w_stk", snapshot.walletStakedMl)
+            put("w_unb", snapshot.walletUnbondingMl)
+            put("w_rew", snapshot.walletPendingRewardsMl)
+            put("stk_act", snapshot.stakingActive)
+            put("act_pools", snapshot.activePoolsOperated)
+            put("height", snapshot.chainHeight)
+            put("blk_tgt", snapshot.targetBlockTimeSec)
+            put("blk_avg", snapshot.observedAvgBlockTimeSec)
+            put("blk_ts", snapshot.lastBlockTimestampMs)
+            put("fl_pl", snapshot.fleetTotalPledgeMl)
+            put("fl_dlg", snapshot.fleetTotalDelegatedMl)
+            put("fl_tot", snapshot.fleetTotalStakeMl)
+            put("b24", snapshot.blocks24h)
+            put("b7", snapshot.blocks7d)
+            put("b30", snapshot.blocks30d)
+            put("y_day", snapshot.estDailyYieldMl)
+            put("y_mo", snapshot.estMonthlyYieldMl)
+            put("h_elig", snapshot.harvestEligibleCount)
+            put("h_next", snapshot.harvestNextBatchCount)
+            put("h_max", snapshot.harvestMaxPerTick)
+            put("h_cd", snapshot.harvestCooldownCount)
+            put("h_ts", snapshot.lastHarvestAtMs)
+            put("h_tot", snapshot.totalAutoHarvestedMl)
+            put("rpc_last", snapshot.walletRpcLastLatencyMs)
+            put("rpc_avg", snapshot.walletRpcAvgLatencyMs)
+            put("rpc_err", snapshot.walletRpcErrorCount)
+            put("idx_fr", snapshot.indexerFreshPools)
+            put("idx_st", snapshot.indexerStalePools)
+            put("idx_tot", snapshot.indexerTotalPools)
+            put("idx_429", snapshot.indexer429Count)
+            put("idx_err", snapshot.indexerErrorCount)
+            put("sf_tier", snapshot.pcSafetyTier)
+            put("sf_act", snapshot.pcSafetyActivePools)
+            put("sf_cap", snapshot.pcSafetyMaxSafePools)
+            put("sf_ram", snapshot.pcSafetyRamUsedPct)
+            put("sf_gate", snapshot.pcSafetyRamGatePct)
+            put("sf_rblk", snapshot.pcSafetyRamBlocked)
+            put("sf_ssd", snapshot.pcSafetySsdFreeGb)
+            put("sf_dblk", snapshot.pcSafetyDiskBrakeActive)
+            put("sf_dthr", snapshot.pcSafetyDiskThresholdGb)
+            put("an_cnt", snapshot.anomalyCount)
+            put("an_crit", snapshot.anomalyCriticalCount)
+            put("an_title", snapshot.topAnomalyTitle)
+            put("an_det", snapshot.topAnomalyDetail)
+        }
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_ML_PRICE, snapshot.mlPriceUsd.toRawBits())
+            .putLong(KEY_ML_CHANGE, snapshot.mlChange24hPct.toRawBits())
+            .putLong(KEY_BTC_PRICE, snapshot.btcPriceUsd.toRawBits())
+            .putString(KEY_POOLOPS_LABEL, snapshot.poolOpsLabel)
+            .putString(KEY_POOLOPS_STATUS, snapshot.poolOpsStatus)
+            .putLong(KEY_UPDATED_AT, snapshot.updatedAtMs)
+            .putString(KEY_EXT_JSON, ext.toString())
+            .apply()
+    }
+}
+
+/**
+ * Modular Android Home-Screen Widget (Basic Pulse & Staking default preset; reconfigurable to
+ * Basic, PoolOps, or Custom section layout with zero extra polling loops).
+ */
+class MintlayerAioWidgetProvider : AppWidgetProvider() {
+
+    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        val snap = MintlayerAioWidgetStore.load(context)
+        appWidgetIds.forEach { id ->
+            renderWidget(context, appWidgetManager, id, snap)
+        }
+        triggerAsyncLiveFetch(context, goAsyncSafe = { runCatching { goAsync() }.getOrNull() })
+    }
+
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle
+    ) {
+        super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
+        val snap = MintlayerAioWidgetStore.load(context)
+        renderModularWidget(
+            context = context,
+            appWidgetManager = appWidgetManager,
+            appWidgetId = appWidgetId,
+            snap = snap,
+            isPoolOpsLayout = false,
+            optionsOverride = newOptions
+        )
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        super.onDeleted(context, appWidgetIds)
+        appWidgetIds.forEach { id -> MintlayerWidgetConfigStore.delete(context, id) }
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        // P2-10: Exported AppWidgetProvider strictly ignores custom refresh broadcasts from external apps;
+        // manual widget taps route exclusively through the internal exported="false" MintlayerWidgetRefreshReceiver.
+        if (intent.action == ACTION_REFRESH_WIDGET) return
+        super.onReceive(context, intent)
+    }
+
+    companion object {
+        const val ACTION_REFRESH_WIDGET = "com.example.widget.ACTION_REFRESH_MINTLAYER_AIO"
+        private const val ATOMS_PER_ML = 100_000_000_000.0
+        internal const val REFRESH_BROADCAST_COOLDOWN_MS = 20_000L
+        private const val MAX_WIDGET_HTTP_BODY_BYTES = 256 * 1024
+        private val lastManualRefreshMs = AtomicLong(0L)
+        private val fetchInFlight = AtomicBoolean(false)
+        private val BLOCK_ID_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
+
+        /**
+         * Canonical widget privacy gate (P1-12): sensitive financial figures and operational counts
+         * are redacted whenever EITHER Hide Balances (Privacy Mode) OR Biometric/PIN App Lock is ON.
+         */
+        internal fun isSensitiveWidgetDataMasked(context: Context): Boolean {
+            return AppPrivacyAndLockStore.isHideBalancesEnabled(context) ||
+                AppPrivacyAndLockStore.isAppLockEnabled(context)
+        }
+
+        internal fun shouldAcceptRefreshBroadcast(nowMs: Long = System.currentTimeMillis()): Boolean {
+            val prev = lastManualRefreshMs.get()
+            if (prev > 0L && nowMs - prev < REFRESH_BROADCAST_COOLDOWN_MS) return false
+            return lastManualRefreshMs.compareAndSet(prev, nowMs)
+        }
+
+        internal fun resetRefreshThrottleForTests() {
+            lastManualRefreshMs.set(0L)
+        }
+
+        internal fun triggerAsyncLiveFetch(
+            context: Context,
+            goAsyncSafe: () -> PendingResult?
+        ) {
+            if (!fetchInFlight.compareAndSet(false, true)) return
+            val pendingResult = goAsyncSafe()
+            val appCtx = context.applicationContext
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                try {
+                    kotlinx.coroutines.withTimeoutOrNull(9_000L) {
+                        var working = MintlayerAioWidgetStore.load(appCtx)
+
+                        // 0. Pull cached watch-only local wallet balances (zero network, zero Keystore unlock)
+                        runCatching {
+                            val activeId = WalletVaultManager(appCtx).getActiveAccountId()
+                                ?: NonCustodialVaultProfile.DEFAULT_VAULT_ACCOUNT_ID
+                            NonCustodialSnapshotCacheStore.loadMlSnapshot(appCtx, activeId)?.let { cachedMl ->
+                                val liq = cachedMl.spendableMlAtoms.toDouble() / ATOMS_PER_ML
+                                val stk = cachedMl.stakedMlAtoms.toDouble() / ATOMS_PER_ML
+                                val unb = cachedMl.unbondingLockedMlAtoms.toDouble() / ATOMS_PER_ML
+                                working = working.copy(
+                                    walletLiquidMl = liq,
+                                    walletStakedMl = stk,
+                                    walletUnbondingMl = unb,
+                                    chainHeight = maxOf(working.chainHeight, cachedMl.chainTipHeight),
+                                    stakingActive = working.stakingActive || stk > 0.0
+                                )
+                            }
+                        }
+
+                        // 1. Live CoinGecko ML + BTC USD price (single bounded HTTP call)
+                        var mlPx = working.mlPriceUsd
+                        var mlChg = working.mlChange24hPct
+                        var btcPx = working.btcPriceUsd
+                        val fastHttp = SharedNetworkPool.baseHttpClient.newBuilder()
+                            .connectTimeout(4, TimeUnit.SECONDS)
+                            .readTimeout(4, TimeUnit.SECONDS)
+                            .callTimeout(5, TimeUnit.SECONDS)
+                            .build()
+                        runCatching {
+                            val req = Request.Builder()
+                                .url("https://api.coingecko.com/api/v3/simple/price?ids=mintlayer,bitcoin&vs_currencies=usd&include_24hr_change=true")
+                                .header("Accept", "application/json")
+                                .build()
+                            fastHttp.newCall(req).execute().use { resp ->
+                                if (resp.isSuccessful) {
+                                    val root = JSONObject(resp.body.readBoundedUtf8(MAX_WIDGET_HTTP_BODY_BYTES).orEmpty())
+                                    root.optJSONObject("mintlayer")?.let { mlObj ->
+                                        val px = mlObj.optDouble("usd", 0.0)
+                                        if (px > 0.0) mlPx = px
+                                        val chg = mlObj.optDouble("usd_24h_change", mlChg)
+                                        if (!chg.isNaN()) mlChg = chg
+                                    }
+                                    root.optJSONObject("bitcoin")?.let { btcObj ->
+                                        val px = btcObj.optDouble("usd", 0.0)
+                                        if (px > 0.0) btcPx = px
+                                    }
+                                }
+                            }
+                        }
+                        if (mlPx <= 0.0) {
+                            runCatching {
+                                val dexPx = com.example.data.local.AppDatabase.getDatabase(appCtx)
+                                    .discoveredVenueDao()
+                                    .getAllSnapshot()
+                                    .firstOrNull { it.lastPriceUsd > 0.0 }
+                                    ?.lastPriceUsd
+                                if (dexPx != null && dexPx > 0.0) mlPx = dexPx
+                            }
+                        }
+                        working = working.copy(
+                            mlPriceUsd = mlPx,
+                            mlChange24hPct = mlChg,
+                            btcPriceUsd = btcPx
+                        )
+
+                        // 2. Single paired ML-PoolOps /api/poolops/v1/health call (carries ALL PoolOps telemetry)
+                        var gotPairedPulse = false
+                        runCatching {
+                            val vault = PoolOpsVaultStore(appCtx)
+                            val cfg = vault.loadConfig()
+                            val token = vault.loadDecryptedToken()
+                            if (cfg != null && !token.isNullOrBlank()) {
+                                val label = cfg.label.ifBlank { cfg.nodeId }
+                                val healthRes = PoolOpsCompanionClient().fetchHealth(cfg, token)
+                                healthRes.onSuccess { health ->
+                                    working = mergePoolOpsHealth(working, label, health)
+                                    gotPairedPulse = health.sync.bestBlockHeight > 0L
+                                }.onFailure {
+                                    working = working.copy(
+                                        poolOpsLabel = label,
+                                        poolOpsStatus = PoolOpsNodeStatus.OFFLINE.badgeLabel,
+                                        nodeDaemonReachable = false,
+                                        walletDaemonReachable = false
+                                    )
+                                }
+                            } else if (cfg == null) {
+                                working = clearPoolOpsFields(working)
+                            }
+                        }
+
+                        // 3. Standalone Basic Network Pulse fallback: single Mainnet API v2 /chain/tip call
+                        if (!gotPairedPulse) {
+                            runCatching {
+                                val tipReq = Request.Builder()
+                                    .url("https://api-server.mintlayer.org/api/v2/chain/tip")
+                                    .header("Accept", "application/json")
+                                    .build()
+                                fastHttp.newCall(tipReq).execute().use { resp ->
+                                    if (resp.isSuccessful) {
+                                        val tip = JSONObject(resp.body.readBoundedUtf8(MAX_WIDGET_HTTP_BODY_BYTES).orEmpty())
+                                        val tipHeight = tip.optLong("block_height", 0L)
+                                        val blockId = tip.optString("block_id", "").trim()
+                                        var blockTsMs = working.lastBlockTimestampMs
+                                        if (BLOCK_ID_HEX_REGEX.matches(blockId) && tipHeight > working.chainHeight) {
+                                            runCatching {
+                                                val blkUrl = "https://api-server.mintlayer.org/api/v2/block"
+                                                    .toHttpUrl()
+                                                    .newBuilder()
+                                                    .addPathSegment(blockId)
+                                                    .build()
+                                                val blkReq = Request.Builder()
+                                                    .url(blkUrl)
+                                                    .header("Accept", "application/json")
+                                                    .build()
+                                                fastHttp.newCall(blkReq).execute().use { bResp ->
+                                                    if (bResp.isSuccessful) {
+                                                        val bObj = JSONObject(bResp.body.readBoundedUtf8(MAX_WIDGET_HTTP_BODY_BYTES).orEmpty())
+                                                        val hdr = bObj.optJSONObject("header")
+                                                        val tsObj = hdr?.optJSONObject("timestamp")
+                                                        val tsSec = tsObj?.optLong("timestamp", 0L)
+                                                            ?: hdr?.optLong("timestamp", 0L)
+                                                            ?: 0L
+                                                        if (tsSec > 0L) blockTsMs = tsSec * 1000L
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (tipHeight > 0L) {
+                                            working = working.copy(
+                                                chainHeight = tipHeight,
+                                                lastBlockTimestampMs = blockTsMs
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        val finalSnap = working.copy(updatedAtMs = System.currentTimeMillis())
+                        MintlayerAioWidgetStore.save(appCtx, finalSnap)
+                        pushToAllWidgets(appCtx, finalSnap)
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    fetchInFlight.set(false)
+                    runCatching { pendingResult?.finish() }
+                }
+            }
+        }
+
+        fun updateSnapshotAndBroadcast(
+            context: Context,
+            mlPriceUsd: Double? = null,
+            mlChange24hPct: Double? = null,
+            btcPriceUsd: Double? = null,
+            poolOpsLabel: String? = null,
+            poolOpsStatus: String? = null,
+            walletLiquidMl: Double? = null,
+            walletStakedMl: Double? = null,
+            walletUnbondingMl: Double? = null,
+            walletPendingRewardsMl: Double? = null,
+            stakingActive: Boolean? = null,
+            chainHeight: Long? = null,
+            lastBlockTimestampMs: Long? = null,
+            poolOpsHealth: PoolOpsHealthSnapshot? = null,
+            clearPoolOps: Boolean = false
+        ) {
+            val appCtx = context.applicationContext
+            var next = MintlayerAioWidgetStore.load(appCtx)
+            next = next.copy(
+                mlPriceUsd = mlPriceUsd?.takeIf { it > 0.0 } ?: next.mlPriceUsd,
+                mlChange24hPct = mlChange24hPct ?: next.mlChange24hPct,
+                btcPriceUsd = btcPriceUsd?.takeIf { it > 0.0 } ?: next.btcPriceUsd,
+                walletLiquidMl = walletLiquidMl ?: next.walletLiquidMl,
+                walletStakedMl = walletStakedMl ?: next.walletStakedMl,
+                walletUnbondingMl = walletUnbondingMl ?: next.walletUnbondingMl,
+                walletPendingRewardsMl = walletPendingRewardsMl ?: next.walletPendingRewardsMl,
+                stakingActive = stakingActive ?: next.stakingActive,
+                chainHeight = chainHeight?.takeIf { it > 0L } ?: next.chainHeight,
+                lastBlockTimestampMs = lastBlockTimestampMs?.takeIf { it > 0L } ?: next.lastBlockTimestampMs
+            )
+            if (clearPoolOps) {
+                next = clearPoolOpsFields(next)
+            } else if (poolOpsHealth != null) {
+                val effectiveLabel = poolOpsLabel?.ifBlank { poolOpsHealth.nodeId }
+                    ?: next.poolOpsLabel.ifBlank { poolOpsHealth.nodeId }
+                next = mergePoolOpsHealth(next, effectiveLabel, poolOpsHealth)
+            } else {
+                next = next.copy(
+                    poolOpsLabel = poolOpsLabel ?: next.poolOpsLabel,
+                    poolOpsStatus = poolOpsStatus ?: next.poolOpsStatus
+                )
+            }
+            next = next.copy(updatedAtMs = System.currentTimeMillis())
+            MintlayerAioWidgetStore.save(appCtx, next)
+            pushToAllWidgets(appCtx, next)
+        }
+
+        private fun clearPoolOpsFields(base: MintlayerWidgetSnapshot): MintlayerWidgetSnapshot {
+            return base.copy(
+                poolOpsLabel = "",
+                poolOpsStatus = "",
+                nodeDaemonReachable = false,
+                walletDaemonReachable = false,
+                syncProgressPct = 0.0,
+                isInitialBlockDownload = false,
+                peerCount = 0,
+                uptimeSeconds = 0L,
+                walletLocked = false,
+                activePoolsOperated = 0,
+                fleetTotalPledgeMl = 0.0,
+                fleetTotalDelegatedMl = 0.0,
+                fleetTotalStakeMl = 0.0,
+                blocks24h = 0,
+                blocks7d = 0,
+                blocks30d = 0,
+                estDailyYieldMl = 0.0,
+                estMonthlyYieldMl = 0.0,
+                harvestEligibleCount = 0,
+                harvestNextBatchCount = 0,
+                harvestCooldownCount = 0,
+                lastHarvestAtMs = 0L,
+                totalAutoHarvestedMl = 0.0,
+                walletRpcLastLatencyMs = -1L,
+                walletRpcAvgLatencyMs = -1L,
+                walletRpcErrorCount = 0,
+                indexerFreshPools = 0,
+                indexerStalePools = 0,
+                indexerTotalPools = 0,
+                indexer429Count = 0,
+                indexerErrorCount = 0,
+                pcSafetyTier = "",
+                pcSafetyActivePools = 0,
+                pcSafetyMaxSafePools = 0,
+                pcSafetyRamUsedPct = 0.0,
+                pcSafetyRamBlocked = false,
+                pcSafetySsdFreeGb = 0.0,
+                pcSafetyDiskBrakeActive = false,
+                anomalyCount = 0,
+                anomalyCriticalCount = 0,
+                topAnomalyTitle = "",
+                topAnomalyDetail = ""
+            )
+        }
+
+        internal fun mergePoolOpsHealth(
+            base: MintlayerWidgetSnapshot,
+            label: String,
+            health: PoolOpsHealthSnapshot
+        ): MintlayerWidgetSnapshot {
+            val tel = health.telemetry
+            val parsedLastBlockMs = parseIsoOrSecMs(
+                iso = tel?.networkPulse?.lastBlockTimestamp.orEmpty(),
+                secFallback = health.sync.bestBlockTimestampSec
+            )
+            val parsedLastHarvestMs = parseIsoOrSecMs(
+                iso = tel?.harvestQueue?.lastHarvestAt.orEmpty(),
+                secFallback = 0L
+            )
+            val bestHeight = maxOf(
+                tel?.networkPulse?.currentHeight ?: 0L,
+                health.sync.bestBlockHeight
+            ).takeIf { it > 0L } ?: base.chainHeight
+
+            val anomalies = tel?.anomalies.orEmpty()
+            val topAnom = anomalies.firstOrNull { it.severity.equals("critical", ignoreCase = true) }
+                ?: anomalies.firstOrNull()
+
+            return base.copy(
+                poolOpsLabel = label,
+                poolOpsStatus = health.status.badgeLabel,
+                nodeDaemonReachable = tel?.nodeDaemonReachable ?: (health.status != PoolOpsNodeStatus.OFFLINE),
+                walletDaemonReachable = tel?.walletDaemonReachable ?: (health.status != PoolOpsNodeStatus.OFFLINE),
+                syncProgressPct = if (health.sync.syncProgressPct > 0.0) {
+                    health.sync.syncProgressPct
+                } else if (health.sync.isSynced) {
+                    100.0
+                } else {
+                    0.0
+                },
+                isInitialBlockDownload = health.sync.isInitialBlockDownload,
+                peerCount = health.sync.peerCount,
+                uptimeSeconds = health.staking.uptimeSeconds,
+                walletLocked = health.staking.walletLocked,
+                walletPendingRewardsMl = tel?.walletPendingRewardsMl ?: base.walletPendingRewardsMl,
+                stakingActive = health.staking.stakingEnabled || base.walletStakedMl > 0.0,
+                activePoolsOperated = tel?.fleetYield?.activePoolCount ?: health.staking.activePoolsOperated,
+                chainHeight = bestHeight,
+                targetBlockTimeSec = tel?.networkPulse?.targetBlockTimeSec ?: 120,
+                observedAvgBlockTimeSec = tel?.networkPulse?.observedAvgBlockTimeSec ?: 0.0,
+                lastBlockTimestampMs = parsedLastBlockMs.takeIf { it > 0L } ?: base.lastBlockTimestampMs,
+                fleetTotalPledgeMl = tel?.fleetYield?.totalPledgeMl ?: base.fleetTotalPledgeMl,
+                fleetTotalDelegatedMl = tel?.fleetYield?.totalDelegatedMl ?: base.fleetTotalDelegatedMl,
+                fleetTotalStakeMl = tel?.fleetYield?.totalFleetStakeMl ?: base.fleetTotalStakeMl,
+                blocks24h = tel?.fleetYield?.blocks24h ?: health.staking.blocksProduced24h,
+                blocks7d = tel?.fleetYield?.blocks7d ?: health.staking.blocksProduced7d,
+                blocks30d = tel?.fleetYield?.blocks30d ?: health.staking.blocksProduced30d,
+                estDailyYieldMl = tel?.fleetYield?.estDailyYieldMl ?: base.estDailyYieldMl,
+                estMonthlyYieldMl = tel?.fleetYield?.estMonthlyYieldMl ?: base.estMonthlyYieldMl,
+                harvestEligibleCount = tel?.harvestQueue?.eligiblePoolCount ?: 0,
+                harvestNextBatchCount = tel?.harvestQueue?.nextBatchCount ?: 0,
+                harvestMaxPerTick = tel?.harvestQueue?.maxPerTick ?: 5,
+                harvestCooldownCount = tel?.harvestQueue?.inMempoolCooldownCount ?: 0,
+                lastHarvestAtMs = parsedLastHarvestMs,
+                totalAutoHarvestedMl = tel?.harvestQueue?.totalAutoHarvestedMl ?: 0.0,
+                walletRpcLastLatencyMs = tel?.rpcIndexer?.walletRpcLastLatencyMs ?: health.latencyMs,
+                walletRpcAvgLatencyMs = tel?.rpcIndexer?.walletRpcAvgLatencyMs ?: health.latencyMs,
+                walletRpcErrorCount = tel?.rpcIndexer?.walletRpcErrorCount ?: 0,
+                indexerFreshPools = tel?.rpcIndexer?.indexerFreshPools ?: 0,
+                indexerStalePools = tel?.rpcIndexer?.indexerStalePools ?: 0,
+                indexerTotalPools = tel?.rpcIndexer?.indexerTotalPools ?: 0,
+                indexer429Count = tel?.rpcIndexer?.indexer429Count ?: 0,
+                indexerErrorCount = tel?.rpcIndexer?.indexerErrorCount ?: 0,
+                pcSafetyTier = tel?.pcSafety?.activeTier.orEmpty(),
+                pcSafetyActivePools = tel?.pcSafety?.activePools ?: health.staking.activePoolsOperated,
+                pcSafetyMaxSafePools = tel?.pcSafety?.maxSafePools ?: 0,
+                pcSafetyRamUsedPct = tel?.pcSafety?.ramUsedPct ?: 0.0,
+                pcSafetyRamGatePct = tel?.pcSafety?.ramPressureGatePct ?: 90.0,
+                pcSafetyRamBlocked = tel?.pcSafety?.ramPressureBlocked ?: false,
+                pcSafetySsdFreeGb = tel?.pcSafety?.ssdFreeGb ?: 0.0,
+                pcSafetyDiskBrakeActive = tel?.pcSafety?.lowDiskBrakeActive ?: false,
+                pcSafetyDiskThresholdGb = tel?.pcSafety?.lowDiskThresholdGb ?: 5.0,
+                anomalyCount = anomalies.size,
+                anomalyCriticalCount = anomalies.count { it.severity.equals("critical", ignoreCase = true) },
+                topAnomalyTitle = topAnom?.title.orEmpty(),
+                topAnomalyDetail = topAnom?.detail.orEmpty()
+            )
+        }
+
+        fun pushToAllWidgets(context: Context, snap: MintlayerWidgetSnapshot) {
+            runCatching {
+                val mgr = AppWidgetManager.getInstance(context)
+                val basicIds = mgr.getAppWidgetIds(ComponentName(context, MintlayerAioWidgetProvider::class.java))
+                basicIds.forEach { id -> renderWidget(context, mgr, id, snap) }
+                val poolOpsIds = mgr.getAppWidgetIds(ComponentName(context, MintlayerPoolOpsWidgetProvider::class.java))
+                poolOpsIds.forEach { id ->
+                    renderModularWidget(
+                        context = context,
+                        appWidgetManager = mgr,
+                        appWidgetId = id,
+                        snap = snap,
+                        isPoolOpsLayout = true
+                    )
+                }
+            }
+        }
+
+        fun renderWidget(
+            context: Context,
+            appWidgetManager: AppWidgetManager,
+            appWidgetId: Int,
+            snap: MintlayerWidgetSnapshot
+        ) {
+            renderModularWidget(
+                context = context,
+                appWidgetManager = appWidgetManager,
+                appWidgetId = appWidgetId,
+                snap = snap,
+                isPoolOpsLayout = false
+            )
+        }
+
+        internal fun renderModularWidget(
+            context: Context,
+            appWidgetManager: AppWidgetManager,
+            appWidgetId: Int,
+            snap: MintlayerWidgetSnapshot,
+            isPoolOpsLayout: Boolean,
+            optionsOverride: Bundle? = null
+        ) {
+            val effectiveOptions = optionsOverride ?: runCatching {
+                appWidgetManager.getAppWidgetOptions(appWidgetId)
+            }.getOrNull()
+            val sizeProfile = MintlayerWidgetCardBuilder.resolveSizeProfile(
+                context = context,
+                appWidgetId = appWidgetId,
+                options = effectiveOptions
+            )
+            val views = buildRemoteViews(
+                context = context,
+                appWidgetId = appWidgetId,
+                snap = snap,
+                isPoolOpsLayout = isPoolOpsLayout,
+                sizeProfile = sizeProfile
+            )
+            appWidgetManager.updateAppWidget(appWidgetId, views)
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                @Suppress("DEPRECATION")
+                appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetId, R.id.widget_cards_list)
+            }
+        }
+
+        internal fun buildRemoteViews(
+            context: Context,
+            appWidgetId: Int,
+            snap: MintlayerWidgetSnapshot,
+            isPoolOpsLayout: Boolean,
+            sizeProfile: WidgetSizeProfile = WidgetSizeProfile.DEFAULT
+        ): RemoteViews {
+            val defaultPreset = if (isPoolOpsLayout) WidgetPreset.POOLOPS else WidgetPreset.BASIC
+            val cfg = MintlayerWidgetConfigStore.load(context, appWidgetId, defaultPreset)
+            val layoutId = if (isPoolOpsLayout) R.layout.widget_poolops_fleet else R.layout.widget_mintlayer_aio
+            val views = RemoteViews(context.packageName, layoutId)
+
+            val isCompact = sizeProfile.widthTier == WidgetWidthTier.COMPACT
+            val isWide = sizeProfile.widthTier == WidgetWidthTier.WIDE
+            val density = context.resources.displayMetrics.density
+            val hPadPx = (when {
+                isCompact -> 7f
+                isWide -> 12f
+                else -> 10f
+            } * density).roundToInt()
+            val vPadPx = ((if (sizeProfile.isShortHeight) 5f else 8f) * density).roundToInt()
+            views.setViewPadding(R.id.widget_root, hPadPx, vPadPx, hPadPx, vPadPx)
+
+            // Hide top decorative glow bar on very short heights to maximize ListView card space
+            views.setViewVisibility(
+                R.id.widget_top_glow,
+                if (sizeProfile.isShortHeight) View.GONE else View.VISIBLE
+            )
+
+            // Responsive pinned header typography & badge visibility
+            views.setTextViewTextSize(
+                R.id.widget_title,
+                TypedValue.COMPLEX_UNIT_SP,
+                when {
+                    isCompact -> 11.5f
+                    isWide -> 14f
+                    else -> 13f
+                }
+            )
+            views.setTextViewText(R.id.widget_preset_badge, cfg.preset.badgeLabel)
+            when (cfg.preset) {
+                WidgetPreset.BASIC -> {
+                    views.setTextColor(R.id.widget_preset_badge, Color.parseColor("#38BDF8"))
+                    views.setInt(R.id.widget_preset_badge, "setBackgroundResource", R.drawable.widget_pill_cyan)
+                }
+                WidgetPreset.POOLOPS -> {
+                    views.setTextColor(R.id.widget_preset_badge, Color.parseColor("#34D399"))
+                    views.setInt(R.id.widget_preset_badge, "setBackgroundResource", R.drawable.widget_pill_emerald)
+                }
+                WidgetPreset.CUSTOM -> {
+                    views.setTextColor(R.id.widget_preset_badge, Color.parseColor("#D8B4FE"))
+                    views.setInt(R.id.widget_preset_badge, "setBackgroundResource", R.drawable.widget_pill_violet)
+                }
+            }
+            // Hide preset pill when narrow (< 220dp) so header title + gear + refresh never clip
+            views.setViewVisibility(
+                R.id.widget_preset_badge,
+                if (isCompact) View.GONE else View.VISIBLE
+            )
+            views.setTextViewTextSize(
+                R.id.widget_preset_badge,
+                TypedValue.COMPLEX_UNIT_SP,
+                if (isWide) 10.5f else 9.5f
+            )
+
+            // Attach vertically scrollable ListView cards (API 31+ atomic RemoteCollectionItems;
+            // API 24-30 fallback via BIND_REMOTEVIEWS MintlayerWidgetRemoteViewsService)
+            views.setEmptyView(R.id.widget_cards_list, R.id.widget_cards_empty)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val cardItems = MintlayerWidgetCardBuilder.buildCardItems(
+                    context = context,
+                    appWidgetId = appWidgetId,
+                    snap = snap,
+                    isPoolOpsLayout = isPoolOpsLayout,
+                    sizeProfile = sizeProfile
+                )
+                val collectionBuilder = RemoteViews.RemoteCollectionItems.Builder()
+                    .setHasStableIds(true)
+                    .setViewTypeCount(MintlayerWidgetCardBuilder.TOTAL_VIEW_TYPE_COUNT)
+                cardItems.forEach { item ->
+                    collectionBuilder.addItem(item.itemId, item.remoteViews)
+                }
+                views.setRemoteAdapter(R.id.widget_cards_list, collectionBuilder.build())
+            } else {
+                val serviceIntent = Intent(context, MintlayerWidgetRemoteViewsService::class.java).apply {
+                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                    putExtra(MintlayerWidgetRemoteViewsService.EXTRA_IS_POOLOPS_LAYOUT, isPoolOpsLayout)
+                    putExtra(MintlayerWidgetRemoteViewsService.EXTRA_WIDTH_DP, sizeProfile.widthDp)
+                    putExtra(MintlayerWidgetRemoteViewsService.EXTRA_HEIGHT_DP, sizeProfile.heightDp)
+                    data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
+                }
+                @Suppress("DEPRECATION")
+                views.setRemoteAdapter(R.id.widget_cards_list, serviceIntent)
+            }
+
+            // Tap Header / Empty state -> Open Mintlayer AIO (immutable PendingIntent; keep ListView parent click-free for smooth touch scrolling)
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val openPi = PendingIntent.getActivity(
+                context,
+                appWidgetId,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            views.setOnClickPendingIntent(R.id.widget_header_bar, openPi)
+            views.setOnClickPendingIntent(R.id.widget_cards_empty, openPi)
+
+            // Tap any scrollable ListView card -> Open Mintlayer AIO via explicit-component PendingIntent template
+            // (Android 14+ safe: FLAG_MUTABLE is strictly paired with an explicit MainActivity component Intent)
+            val templateFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val openTemplatePi = PendingIntent.getActivity(
+                context,
+                30_000 + appWidgetId,
+                Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                },
+                templateFlags
+            )
+            views.setPendingIntentTemplate(R.id.widget_cards_list, openTemplatePi)
+
+            // Tap Gear -> Open Widget Customization Screen (provider ownership & type derived strictly from AppWidgetManager)
+            val cfgIntent = Intent(context, MintlayerWidgetConfigActivity::class.java).apply {
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val cfgPi = PendingIntent.getActivity(
+                context,
+                10_000 + appWidgetId,
+                cfgIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            views.setOnClickPendingIntent(R.id.widget_config_btn, cfgPi)
+
+            // Tap Refresh -> Route exclusively through internal exported="false" receiver with rate-limit cooldown (P2-10)
+            val refreshIntent = Intent(context, MintlayerWidgetRefreshReceiver::class.java).apply {
+                action = ACTION_REFRESH_WIDGET
+            }
+            val refreshPi = PendingIntent.getBroadcast(
+                context,
+                20_000 + appWidgetId,
+                refreshIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            views.setOnClickPendingIntent(R.id.widget_refresh_btn, refreshPi)
+
+            return views
+        }
+
+        internal fun formatCompactMl(value: Double): String {
+            val a = abs(value)
+            return when {
+                a >= 1_000_000.0 -> String.format(Locale.US, "%.2fM", value / 1_000_000.0)
+                a >= 10_000.0 -> String.format(Locale.US, "%.1fK", value / 1_000.0)
+                a >= 1_000.0 -> String.format(Locale.US, "%,.0f", value)
+                a >= 10.0 -> String.format(Locale.US, "%.1f", value)
+                else -> String.format(Locale.US, "%.2f", value)
+            }
+        }
+
+        internal fun formatUptime(uptimeSec: Long): String {
+            if (uptimeSec <= 0L) return "--"
+            val days = uptimeSec / 86_400L
+            val hours = (uptimeSec % 86_400L) / 3_600L
+            val mins = (uptimeSec % 3_600L) / 60L
+            return when {
+                days > 0L -> "${days}d ${hours}h"
+                hours > 0L -> "${hours}h ${mins}m"
+                else -> "${mins}m"
+            }
+        }
+
+        internal fun formatRelativeAge(timestampMs: Long): String {
+            if (timestampMs <= 0L) return "--"
+            val diffSec = ((System.currentTimeMillis() - timestampMs) / 1000L).coerceAtLeast(0L)
+            return when {
+                diffSec < 60L -> "${diffSec}s ago"
+                diffSec < 3_600L -> "${diffSec / 60L}m ago"
+                diffSec < 86_400L -> "${diffSec / 3_600L}h ago"
+                else -> "${diffSec / 86_400L}d ago"
+            }
+        }
+
+        internal fun formatTierBadge(rawTier: String): String {
+            return when (rawTier.trim().lowercase(Locale.US)) {
+                "conservative" -> "CONSERVATIVE"
+                "balanced" -> "BALANCED"
+                "high_capacity" -> "HIGH CAP"
+                "unrestricted" -> "UNRESTRICTED"
+                else -> rawTier.uppercase(Locale.US)
+            }
+        }
+
+        internal fun parseIsoOrSecMs(iso: String, secFallback: Long): Long {
+            val clean = iso.trim()
+            if (clean.isNotEmpty() && clean != "null") {
+                val patterns = listOf(
+                    "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+                    "yyyy-MM-dd'T'HH:mm:ss'Z'"
+                )
+                for (p in patterns) {
+                    val parsed = runCatching {
+                        SimpleDateFormat(p, Locale.US).apply {
+                            timeZone = java.util.TimeZone.getTimeZone("UTC")
+                        }.parse(clean)?.time
+                    }.getOrNull()
+                    if (parsed != null && parsed > 0L) return parsed
+                }
+            }
+            return if (secFallback > 0L) secFallback * 1000L else 0L
+        }
+    }
+}
+
+/**
+ * Internal non-exported BroadcastReceiver (`android:exported="false"`) handling manual Home-Screen
+ * widget refresh button taps with a 20-second cooldown so 3rd-party apps cannot forge or spam
+ * widget refresh broadcasts (P2-10).
+ */
+class MintlayerWidgetRefreshReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        if (intent?.action != MintlayerAioWidgetProvider.ACTION_REFRESH_WIDGET) return
+        if (!MintlayerAioWidgetProvider.shouldAcceptRefreshBroadcast()) return
+        MintlayerAioWidgetProvider.triggerAsyncLiveFetch(
+            context = context,
+            goAsyncSafe = { runCatching { goAsync() }.getOrNull() }
+        )
+    }
+}

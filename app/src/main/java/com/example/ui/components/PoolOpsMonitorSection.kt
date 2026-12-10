@@ -1,0 +1,2148 @@
+package com.example.ui.components
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.WifiFind
+import com.example.data.model.MintlayerNetwork
+import com.example.wallet.BiometricAuthHelper
+import com.example.wallet.DecodedColdDecommissionRequest
+import com.example.wallet.NativeMintlayerCryptoEngine
+import java.math.BigInteger
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.local.AppPrivacyAndLockStore
+import com.example.poolops.DiscoveredPoolOpsNode
+import com.example.poolops.ParsedColdDecommissionUri
+import com.example.poolops.PoolOpsHealthSnapshot
+import com.example.poolops.PoolOpsLanDiscovery
+import com.example.poolops.PoolOpsNodeStatus
+import com.example.poolops.PoolOpsPairingConfig
+import com.example.poolops.PoolOpsPairingUriParser
+import com.example.poolops.PoolOpsPoolSnapshot
+import com.example.poolops.PoolOpsSseEvent
+import com.example.poolops.PoolOpsTransportGuard
+import kotlinx.coroutines.launch
+import com.example.ui.theme.AppThemeFlushCardShape
+import com.example.ui.theme.BorderSubtle
+import com.example.ui.theme.FieryRed
+import com.example.ui.theme.MintlayerGreen
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.ObsidianBackground
+import com.example.ui.theme.OnAccentPrimary
+import com.example.ui.theme.PurpleAccent
+import com.example.ui.theme.RobotoMonoFontFamily
+import com.example.ui.theme.SurfaceDark
+import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.WhaleGold
+import com.example.ui.theme.appThemeTactileSurface
+import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
+import java.util.Locale
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PoolOpsMonitorHost(
+    viewModel: MintlayerSurveillanceViewModel,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val config by viewModel.poolOpsConfig.collectAsState()
+    val health by viewModel.poolOpsHealth.collectAsState()
+    val pools by viewModel.poolOpsPools.collectAsState()
+    val events by viewModel.poolOpsRecentEvents.collectAsState()
+    val isSyncing by viewModel.isSyncingPoolOps.collectAsState()
+    val statusMsg by viewModel.poolOpsStatusMessage.collectAsState()
+    val hideBalances by viewModel.hideBalances.collectAsState()
+
+    var showPairingDialog by remember { mutableStateOf(false) }
+    var showImportJsonDialog by remember { mutableStateOf(false) }
+    var showDisconnectConfirm by remember { mutableStateOf(false) }
+
+    val spacing = currentCardSpacing()
+
+    Surface(
+        color = SurfaceDark,
+        shape = AppThemeFlushCardShape,
+        border = BorderStroke(
+            1.dp,
+            if (config != null) statusAccentColor(health?.status ?: PoolOpsNodeStatus.OFFLINE).copy(alpha = 0.6f)
+            else BorderSubtle
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+            .testTag("poolops_monitor_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(spacing.cardInternalPadding),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (config == null) {
+                // Compact Optional Unpaired Card (keeps standalone experience completely uncluttered)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Dns,
+                            contentDescription = null,
+                            tint = NeonCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "ML POOLOPS NODE MONITOR",
+                                color = TextPrimary,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 13.5.sp,
+                                softWrap = true
+                            )
+                            Text(
+                                text = "Optional read-only companion for staking pool & node operators",
+                                color = TextSecondary,
+                                fontSize = 12.sp,
+                                softWrap = true
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { showPairingDialog = true },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NeonCyan,
+                            contentColor = OnAccentPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 42.dp)
+                            .testTag("poolops_open_pair_btn")
+                    ) {
+                        Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "PAIR POOLOPS NODE",
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { showImportJsonDialog = true },
+                        border = BorderStroke(1.dp, BorderSubtle),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 42.dp)
+                            .testTag("poolops_offline_import_btn")
+                    ) {
+                        Icon(Icons.Default.UploadFile, contentDescription = null, tint = WhaleGold, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "JSON",
+                            color = WhaleGold,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                }
+            } else {
+                // Paired Live PoolOps Monitoring Suite
+                val activeCfg = config!!
+                val nodeStatus = health?.status ?: PoolOpsNodeStatus.OFFLINE
+                val statusAccent = statusAccentColor(nodeStatus)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(statusAccent)
+                            )
+                            Text(
+                                text = activeCfg.label.uppercase(Locale.US),
+                                color = TextPrimary,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 14.sp,
+                                softWrap = true
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(statusAccent.copy(alpha = 0.18f))
+                                    .border(1.dp, statusAccent.copy(alpha = 0.65f), RoundedCornerShape(5.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = nodeStatus.badgeLabel,
+                                    color = statusAccent,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                            Text(
+                                text = "ML PoolOps v1 • ${activeCfg.nodeId}",
+                                color = TextMuted,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontSize = 11.sp,
+                                softWrap = true
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(SurfaceElevated)
+                                .border(1.dp, NeonCyan.copy(alpha = 0.6f), RoundedCornerShape(7.dp))
+                                .clickable(enabled = !isSyncing) { viewModel.refreshPoolOpsNow() }
+                                .testTag("poolops_refresh_btn")
+                        ) {
+                            if (isSyncing) {
+                                CircularProgressIndicator(color = NeonCyan, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                            } else {
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh PoolOps", tint = NeonCyan, modifier = Modifier.size(17.dp))
+                            }
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(SurfaceElevated)
+                                .border(1.dp, FieryRed.copy(alpha = 0.55f), RoundedCornerShape(7.dp))
+                                .clickable { showDisconnectConfirm = true }
+                                .testTag("poolops_unpair_btn")
+                        ) {
+                            Icon(Icons.Default.LinkOff, contentDescription = "Disconnect PoolOps", tint = FieryRed, modifier = Modifier.size(17.dp))
+                        }
+                    }
+                }
+
+                // 2x2 Stacked Node & Staker Telemetry Grid (Zero Clipping)
+                val h = health
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    PoolOpsMetricTile(
+                        label = "SYNC & TIP HEIGHT",
+                        value = if (h != null && h.sync.bestBlockHeight > 0L) {
+                            "#${String.format(Locale.US, "%,d", h.sync.bestBlockHeight)}"
+                        } else {
+                            "Offline / Waiting"
+                        },
+                        subtext = if (h != null && h.sync.bestBlockHeight > 0L) {
+                            val ibdSuffix = if (h.sync.isInitialBlockDownload) " • IBD" else ""
+                            "${h.sync.tipLagSeconds}s lag • ${h.nodeVersion.ifBlank { "mainnet" }}$ibdSuffix"
+                        } else {
+                            h?.errorNote?.ifBlank { "Connect VPN or refresh" } ?: "Connect VPN or refresh"
+                        },
+                        accent = if (h?.sync?.isSynced == true && h.sync.isInitialBlockDownload != true) MintlayerGreen else WhaleGold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    PoolOpsMetricTile(
+                        label = "PEERS & UPTIME",
+                        value = if (h != null && h.sync.peerCount > 0) "${h.sync.peerCount} Peers" else "—",
+                        subtext = if (h != null && h.staking.uptimeSeconds > 0L) {
+                            "Uptime: ${formatUptime(h.staking.uptimeSeconds)}"
+                        } else {
+                            "Read-only telemetry"
+                        },
+                        accent = NeonCyan,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    val stakingOn = h?.staking?.stakingEnabled == true
+                    PoolOpsMetricTile(
+                        label = "STAKER ENGINE",
+                        value = when {
+                            h == null || h.status == PoolOpsNodeStatus.OFFLINE -> "OFFLINE"
+                            stakingOn -> "STAKING ACTIVE"
+                            else -> "STAKING PAUSED"
+                        },
+                        subtext = if (h != null && h.status != PoolOpsNodeStatus.OFFLINE) {
+                            "${h.staking.activePoolsOperated} pool(s) • Wallet ${if (h.staking.walletLocked) "Locked" else "Unlocked"}"
+                        } else {
+                            "Standalone API v2 active"
+                        },
+                        accent = when {
+                            h == null || h.status == PoolOpsNodeStatus.OFFLINE -> TextMuted
+                            stakingOn -> MintlayerGreen
+                            else -> FieryRed
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    PoolOpsMetricTile(
+                        label = "BLOCKS (24H / 7D)",
+                        value = if (h != null && h.status != PoolOpsNodeStatus.OFFLINE) {
+                            "${h.staking.blocksProduced24h} / ${h.staking.blocksProduced7d}"
+                        } else {
+                            "—"
+                        },
+                        subtext = if (h != null && h.staking.expectedBlocks7d > 0.0) {
+                            "Expected 7d: ${String.format(Locale.US, "%.1f", h.staking.expectedBlocks7d)}"
+                        } else {
+                            "Block production tracker"
+                        },
+                        accent = WhaleGold,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Core v1.5.0 / block 806,500 upgrade readiness indicator (forward-compatible)
+                val readiness = h?.upgradeReadiness
+                if (readiness != null && (readiness.upgradeRequired || readiness.warningMessage.isNotBlank())) {
+                    val accent = if (readiness.upgradeRequired) FieryRed else MintlayerGreen
+                    val blocksRemText = readiness.blocksRemaining?.let { rem ->
+                        if (rem > 0L) " • ${String.format(Locale.US, "%,d", rem)} blocks until #${String.format(Locale.US, "%,d", readiness.consensusForkHeight)}"
+                        else " • Consensus height #${String.format(Locale.US, "%,d", readiness.consensusForkHeight)} active"
+                    }.orEmpty()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(accent.copy(alpha = 0.12f))
+                            .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(7.dp))
+                            .padding(8.dp)
+                            .testTag("poolops_core_upgrade_readiness_banner"),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "${readiness.statusLabel}$blocksRemText",
+                            color = accent,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 11.sp,
+                            softWrap = true
+                        )
+                        val detailMsg = readiness.warningMessage.ifBlank {
+                            if (readiness.upgradeRequired) {
+                                "Upgrade node daemon to Mintlayer Core v${readiness.targetVersion} before Mainnet block #${String.format(Locale.US, "%,d", readiness.consensusForkHeight)}."
+                            } else ""
+                        }
+                        if (detailMsg.isNotBlank()) {
+                            Text(
+                                text = detailMsg,
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                                softWrap = true
+                            )
+                        }
+                    }
+                }
+
+                // Operated & Watched Pools from PoolOps
+                if (pools.isNotEmpty()) {
+                    HorizontalDivider(color = BorderSubtle.copy(alpha = 0.7f))
+                    Text(
+                        text = "OPERATED & MONITORED POOLS (${pools.size})",
+                        color = NeonCyan,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.5.sp
+                    )
+                    pools.forEach { pool ->
+                        PoolOpsPoolRowCard(pool = pool, hideBalances = hideBalances)
+                    }
+                }
+
+                // Recent Live SSE Events
+                if (events.isNotEmpty()) {
+                    HorizontalDivider(color = BorderSubtle.copy(alpha = 0.7f))
+                    Text(
+                        text = "LIVE POOLOPS EVENTS (${events.size})",
+                        color = WhaleGold,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.5.sp
+                    )
+                    events.take(4).forEach { ev ->
+                        val evAccent = when (ev.severity.uppercase(Locale.US)) {
+                            "CRITICAL" -> FieryRed
+                            "HIGH" -> WhaleGold
+                            else -> NeonCyan
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(ObsidianBackground)
+                                .border(1.dp, evAccent.copy(alpha = 0.4f), RoundedCornerShape(7.dp))
+                                .padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "[${ev.severity.uppercase(Locale.US)}] ${ev.title}",
+                                color = evAccent,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.5.sp,
+                                softWrap = true
+                            )
+                            if (ev.message.isNotBlank()) {
+                                Text(
+                                    text = ev.message,
+                                    color = TextSecondary,
+                                    fontSize = 11.5.sp,
+                                    softWrap = true
+                                )
+                            }
+                        }
+                    }
+                }
+
+                statusMsg?.takeIf { it.isNotBlank() }?.let { msg ->
+                    Text(
+                        text = msg,
+                        color = TextMuted,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 11.sp,
+                        softWrap = true
+                    )
+                }
+
+                // Portable Watchlist Sync Strip
+                HorizontalDivider(color = BorderSubtle.copy(alpha = 0.7f))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.syncPoolOpsWatchlistPull { res ->
+                                res.onSuccess { cnt ->
+                                    Toast.makeText(context, "Synced $cnt PoolOps watchlist entry(ies)", Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "Watchlist sync failed", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        },
+                        border = BorderStroke(1.dp, MintlayerGreen.copy(alpha = 0.65f)),
+                        modifier = Modifier.defaultMinSize(minHeight = 38.dp).testTag("poolops_pull_watchlist_btn")
+                    ) {
+                        Icon(Icons.Default.Sync, contentDescription = null, tint = MintlayerGreen, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("SYNC WATCHLIST", color = MintlayerGreen, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val json = viewModel.exportPoolOpsWatchlistJson()
+                            val copied = copySensitiveToClipboardSafe(context, "ML PoolOps Watchlist JSON", json)
+                            Toast.makeText(
+                                context,
+                                if (copied) "Copied PoolOps watchlist JSON" else "Unable to copy watchlist JSON (too large)",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.65f)),
+                        modifier = Modifier.defaultMinSize(minHeight = 38.dp).testTag("poolops_copy_watchlist_btn")
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("EXPORT JSON", color = NeonCyan, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { showImportJsonDialog = true },
+                        border = BorderStroke(1.dp, WhaleGold.copy(alpha = 0.65f)),
+                        modifier = Modifier.defaultMinSize(minHeight = 38.dp).testTag("poolops_import_watchlist_btn")
+                    ) {
+                        Icon(Icons.Default.UploadFile, contentDescription = null, tint = WhaleGold, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("IMPORT JSON", color = WhaleGold, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showPairingDialog) {
+        PoolOpsPairingDialog(
+            initialPairingUri = "",
+            onDismiss = {
+                showPairingDialog = false
+            },
+            onConfirmPair = { baseUrl, token, nodeId, label, fp, allowPrivateHttp ->
+                viewModel.pairPoolOpsManual(
+                    baseUrl = baseUrl,
+                    bearerToken = token,
+                    nodeId = nodeId,
+                    label = label,
+                    certFingerprintSha256 = fp,
+                    allowPrivateHttp = allowPrivateHttp
+                ) { res ->
+                    res.onSuccess { paired ->
+                        showPairingDialog = false
+                        Toast.makeText(context, "Paired with ${paired.label}", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "Pairing failed", Toast.LENGTH_LONG).show()
+                    }
+                }
+            },
+            onConfirmCodePair = { baseUrl, sixDigitCode, certFp, onDone ->
+                viewModel.pairPoolOpsWithCode(
+                    baseUrl = baseUrl,
+                    sixDigitCode = sixDigitCode,
+                    certFingerprintSha256 = certFp
+                ) { res ->
+                    onDone()
+                    res.onSuccess { paired ->
+                        showPairingDialog = false
+                        Toast.makeText(context, "Paired with ${paired.label}", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "Code pairing failed", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        )
+    }
+
+    if (showImportJsonDialog) {
+        var jsonInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showImportJsonDialog = false },
+            properties = DialogProperties(securePolicy = LocalSecureDialogPolicy.current),
+            containerColor = SurfaceDark,
+            title = {
+                Text(
+                    text = "IMPORT POOLOPS WATCHLIST JSON",
+                    color = WhaleGold,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 14.5.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Paste an ml-poolops v1 watchlist JSON bundle to merge pools, delegations, and addresses into your Saved Addresses.",
+                        color = TextSecondary,
+                        fontSize = 12.5.sp
+                    )
+                    OutlinedTextField(
+                        value = jsonInput,
+                        onValueChange = { jsonInput = it },
+                        label = { Text("Watchlist JSON") },
+                        minLines = 4,
+                        maxLines = 7,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = WhaleGold,
+                            unfocusedBorderColor = BorderSubtle,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                            focusedContainerColor = ObsidianBackground,
+                            unfocusedContainerColor = ObsidianBackground
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    TextButton(
+                        onClick = {
+                            val clip = safeReadClipboardText(context)
+                            if (!clip.isNullOrBlank()) jsonInput = clip
+                        }
+                    ) {
+                        Icon(Icons.Default.ContentPaste, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Paste from Clipboard", color = NeonCyan, fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.importPoolOpsWatchlistJson(jsonInput) { res ->
+                            res.onSuccess { count ->
+                                showImportJsonDialog = false
+                                Toast.makeText(context, "Imported $count address(es) from JSON", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                Toast.makeText(context, "Invalid JSON: ${err.message}", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
+                    enabled = jsonInput.trim().isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(containerColor = WhaleGold, contentColor = OnAccentPrimary)
+                ) {
+                    Text("Import", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImportJsonDialog = false }) {
+                    Text("Cancel", color = TextMuted)
+                }
+            }
+        )
+    }
+
+    if (showDisconnectConfirm && config != null) {
+        AlertDialog(
+            onDismissRequest = { showDisconnectConfirm = false },
+            properties = DialogProperties(securePolicy = LocalSecureDialogPolicy.current),
+            containerColor = SurfaceDark,
+            title = {
+                Text(
+                    text = "DISCONNECT POOLOPS NODE?",
+                    color = FieryRed,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 15.sp
+                )
+            },
+            text = {
+                Text(
+                    text = "Remove the encrypted companion token for \"${config!!.label}\" from this phone? Your saved addresses and standalone Mainnet staking features stay untouched.",
+                    color = TextSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.disconnectPoolOps()
+                        showDisconnectConfirm = false
+                        Toast.makeText(context, "Disconnected ML PoolOps node", Toast.LENGTH_SHORT).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = FieryRed, contentColor = TextPrimary)
+                ) {
+                    Text("Disconnect", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDisconnectConfirm = false }) {
+                    Text("Cancel", color = TextMuted)
+                }
+            }
+        )
+    }
+}
+
+/**
+ * Root-mounted host for deep-link & cross-screen PoolOps modals (`PoolOpsPairingDialog` and
+ * `ColdDecommissionReturnDialog`) so they are never dropped when `PoolOpsMonitorHost` is
+ * scrolled off-screen inside a `LazyColumn` (P1-19).
+ */
+@Composable
+fun PoolOpsGlobalDialogsHost(
+    viewModel: MintlayerSurveillanceViewModel
+) {
+    val context = LocalContext.current
+    val config by viewModel.poolOpsConfig.collectAsState()
+    val pendingUri by viewModel.pendingPoolOpsPairUri.collectAsState()
+    val pendingPairFromExternal by viewModel.pendingPoolOpsPairFromExternalOrigin.collectAsState()
+    val pendingColdDecomm by viewModel.pendingColdDecommission.collectAsState()
+    val pendingColdDecommFromExternal by viewModel.pendingColdDecommFromExternalOrigin.collectAsState()
+
+    if (!pendingUri.isNullOrBlank()) {
+        PoolOpsPairingDialog(
+            initialPairingUri = pendingUri.orEmpty(),
+            isExternalUntrustedOrigin = pendingPairFromExternal,
+            onDismiss = {
+                viewModel.clearPendingPoolOpsPairUri()
+            },
+            onConfirmPair = { baseUrl, token, nodeId, label, fp, allowPrivateHttp ->
+                viewModel.pairPoolOpsManual(
+                    baseUrl = baseUrl,
+                    bearerToken = token,
+                    nodeId = nodeId,
+                    label = label,
+                    certFingerprintSha256 = fp,
+                    allowPrivateHttp = allowPrivateHttp
+                ) { res ->
+                    res.onSuccess { paired ->
+                        viewModel.clearPendingPoolOpsPairUri()
+                        Toast.makeText(context, "Paired with ${paired.label}", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "Pairing failed", Toast.LENGTH_LONG).show()
+                    }
+                }
+            },
+            onConfirmCodePair = { baseUrl, sixDigitCode, certFp, onDone ->
+                viewModel.pairPoolOpsWithCode(
+                    baseUrl = baseUrl,
+                    sixDigitCode = sixDigitCode,
+                    certFingerprintSha256 = certFp
+                ) { res ->
+                    onDone()
+                    res.onSuccess { paired ->
+                        viewModel.clearPendingPoolOpsPairUri()
+                        Toast.makeText(context, "Paired with ${paired.label}", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "Code pairing failed", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        )
+    }
+
+    if (pendingColdDecomm != null) {
+        val coldProfile by viewModel.coldDecommWalletState.collectAsState()
+        val req = pendingColdDecomm!!
+        val primaryColdAddr = coldProfile.profile?.primaryReceiveAddress.orEmpty()
+        val ownedColdAddresses = remember(primaryColdAddr, coldProfile.profile?.accountPubKeyHex) {
+            viewModel.getColdDecommissionVaultOwnedAddresses()
+        }
+        ColdDecommissionReturnDialog(
+            request = req,
+            coldVaultAddress = primaryColdAddr,
+            coldVaultOwnedAddresses = ownedColdAddresses,
+            isPoolOpsPaired = config != null,
+            isExternalUntrustedOrigin = pendingColdDecommFromExternal,
+            inspectHex = { hex -> viewModel.inspectColdDecommissionHex(hex) },
+            onDismiss = { viewModel.clearPendingColdDecommission() },
+            onSignWithColdVault = { updatedRequest, directMainnet, onDone ->
+                viewModel.signAndBroadcastColdDecommissionWithVault(
+                    request = updatedRequest,
+                    broadcastDirectToMainnet = directMainnet
+                ) { res ->
+                    onDone()
+                    res.onSuccess { msg ->
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "Cold-vault signing failed", Toast.LENGTH_LONG).show()
+                    }
+                }
+            },
+            onBroadcastSigned = { signedHex, nonce, onDone ->
+                viewModel.submitSignedColdDecommissionToPoolOps(
+                    signedTxHex = signedHex,
+                    callbackUrlOverride = req.callbackUrl,
+                    expectedPoolId = req.poolId,
+                    broadcastNonce = nonce
+                ) { res ->
+                    onDone()
+                    res.onSuccess { msg ->
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "Broadcast failed", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        )
+    }
+}
+
+@Composable
+internal fun ColdDecommissionReturnDialog(
+    request: ParsedColdDecommissionUri,
+    coldVaultAddress: String,
+    coldVaultOwnedAddresses: Set<String> = emptySet(),
+    isPoolOpsPaired: Boolean,
+    isExternalUntrustedOrigin: Boolean = false,
+    inspectHex: (String) -> Result<DecodedColdDecommissionRequest>,
+    onDismiss: () -> Unit,
+    onSignWithColdVault: (ParsedColdDecommissionUri, Boolean, () -> Unit) -> Unit,
+    onBroadcastSigned: (String, String, () -> Unit) -> Unit
+) {
+    val context = LocalContext.current
+    var activeRequest by remember(request) { mutableStateOf(request) }
+    var unsignedHexInput by remember(request) { mutableStateOf(request.unsignedHex) }
+    var signedHexInput by remember(request) { mutableStateOf("") }
+    var showManualFallback by remember(request) { mutableStateOf(coldVaultAddress.isBlank()) }
+    var directMainnetMode by remember(request, isPoolOpsPaired) {
+        mutableStateOf(request.callbackUrl.isBlank() && !isPoolOpsPaired)
+    }
+    var isSubmitting by remember(request) { mutableStateOf(false) }
+    var externalOriginConfirmed by remember(request, isExternalUntrustedOrigin) {
+        mutableStateOf(!isExternalUntrustedOrigin)
+    }
+
+    // P2-1: Enforce FLAG_SECURE unconditionally on the Cold Decommission signing modal.
+    SecureScreenEffect(enabled = true)
+
+    val decodedResult = remember(unsignedHexInput) {
+        val clean = unsignedHexInput.trim().removePrefix("0x").removePrefix("0X")
+        if (clean.length >= 20) inspectHex(clean) else null
+    }
+    val decoded = decodedResult?.getOrNull()
+    val decodeError = decodedResult?.exceptionOrNull()?.message
+
+    val ownedColdLowerSet = remember(coldVaultAddress, coldVaultOwnedAddresses) {
+        (coldVaultOwnedAddresses + coldVaultAddress)
+            .map { it.trim().lowercase(Locale.US) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+    }
+    val expectedPoolId = activeRequest.poolId.trim()
+    val rawRequestedOutput = activeRequest.outputAddress.trim()
+    // P0-1: NEVER trust an untrusted external output_address over this phone's Cold Decommission Vault.
+    val requestedOutputUntrusted = rawRequestedOutput.isNotEmpty() &&
+        rawRequestedOutput.lowercase(Locale.US) !in ownedColdLowerSet
+    val verifiedColdVaultDest = if (rawRequestedOutput.isNotEmpty() && !requestedOutputUntrusted) {
+        rawRequestedOutput
+    } else {
+        coldVaultAddress.trim()
+    }
+
+    val decodedOutputs = decoded?.outputs.orEmpty()
+    val singleInputSingleOutput = decoded != null && decoded.numInputs == 1 && decodedOutputs.size == 1
+    val allOutputsLockThenTransfer = decodedOutputs.isNotEmpty() && decodedOutputs.all {
+        it.outputType.equals("LockThenTransfer", ignoreCase = true)
+    }
+    val allOutputsLockBounded = decodedOutputs.isNotEmpty() && decodedOutputs.all { out ->
+        val b = out.lockBlockCount
+        b != null && b in 1L..NativeMintlayerCryptoEngine.MAX_COLD_DECOMMISSION_LOCK_BLOCKS
+    }
+    val allOutputsMatchColdVault = ownedColdLowerSet.isNotEmpty() &&
+        decodedOutputs.isNotEmpty() &&
+        decodedOutputs.all { it.destinationAddress.trim().lowercase(Locale.US) in ownedColdLowerSet }
+    val allOutputsMatchRequested = rawRequestedOutput.isEmpty() ||
+        (!requestedOutputUntrusted &&
+            decodedOutputs.isNotEmpty() &&
+            decodedOutputs.all { it.destinationAddress.equals(rawRequestedOutput, ignoreCase = true) })
+    val stakerBalanceAtoms = decoded?.stakerBalanceAtoms
+    val impliedFeeAtoms = decoded?.impliedFeeAtoms
+    val feeValid = stakerBalanceAtoms != null &&
+        impliedFeeAtoms != null &&
+        impliedFeeAtoms > BigInteger.ZERO &&
+        impliedFeeAtoms <= NativeMintlayerCryptoEngine.MAX_COLD_DECOMMISSION_FEE_ATOMS
+    val poolIdMismatch = expectedPoolId.isNotBlank() &&
+        decoded != null &&
+        decoded.poolId.isNotBlank() &&
+        !decoded.poolId.equals(expectedPoolId, ignoreCase = true)
+    val expectedSignerMatchesVault = decoded?.requiredSignerAddresses?.any {
+        it.trim().lowercase(Locale.US) in ownedColdLowerSet
+    } == true
+    val isFullySafeToSign = decoded != null &&
+        coldVaultAddress.isNotBlank() &&
+        !requestedOutputUntrusted &&
+        singleInputSingleOutput &&
+        allOutputsLockThenTransfer &&
+        allOutputsLockBounded &&
+        allOutputsMatchColdVault &&
+        allOutputsMatchRequested &&
+        !poolIdMismatch &&
+        feeValid
+
+    AlertDialog(
+        onDismissRequest = { if (!isSubmitting) onDismiss() },
+        properties = DialogProperties(
+            securePolicy = SecureFlagPolicy.SecureOn,
+            dismissOnBackPress = !isSubmitting,
+            dismissOnClickOutside = !isSubmitting
+        ),
+        containerColor = SurfaceDark,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Default.Shield, contentDescription = null, tint = WhaleGold, modifier = Modifier.size(20.dp))
+                Text(
+                    text = "COLD DECOMMISSION SIGN & BROADCAST",
+                    color = WhaleGold,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 13.5.sp
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 480.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Inspect the decoded transaction below, authenticate with your Cold Decommission Vault, and broadcast directly to ML-PoolOps or Mintlayer Mainnet.",
+                    color = TextSecondary,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp
+                )
+
+                if (isExternalUntrustedOrigin) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(WhaleGold.copy(alpha = 0.14f))
+                            .border(1.dp, WhaleGold, RoundedCornerShape(8.dp))
+                            .padding(9.dp)
+                            .testTag("cold_decomm_external_origin_warning"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "⚠ EXTERNAL DEEP LINK — VERIFY ORIGIN",
+                            color = WhaleGold,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            text = "This cold-decommission request arrived from an external app link. Untrusted destination/callback overrides have been stripped and outputs remain strictly anchored to your phone's Cold Decommission Vault.",
+                            color = TextPrimary,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !isSubmitting) {
+                                    externalOriginConfirmed = !externalOriginConfirmed
+                                }
+                        ) {
+                            Checkbox(
+                                checked = externalOriginConfirmed,
+                                onCheckedChange = { if (!isSubmitting) externalOriginConfirmed = it },
+                                enabled = !isSubmitting,
+                                colors = CheckboxDefaults.colors(checkedColor = WhaleGold, uncheckedColor = TextMuted),
+                                modifier = Modifier.testTag("cold_decomm_external_origin_confirm_checkbox")
+                            )
+                            Text(
+                                text = "I initiated this cold decommission myself and verified every decoded field below",
+                                color = TextPrimary,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+                    }
+                }
+
+                // Unsigned Hex / Deep-link input (pre-filled when opened from QR/deep link, editable if opened manually)
+                if (request.unsignedHex.isBlank()) {
+                    OutlinedTextField(
+                        value = unsignedHexInput,
+                        onValueChange = { raw ->
+                            val trimmed = raw.trim()
+                            val parsedUri = com.example.poolops.PoolOpsColdDecommissionUriParser.parse(trimmed).getOrNull()
+                            if (parsedUri != null) {
+                                activeRequest = parsedUri
+                                unsignedHexInput = parsedUri.unsignedHex
+                            } else {
+                                unsignedHexInput = trimmed
+                            }
+                        },
+                        enabled = !isSubmitting,
+                        label = { Text("Unsigned Decommission Hex (40…) or Deep Link", color = TextSecondary) },
+                        minLines = 2,
+                        maxLines = 4,
+                        colors = poolOpsFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    TextButton(
+                        onClick = {
+                            val clip = safeReadClipboardText(context)
+                            if (!clip.isNullOrBlank()) {
+                                val parsedUri = com.example.poolops.PoolOpsColdDecommissionUriParser.parse(clip).getOrNull()
+                                if (parsedUri != null) {
+                                    activeRequest = parsedUri
+                                    unsignedHexInput = parsedUri.unsignedHex
+                                } else {
+                                    unsignedHexInput = clip
+                                }
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Default.ContentPaste, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Paste Unsigned Hex / Link", color = NeonCyan, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+
+                if (requestedOutputUntrusted) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(FieryRed.copy(alpha = 0.14f))
+                            .border(1.dp, FieryRed, RoundedCornerShape(8.dp))
+                            .padding(9.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "⚠ DESTINATION HIJACK BLOCKED",
+                            color = FieryRed,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            text = "External link requested output_address ($rawRequestedOutput) which does NOT belong to your phone's Cold Decommission Vault ($coldVaultAddress). Signing is disabled.",
+                            color = FieryRed,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+                }
+
+                // Decoded Verification Summary Card — anchored strictly to this phone's Cold Decommission Vault
+                if (decoded != null) {
+                    val payoutMl = MintlayerNetwork.atomsBigIntegerToDecimalMl(decoded.totalCoinOutAtoms)
+                    val stakerBalMl = stakerBalanceAtoms?.let { MintlayerNetwork.atomsBigIntegerToDecimalMl(it) }
+                    val feeMl = impliedFeeAtoms?.let { MintlayerNetwork.atomsBigIntegerToDecimalMl(it) }
+                    val cardAccent = if (isFullySafeToSign) MintlayerGreen else FieryRed
+                    val feeColor = when {
+                        !feeValid -> FieryRed
+                        (feeMl ?: 0.0) > 1.0 -> WhaleGold
+                        else -> MintlayerGreen
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(ObsidianBackground)
+                            .border(1.dp, cardAccent.copy(alpha = 0.75f), RoundedCornerShape(8.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.VerifiedUser,
+                                contentDescription = null,
+                                tint = cardAccent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "ON-DEVICE DECODED TRANSACTION (${decodedOutputs.size} OUTPUT${if (decodedOutputs.size == 1) "" else "S"})",
+                                color = cardAccent,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 10.5.sp
+                            )
+                        }
+                        if (decoded.poolId.isNotBlank() || expectedPoolId.isNotBlank()) {
+                            Text(
+                                text = "DECODED POOL: ${decoded.poolId.ifBlank { "Unknown" }}",
+                                color = if (poolIdMismatch) FieryRed else TextPrimary,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontSize = 11.sp,
+                                softWrap = true
+                            )
+                            if (poolIdMismatch) {
+                                Text(
+                                    text = "⚠ POOL ID MISMATCH: Request expected $expectedPoolId — signing blocked!",
+                                    color = FieryRed,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    softWrap = true
+                                )
+                            }
+                        }
+                        if (stakerBalMl != null) {
+                            Text(
+                                text = "POOL STAKER BALANCE: ${String.format(Locale.US, "%,.4f", stakerBalMl)} ML",
+                                color = TextPrimary,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Text(
+                            text = "RETURN TO COLD VAULT: ${String.format(Locale.US, "%,.4f", payoutMl)} ML",
+                            color = if (allOutputsMatchColdVault && feeValid) MintlayerGreen else FieryRed,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = if (feeMl != null) {
+                                "IMPLIED NETWORK FEE: ${String.format(Locale.US, "%,.6f", feeMl)} ML"
+                            } else {
+                                "IMPLIED NETWORK FEE: UNKNOWN (BLOCKED)"
+                            },
+                            color = feeColor,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp
+                        )
+                        if (coldVaultAddress.isNotBlank()) {
+                            Text(
+                                text = "YOUR COLD DECOMMISSION VAULT: $coldVaultAddress",
+                                color = TextSecondary,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontSize = 10.sp,
+                                softWrap = true
+                            )
+                        }
+
+                        // List EVERY decoded output individually; green ONLY when owned by this phone's Cold Vault
+                        decodedOutputs.forEachIndexed { idx, out ->
+                            val isLockTransfer = out.outputType.equals("LockThenTransfer", ignoreCase = true)
+                            val destOwnedByColdVault = ownedColdLowerSet.isNotEmpty() &&
+                                out.destinationAddress.trim().lowercase(Locale.US) in ownedColdLowerSet
+                            val lockOk = out.lockBlockCount != null &&
+                                out.lockBlockCount in 1L..NativeMintlayerCryptoEngine.MAX_COLD_DECOMMISSION_LOCK_BLOCKS
+                            val rowSafe = isLockTransfer && destOwnedByColdVault && lockOk
+                            val outMl = MintlayerNetwork.atomsBigIntegerToDecimalMl(out.amountAtoms)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(SurfaceElevated)
+                                    .border(
+                                        1.dp,
+                                        if (rowSafe) MintlayerGreen.copy(alpha = 0.45f) else FieryRed.copy(alpha = 0.85f),
+                                        RoundedCornerShape(6.dp)
+                                    )
+                                    .padding(7.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "OUTPUT #${idx + 1} • ${out.outputType.uppercase(Locale.US)} • ${String.format(Locale.US, "%,.4f", outMl)} ML",
+                                    color = if (isLockTransfer) MintlayerGreen else FieryRed,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.5.sp
+                                )
+                                Text(
+                                    text = "LOCK: ${out.lockSummary.ifBlank { "None" }}",
+                                    color = if (lockOk) WhaleGold else FieryRed,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontSize = 10.sp
+                                )
+                                Text(
+                                    text = "TO: ${out.destinationAddress.ifBlank { "Unknown" }}",
+                                    color = if (destOwnedByColdVault) MintlayerGreen else FieryRed,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontSize = 10.sp,
+                                    softWrap = true
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = when {
+                                coldVaultAddress.isBlank() -> "Cold Decommission Vault not configured on this phone."
+                                requestedOutputUntrusted ->
+                                    "⚠ SAFETY BLOCK: External link specified a destination NOT owned by your Cold Decommission Vault. Signing disabled."
+                                !singleInputSingleOutput ->
+                                    "⚠ SAFETY BLOCK: Cold decommission must have exactly 1 pool input and 1 LockThenTransfer output. Signing disabled."
+                                !allOutputsLockThenTransfer ->
+                                    "⚠ SAFETY BLOCK: Output is NOT a LockThenTransfer decommission return. Signing disabled."
+                                !allOutputsLockBounded ->
+                                    "⚠ SAFETY BLOCK: Output timelock exceeds safe ForBlockCount ceiling (${NativeMintlayerCryptoEngine.MAX_COLD_DECOMMISSION_LOCK_BLOCKS} blocks). Signing disabled."
+                                !feeValid ->
+                                    "⚠ SAFETY BLOCK: Implied network fee is outside safe bounds (must be > 0 and <= 10 ML). Signing disabled."
+                                poolIdMismatch ->
+                                    "⚠ SAFETY BLOCK: Decoded pool ID does not match the requested pool ID. Signing disabled."
+                                !allOutputsMatchColdVault ->
+                                    "⚠ SAFETY BLOCK: Output pays an address NOT owned by your phone's Cold Decommission Vault. Signing disabled."
+                                !allOutputsMatchRequested ->
+                                    "⚠ SAFETY BLOCK: Decoded output does not match your verified Cold Vault destination. Signing disabled."
+                                expectedSignerMatchesVault ->
+                                    "✓ Verified: 1-input LockThenTransfer paying your Cold Decommission Vault with bounded lock & fee, and required key matches."
+                                else ->
+                                    "✓ Verified: 1-input LockThenTransfer paying your Cold Decommission Vault with bounded lock & fee (will scan HD keys when signing)."
+                            },
+                            color = cardAccent,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+                } else if (!decodeError.isNullOrBlank()) {
+                    Text(
+                        text = "Unable to decode unsigned hex: $decodeError",
+                        color = FieryRed,
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.sp
+                    )
+                } else {
+                    if (expectedPoolId.isNotBlank()) {
+                        Text(
+                            text = "POOL: $expectedPoolId",
+                            color = TextPrimary,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontSize = 11.sp,
+                            softWrap = true
+                        )
+                    }
+                    if (coldVaultAddress.isNotBlank()) {
+                        Text(
+                            text = "YOUR COLD DECOMMISSION VAULT: $coldVaultAddress",
+                            color = MintlayerGreen,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontSize = 11.sp,
+                            softWrap = true
+                        )
+                    }
+                }
+
+                // Primary In-App Cold Vault Signing Path
+                if (coldVaultAddress.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !isSubmitting) { directMainnetMode = !directMainnetMode }
+                    ) {
+                        Checkbox(
+                            checked = directMainnetMode,
+                            onCheckedChange = { if (!isSubmitting) directMainnetMode = it },
+                            enabled = !isSubmitting,
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = NeonCyan,
+                                uncheckedColor = TextMuted
+                            )
+                        )
+                        Text(
+                            text = "Broadcast directly to Mintlayer Mainnet API v2 (works even if PC is offline)",
+                            color = TextSecondary,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+
+                    val canSignColdDecomm = !isSubmitting && isFullySafeToSign && (!isExternalUntrustedOrigin || externalOriginConfirmed)
+                    Button(
+                        onClick = {
+                            if (!canSignColdDecomm) return@Button
+                            // P0-1: Anchor outputAddress strictly to this phone's verified Cold Decommission Vault address.
+                            val updatedReq = activeRequest.copy(
+                                poolId = expectedPoolId,
+                                outputAddress = verifiedColdVaultDest,
+                                unsignedHex = unsignedHexInput.trim()
+                            )
+                            // P1-20: Lock button BEFORE launching biometric/PIN prompt to prevent double-tap race.
+                            isSubmitting = true
+                            InAppAuthPromptGuard.authenticateGuarded(
+                                context = context,
+                                title = "Sign Cold Pool Decommission",
+                                subtitle = "Authorize your isolated Cold Decommission Vault to sign & broadcast",
+                                onSuccess = {
+                                    onSignWithColdVault(updatedReq, directMainnetMode) {
+                                        isSubmitting = false
+                                    }
+                                },
+                                onError = { err ->
+                                    isSubmitting = false
+                                    Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                }
+                            )
+                        },
+                        enabled = canSignColdDecomm,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = WhaleGold,
+                            contentColor = OnAccentPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 44.dp)
+                            .testTag("cold_decomm_sign_with_vault_btn")
+                    ) {
+                        if (isSubmitting) {
+                            CircularProgressIndicator(
+                                color = OnAccentPrimary,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("SIGNING & BROADCASTING…", fontWeight = FontWeight.Black, fontSize = 11.5.sp)
+                        } else {
+                            Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (directMainnetMode) "SIGN WITH COLD VAULT & BROADCAST" else "SIGN WITH COLD VAULT & RETURN TO POOLOPS",
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+
+                // Collapsible Manual External Hardware / Air-Gapped Signer Fallback
+                TextButton(
+                    onClick = { showManualFallback = !showManualFallback },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (showManualFallback) "Hide Manual External Signer Hex" else "Advanced: External / Manual Signed Hex Fallback",
+                        color = NeonCyan,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp
+                    )
+                }
+
+                if (showManualFallback) {
+                    if (unsignedHexInput.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("Unsigned Cold Decommission Hex", unsignedHexInput.trim()))
+                                Toast.makeText(context, "Copied unsigned decommission hex", Toast.LENGTH_SHORT).show()
+                            },
+                            border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copy Unsigned Hex (${unsignedHexInput.trim().length / 2} bytes)", color = NeonCyan, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                        }
+                    }
+                    OutlinedTextField(
+                        value = signedHexInput,
+                        onValueChange = { signedHexInput = it },
+                        label = { Text("Signed Transaction Hex", color = TextSecondary) },
+                        placeholder = { Text("Paste externally signed hex to return to ML-PoolOps...", color = TextMuted) },
+                        minLines = 2,
+                        maxLines = 4,
+                        colors = poolOpsFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = {
+                                val clip = safeReadClipboardText(context)
+                                if (!clip.isNullOrBlank()) signedHexInput = clip
+                            }
+                        ) {
+                            Icon(Icons.Default.ContentPaste, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Paste Signed Hex", color = NeonCyan, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                        }
+                        Button(
+                            onClick = {
+                                isSubmitting = true
+                                onBroadcastSigned(signedHexInput.trim(), activeRequest.broadcastNonce) {
+                                    isSubmitting = false
+                                }
+                            },
+                            enabled = !isSubmitting && signedHexInput.trim().length >= 20,
+                            colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentPrimary)
+                        ) {
+                            Text("Broadcast Manual Hex", fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = { if (!isSubmitting) onDismiss() }, enabled = !isSubmitting) {
+                Text("Close", color = TextMuted)
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PoolOpsPoolRowCard(
+    pool: PoolOpsPoolSnapshot,
+    hideBalances: Boolean = false
+) {
+    val roleAccent = if (pool.role.equals("OPERATED", ignoreCase = true)) MintlayerGreen else NeonCyan
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(ObsidianBackground)
+            .border(
+                1.dp,
+                if (pool.isDecommissioned) FieryRed.copy(alpha = 0.65f) else roleAccent.copy(alpha = 0.35f),
+                RoundedCornerShape(8.dp)
+            )
+            .padding(9.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = pool.poolName.ifBlank { pool.poolId.take(14) },
+                color = TextPrimary,
+                fontFamily = RobotoMonoFontFamily,
+                fontWeight = FontWeight.Black,
+                fontSize = 12.5.sp,
+                modifier = Modifier.weight(1f),
+                softWrap = true
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(roleAccent.copy(alpha = 0.16f))
+                    .border(1.dp, roleAccent.copy(alpha = 0.6f), RoundedCornerShape(5.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = pool.role.uppercase(Locale.US),
+                    color = roleAccent,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.5.sp
+                )
+            }
+        }
+        val rewardsDisplay = if (hideBalances) "•••• ML" else "${String.format(Locale.US, "%,.1f", pool.rewardsEarned24hMl)} ML"
+        Text(
+            text = "APY ${String.format(Locale.US, "%.2f%%", pool.effectiveApyPercent)} • Margin ${String.format(Locale.US, "%.1f%%", pool.marginPercent)} • 24h: ${pool.blocksProduced24h} blk (+$rewardsDisplay)",
+            color = TextSecondary,
+            fontFamily = RobotoMonoFontFamily,
+            fontSize = 11.sp,
+            softWrap = true
+        )
+        if (pool.healthFlags.isNotEmpty() || pool.isDecommissioned) {
+            val allFlags = if (pool.isDecommissioned && "DECOMMISSIONED" !in pool.healthFlags) {
+                listOf("DECOMMISSIONED") + pool.healthFlags
+            } else pool.healthFlags
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                allFlags.forEach { flag ->
+                    val flagColor = if (flag.contains("DECOMM") || flag.contains("DISABLED")) FieryRed else WhaleGold
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(flagColor.copy(alpha = 0.16f))
+                            .border(1.dp, flagColor.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = flag.replace('_', ' '),
+                            color = flagColor,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PoolOpsMetricTile(
+    label: String,
+    value: String,
+    subtext: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(ObsidianBackground)
+            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+            .padding(9.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = label,
+            color = TextMuted,
+            fontFamily = RobotoMonoFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 11.5.sp,
+            softWrap = true
+        )
+        Text(
+            text = value,
+            color = accent,
+            fontFamily = RobotoMonoFontFamily,
+            fontWeight = FontWeight.Black,
+            fontSize = 12.5.sp,
+            softWrap = true
+        )
+        Text(
+            text = subtext,
+            color = TextSecondary,
+            fontFamily = RobotoMonoFontFamily,
+            fontSize = 11.5.sp,
+            softWrap = true
+        )
+    }
+}
+
+private enum class PoolOpsPairMode(val label: String) {
+    QR_OR_URI("QR / LINK"),
+    WIFI_CODE("WI-FI CODE"),
+    MANUAL("MANUAL")
+}
+
+@Composable
+internal fun PoolOpsPairingDialog(
+    initialPairingUri: String,
+    isExternalUntrustedOrigin: Boolean = false,
+    onDismiss: () -> Unit,
+    onConfirmPair: (
+        baseUrl: String,
+        token: String,
+        nodeId: String,
+        label: String,
+        certFingerprint: String,
+        allowPrivateHttp: Boolean
+    ) -> Unit,
+    onConfirmCodePair: (
+        baseUrl: String,
+        sixDigitCode: String,
+        certFingerprint: String,
+        onDone: () -> Unit
+    ) -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    var mode by remember { mutableStateOf(PoolOpsPairMode.QR_OR_URI) }
+    var rawUri by remember(initialPairingUri) { mutableStateOf(initialPairingUri) }
+    var externalOriginConfirmed by remember(initialPairingUri, isExternalUntrustedOrigin) {
+        mutableStateOf(!isExternalUntrustedOrigin)
+    }
+    var baseUrl by remember { mutableStateOf("") }
+    var token by remember { mutableStateOf("") }
+    var nodeId by remember { mutableStateOf("home-staker-01") }
+    var label by remember { mutableStateOf("Home Mintlayer Staker") }
+    var certFp by remember { mutableStateOf("") }
+
+    // Wi-Fi Auto-Discovery + 6-Digit Code state
+    var discoveredNodes by remember { mutableStateOf<List<DiscoveredPoolOpsNode>>(emptyList()) }
+    var isScanningLan by remember { mutableStateOf(false) }
+    var lanScanDone by remember { mutableStateOf(false) }
+    var codeBaseUrl by remember { mutableStateOf("") }
+    var wifiCertFp by remember { mutableStateOf("") }
+    var sixDigitCode by remember { mutableStateOf("") }
+    var isExchangingCode by remember { mutableStateOf(false) }
+    var isAwaitingQrCamera by remember { mutableStateOf(false) }
+    var pendingQrFilePath by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+
+    val qrCameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { captured ->
+        isAwaitingQrCamera = false
+        val path = pendingQrFilePath
+        pendingQrFilePath = null
+        val file = path?.let { java.io.File(it) }
+        if (captured && file != null) {
+            scope.launch {
+                val decoded = try {
+                    PoolOpsLanDiscovery.decodeQrFromFileAndCleanup(file)
+                } finally {
+                    // P3-6: Guarantee immediate deletion of temp QR camera capture immediately after decoding.
+                    purgeTempQrCaptureFiles(context, path)
+                }
+                if (!decoded.isNullOrBlank()) {
+                    rawUri = decoded
+                    Toast.makeText(context, "QR code scanned!", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(
+                        context,
+                        "Could not read QR code clearly. Hold steady closer to the PC screen or use Wi-Fi 6-Digit Code.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        } else {
+            purgeTempQrCaptureFiles(context, path)
+        }
+    }
+
+    fun runLanScan() {
+        if (isScanningLan) return
+        scope.launch {
+            isScanningLan = true
+            val found = PoolOpsLanDiscovery.discoverOnLan(timeoutMs = 1_600L)
+            discoveredNodes = found
+            // P1-11: NEVER auto-select an unauthenticated UDP discovery result — user must explicitly tap & verify.
+            isScanningLan = false
+            lanScanDone = true
+        }
+    }
+
+    LaunchedEffect(mode) {
+        if (mode == PoolOpsPairMode.WIFI_CODE && !lanScanDone) {
+            runLanScan()
+        }
+    }
+
+    val parsedUriResult = remember(rawUri) {
+        if (rawUri.isBlank()) null else PoolOpsPairingUriParser.parse(rawUri)
+    }
+
+    val effectiveUrl = when (mode) {
+        PoolOpsPairMode.QR_OR_URI -> parsedUriResult?.getOrNull()?.baseUrl.orEmpty()
+        PoolOpsPairMode.WIFI_CODE -> codeBaseUrl
+        PoolOpsPairMode.MANUAL -> baseUrl
+    }
+    val effectiveCertFp = when (mode) {
+        PoolOpsPairMode.QR_OR_URI -> parsedUriResult?.getOrNull()?.certFingerprintSha256.orEmpty()
+        PoolOpsPairMode.WIFI_CODE -> wifiCertFp
+        PoolOpsPairMode.MANUAL -> certFp
+    }
+    val pairingPolicyResult = remember(effectiveUrl, effectiveCertFp) {
+        if (effectiveUrl.isBlank()) null else PoolOpsTransportGuard.validatePairingConfig(
+            baseUrl = effectiveUrl,
+            certFingerprintSha256 = effectiveCertFp,
+            allowPrivateHttp = false
+        )
+    }
+
+    // P1-24 + P3-6: Secure PoolOps bearer token / pairing URI inputs & delete any temp QR camera
+    // photos immediately on ON_STOP / App Lock and DisposableEffect.onDispose (never leaving qr_capture_*.jpg on disk).
+    SecureScreenEffect(enabled = true)
+    ClearSecretsOnBackgroundEffect {
+        rawUri = ""
+        token = ""
+        sixDigitCode = ""
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                if (!isAwaitingQrCamera || AppPrivacyAndLockStore.isAppLockEnabled(context)) {
+                    purgeTempQrCaptureFiles(context, pendingQrFilePath)
+                    pendingQrFilePath = null
+                    isAwaitingQrCamera = false
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            purgeTempQrCaptureFiles(context, pendingQrFilePath)
+            pendingQrFilePath = null
+            isAwaitingQrCamera = false
+            rawUri = ""
+            token = ""
+            sixDigitCode = ""
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!isExchangingCode) onDismiss() },
+        properties = DialogProperties(
+            securePolicy = SecureFlagPolicy.SecureOn,
+            dismissOnBackPress = !isExchangingCode,
+            dismissOnClickOutside = !isExchangingCode
+        ),
+        containerColor = SurfaceDark,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "PAIR WITH ML POOLOPS",
+                    color = NeonCyan,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 15.sp
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+                    PoolOpsPairMode.entries.forEach { tab ->
+                        val active = mode == tab
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 36.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (active) NeonCyan else ObsidianBackground)
+                                .border(1.dp, if (active) NeonCyan else BorderSubtle, RoundedCornerShape(7.dp))
+                                .clickable { mode = tab }
+                                .padding(horizontal = 4.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = tab.label,
+                                color = if (active) OnAccentPrimary else TextSecondary,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 430.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Read-only monitoring pairing (no private keys or wallet secrets are ever shared). In ML-PoolOps, turn Mobile Companion ON in Wallets & Keys.",
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp
+                )
+
+                if (isExternalUntrustedOrigin) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(WhaleGold.copy(alpha = 0.14f))
+                            .border(1.dp, WhaleGold, RoundedCornerShape(8.dp))
+                            .padding(9.dp)
+                            .testTag("poolops_external_origin_warning"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "⚠ EXTERNAL DEEP LINK — VERIFY HOST & TLS PIN",
+                            color = WhaleGold,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            text = "This pairing URI arrived from an external app link. Confirm the target host URL and SHA-256 TLS fingerprint match your ML-PoolOps PC before pairing.",
+                            color = TextPrimary,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !isExchangingCode) {
+                                    externalOriginConfirmed = !externalOriginConfirmed
+                                }
+                        ) {
+                            Checkbox(
+                                checked = externalOriginConfirmed,
+                                onCheckedChange = { if (!isExchangingCode) externalOriginConfirmed = it },
+                                enabled = !isExchangingCode,
+                                colors = CheckboxDefaults.colors(checkedColor = WhaleGold, uncheckedColor = TextMuted),
+                                modifier = Modifier.testTag("poolops_external_origin_confirm_checkbox")
+                            )
+                            Text(
+                                text = "I initiated this pairing from my own ML-PoolOps PC and verified the host & TLS pin",
+                                color = TextPrimary,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+                    }
+                }
+
+                when (mode) {
+                    PoolOpsPairMode.QR_OR_URI -> {
+                        Button(
+                            onClick = {
+                                runCatching {
+                                    purgeTempQrCaptureFiles(context, pendingQrFilePath)
+                                    val (file, uri) = PoolOpsLanDiscovery.createTempQrCaptureTarget(context)
+                                    pendingQrFilePath = file.absolutePath
+                                    isAwaitingQrCamera = true
+                                    qrCameraLauncher.launch(uri)
+                                }.onFailure { err ->
+                                    isAwaitingQrCamera = false
+                                    purgeTempQrCaptureFiles(context, pendingQrFilePath)
+                                    pendingQrFilePath = null
+                                    Toast.makeText(
+                                        context,
+                                        err.message ?: "Camera unavailable — use Wi-Fi 6-Digit Code or Paste URI.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = NeonCyan,
+                                contentColor = OnAccentPrimary
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 44.dp)
+                                .testTag("poolops_scan_qr_btn")
+                        ) {
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "SCAN QR CODE FROM PC",
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 12.sp
+                            )
+                        }
+                        OutlinedTextField(
+                            value = rawUri,
+                            onValueChange = { rawUri = it },
+                            label = { Text("Or paste mintlayeraio://pair-poolops?v=1&…") },
+                            minLines = 2,
+                            maxLines = 4,
+                            keyboardOptions = KeyboardOptions(
+                                autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.Password
+                            ),
+                            colors = poolOpsFieldColors(),
+                            modifier = Modifier.fillMaxWidth().testTag("poolops_uri_input")
+                        )
+                        TextButton(
+                            onClick = {
+                                val clip = safeReadClipboardText(context)
+                                if (!clip.isNullOrBlank()) rawUri = clip
+                            }
+                        ) {
+                            Icon(Icons.Default.ContentPaste, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Paste Pairing URI", color = NeonCyan, fontWeight = FontWeight.Bold)
+                        }
+                        parsedUriResult?.onSuccess { parsed ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(ObsidianBackground)
+                                    .border(1.dp, MintlayerGreen.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                    .padding(9.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text("✓ Valid PoolOps v1 HTTPS Pairing URI", color = MintlayerGreen, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                                Text("Node: ${parsed.label} (${parsed.nodeId})", color = TextPrimary, fontSize = 12.sp)
+                                Text("Host: ${parsed.baseUrl}", color = TextSecondary, fontFamily = RobotoMonoFontFamily, fontSize = 11.sp)
+                                val pinSummary = if (parsed.certFingerprintSha256.isNotBlank()) {
+                                    "TLS Pin: sha256:${parsed.certFingerprintSha256.take(16)}…${parsed.certFingerprintSha256.takeLast(8)}"
+                                } else {
+                                    "TLS: Tailscale / System CA HTTPS"
+                                }
+                                Text(pinSummary, color = NeonCyan, fontFamily = RobotoMonoFontFamily, fontSize = 10.5.sp)
+                            }
+                        }?.onFailure { err ->
+                            Text(err.message ?: "Invalid pairing URI", color = FieryRed, fontSize = 12.sp)
+                        }
+                    }
+
+                    PoolOpsPairMode.WIFI_CODE -> {
+                        OutlinedButton(
+                            onClick = { runLanScan() },
+                            enabled = !isScanningLan,
+                            border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth().testTag("poolops_wifi_scan_btn")
+                        ) {
+                            if (isScanningLan) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(15.dp),
+                                    strokeWidth = 2.dp,
+                                    color = NeonCyan
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Scanning Home Wi-Fi…", color = NeonCyan, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            } else {
+                                Icon(Icons.Default.WifiFind, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Auto-Find ML-PoolOps on Wi-Fi", color = NeonCyan, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        }
+
+                        if (discoveredNodes.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "FOUND ON YOUR WI-FI (${discoveredNodes.size}) — TAP TO SELECT & VERIFY",
+                                    color = MintlayerGreen,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp
+                                )
+                                discoveredNodes.forEach { node ->
+                                    val selected = codeBaseUrl.trim() == node.baseUrl
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(ObsidianBackground)
+                                            .border(
+                                                1.dp,
+                                                if (selected) MintlayerGreen else BorderSubtle,
+                                                RoundedCornerShape(8.dp)
+                                            )
+                                            .clickable { codeBaseUrl = node.baseUrl }
+                                            .padding(9.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = node.label,
+                                            color = if (selected) MintlayerGreen else TextPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp
+                                        )
+                                        Text(
+                                            text = node.baseUrl,
+                                            color = TextSecondary,
+                                            fontFamily = RobotoMonoFontFamily,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (lanScanDone && !isScanningLan) {
+                            Text(
+                                text = "No PC replied to Wi-Fi broadcast yet. Make sure Mobile Companion is ON in ML-PoolOps (or enter your PC's HTTPS Wi-Fi / Tailscale URL below).",
+                                color = TextMuted,
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = codeBaseUrl,
+                            onValueChange = { codeBaseUrl = it },
+                            label = { Text("PC HTTPS Address (https://192.168.x.y:3001 or *.ts.net)") },
+                            singleLine = true,
+                            colors = poolOpsFieldColors(),
+                            modifier = Modifier.fillMaxWidth().testTag("poolops_code_url_input")
+                        )
+                        OutlinedTextField(
+                            value = wifiCertFp,
+                            onValueChange = { wifiCertFp = it },
+                            label = { Text("TLS Cert SHA-256 Fingerprint (required for LAN IP)") },
+                            placeholder = { Text("sha256:<64-hex> shown in ML-PoolOps", color = TextMuted) },
+                            singleLine = true,
+                            colors = poolOpsFieldColors(),
+                            modifier = Modifier.fillMaxWidth().testTag("poolops_wifi_fp_input")
+                        )
+                        OutlinedTextField(
+                            value = sixDigitCode,
+                            onValueChange = { input ->
+                                sixDigitCode = input.filter { it.isDigit() }.take(6)
+                            },
+                            label = { Text("6-Digit Code Shown on PC") },
+                            placeholder = { Text("e.g. 482917", color = TextMuted) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.NumberPassword
+                            ),
+                            colors = poolOpsFieldColors(),
+                            modifier = Modifier.fillMaxWidth().testTag("poolops_six_digit_input")
+                        )
+                    }
+
+                    PoolOpsPairMode.MANUAL -> {
+                        OutlinedTextField(
+                            value = baseUrl,
+                            onValueChange = { baseUrl = it },
+                            label = { Text("HTTPS Base URL (https://poolops.tailnet.ts.net or https://192.168.x.y:3001)") },
+                            singleLine = true,
+                            colors = poolOpsFieldColors(),
+                            modifier = Modifier.fillMaxWidth().testTag("poolops_url_input")
+                        )
+                        OutlinedTextField(
+                            value = certFp,
+                            onValueChange = { certFp = it },
+                            label = { Text("TLS Cert SHA-256 Fingerprint (required for LAN IP)") },
+                            placeholder = { Text("sha256:<64-hex> (optional for https://*.ts.net)", color = TextMuted) },
+                            singleLine = true,
+                            colors = poolOpsFieldColors(),
+                            modifier = Modifier.fillMaxWidth().testTag("poolops_manual_fp_input")
+                        )
+                        OutlinedTextField(
+                            value = token,
+                            onValueChange = { token = it },
+                            label = { Text("Read-Only Bearer Token (mlpo_live_… or mlpo_pair_…)") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(
+                                autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.Password
+                            ),
+                            colors = poolOpsFieldColors(),
+                            modifier = Modifier.fillMaxWidth().testTag("poolops_token_input")
+                        )
+                        OutlinedTextField(
+                            value = nodeId,
+                            onValueChange = { nodeId = it },
+                            label = { Text("Node ID (e.g. home-staker-01)") },
+                            singleLine = true,
+                            colors = poolOpsFieldColors(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = label,
+                            onValueChange = { label = it },
+                            label = { Text("Display Label") },
+                            singleLine = true,
+                            colors = poolOpsFieldColors(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                if (pairingPolicyResult != null && pairingPolicyResult.isFailure) {
+                    Text(
+                        text = pairingPolicyResult.exceptionOrNull()?.message ?: "Invalid HTTPS pairing configuration.",
+                        color = FieryRed,
+                        fontSize = 12.sp,
+                        softWrap = true
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            val originApproved = !isExternalUntrustedOrigin || externalOriginConfirmed
+            val canPair = originApproved && when (mode) {
+                PoolOpsPairMode.QR_OR_URI -> parsedUriResult?.isSuccess == true && pairingPolicyResult?.isSuccess == true
+                PoolOpsPairMode.WIFI_CODE -> !isExchangingCode && sixDigitCode.length == 6 && pairingPolicyResult?.isSuccess == true
+                PoolOpsPairMode.MANUAL -> pairingPolicyResult?.isSuccess == true && token.trim().isNotEmpty() && nodeId.trim().isNotEmpty()
+            }
+            Button(
+                onClick = {
+                    when (mode) {
+                        PoolOpsPairMode.QR_OR_URI -> {
+                            val p = parsedUriResult?.getOrNull() ?: return@Button
+                            onConfirmPair(p.baseUrl, p.token, p.nodeId, p.label, p.certFingerprintSha256, false)
+                        }
+                        PoolOpsPairMode.WIFI_CODE -> {
+                            isExchangingCode = true
+                            onConfirmCodePair(codeBaseUrl, sixDigitCode, wifiCertFp) {
+                                isExchangingCode = false
+                            }
+                        }
+                        PoolOpsPairMode.MANUAL -> {
+                            onConfirmPair(baseUrl, token, nodeId, label, certFp, false)
+                        }
+                    }
+                },
+                enabled = canPair,
+                colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentPrimary),
+                modifier = Modifier.testTag("poolops_confirm_pair_btn")
+            ) {
+                Text(
+                    text = if (isExchangingCode) "Pairing…" else "Pair Node",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { if (!isExchangingCode) onDismiss() }, enabled = !isExchangingCode) {
+                Text("Cancel", color = TextMuted)
+            }
+        }
+    )
+}
+
+@Composable
+private fun poolOpsFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = NeonCyan,
+    unfocusedBorderColor = BorderSubtle,
+    focusedTextColor = TextPrimary,
+    unfocusedTextColor = TextPrimary,
+    focusedContainerColor = ObsidianBackground,
+    unfocusedContainerColor = ObsidianBackground
+)
+
+private fun statusAccentColor(status: PoolOpsNodeStatus): Color = when (status) {
+    PoolOpsNodeStatus.HEALTHY -> MintlayerGreen
+    PoolOpsNodeStatus.SYNCING -> NeonCyan
+    PoolOpsNodeStatus.DEGRADED -> WhaleGold
+    PoolOpsNodeStatus.STAKING_PAUSED -> FieryRed
+    PoolOpsNodeStatus.OFFLINE -> TextMuted
+}
+
+private fun formatUptime(seconds: Long): String {
+    val days = seconds / 86_400L
+    val hours = (seconds % 86_400L) / 3_600L
+    val mins = (seconds % 3_600L) / 60L
+    return when {
+        days > 0L -> "${days}d ${hours}h"
+        hours > 0L -> "${hours}h ${mins}m"
+        else -> "${mins}m"
+    }
+}

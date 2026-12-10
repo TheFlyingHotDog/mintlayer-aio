@@ -1,0 +1,270 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 4,
+    "identityHash": "ff2d75a9b070401fbb1b589d44b95bd2",
+    "entities": [
+      {
+        "tableName": "tracked_wallets",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`address` TEXT NOT NULL, `nickname` TEXT NOT NULL, `category` TEXT NOT NULL, `notes` TEXT NOT NULL, `alertOnWithdrawal` INTEGER NOT NULL, `alertOnTrade` INTEGER NOT NULL, `minAlertAmount` REAL NOT NULL, `savedTimestamp` INTEGER NOT NULL, `lastActiveTimestamp` INTEGER NOT NULL, `cachedBalance` REAL NOT NULL, PRIMARY KEY(`address`))",
+        "fields": [
+          {
+            "fieldPath": "address",
+            "columnName": "address",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "nickname",
+            "columnName": "nickname",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "category",
+            "columnName": "category",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "notes",
+            "columnName": "notes",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "alertOnWithdrawal",
+            "columnName": "alertOnWithdrawal",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "alertOnTrade",
+            "columnName": "alertOnTrade",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "minAlertAmount",
+            "columnName": "minAlertAmount",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "savedTimestamp",
+            "columnName": "savedTimestamp",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastActiveTimestamp",
+            "columnName": "lastActiveTimestamp",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "cachedBalance",
+            "columnName": "cachedBalance",
+            "affinity": "REAL",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "address"
+          ]
+        }
+      },
+      {
+        "tableName": "discovered_venues",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`venueId` TEXT NOT NULL, `displayName` TEXT NOT NULL, `shortCode` TEXT NOT NULL, `venueKind` TEXT NOT NULL, `pairLabel` TEXT NOT NULL, `mappedExchangeName` TEXT, `colorHex` INTEGER NOT NULL, `lastPriceUsd` REAL NOT NULL, `volume24hUsd` REAL NOT NULL, `liquidityUsd` REAL NOT NULL, `spreadPct` REAL NOT NULL, `sourceLabel` TEXT NOT NULL, `tradeUrl` TEXT NOT NULL, `firstDiscoveredAtMs` INTEGER NOT NULL, `lastSeenAtMs` INTEGER NOT NULL, `listingAlertSent` INTEGER NOT NULL, PRIMARY KEY(`venueId`))",
+        "fields": [
+          {
+            "fieldPath": "venueId",
+            "columnName": "venueId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "displayName",
+            "columnName": "displayName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "shortCode",
+            "columnName": "shortCode",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "venueKind",
+            "columnName": "venueKind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "pairLabel",
+            "columnName": "pairLabel",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "mappedExchangeName",
+            "columnName": "mappedExchangeName",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "colorHex",
+            "columnName": "colorHex",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastPriceUsd",
+            "columnName": "lastPriceUsd",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "volume24hUsd",
+            "columnName": "volume24hUsd",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "liquidityUsd",
+            "columnName": "liquidityUsd",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "spreadPct",
+            "columnName": "spreadPct",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sourceLabel",
+            "columnName": "sourceLabel",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tradeUrl",
+            "columnName": "tradeUrl",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "firstDiscoveredAtMs",
+            "columnName": "firstDiscoveredAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastSeenAtMs",
+            "columnName": "lastSeenAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "listingAlertSent",
+            "columnName": "listingAlertSent",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "venueId"
+          ]
+        }
+      },
+      {
+        "tableName": "seen_dex_orders",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`orderKey` TEXT NOT NULL, `orderIdBech32` TEXT NOT NULL, `giveAssetSymbol` TEXT NOT NULL, `askAssetSymbol` TEXT NOT NULL, `giveAmount` REAL NOT NULL, `askAmount` REAL NOT NULL, `initiallyGivenAmount` REAL NOT NULL, `initiallyAskedAmount` REAL NOT NULL, `htlcState` TEXT NOT NULL, `firstSeenAtMs` INTEGER NOT NULL, `lastUpdatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`orderKey`))",
+        "fields": [
+          {
+            "fieldPath": "orderKey",
+            "columnName": "orderKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "orderIdBech32",
+            "columnName": "orderIdBech32",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "giveAssetSymbol",
+            "columnName": "giveAssetSymbol",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "askAssetSymbol",
+            "columnName": "askAssetSymbol",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "giveAmount",
+            "columnName": "giveAmount",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "askAmount",
+            "columnName": "askAmount",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "initiallyGivenAmount",
+            "columnName": "initiallyGivenAmount",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "initiallyAskedAmount",
+            "columnName": "initiallyAskedAmount",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "htlcState",
+            "columnName": "htlcState",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "firstSeenAtMs",
+            "columnName": "firstSeenAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastUpdatedAtMs",
+            "columnName": "lastUpdatedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "orderKey"
+          ]
+        }
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'ff2d75a9b070401fbb1b589d44b95bd2')"
+    ]
+  }
+}

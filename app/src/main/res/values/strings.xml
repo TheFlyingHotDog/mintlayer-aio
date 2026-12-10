@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Mintlayer AIO</string>
+    <string name="widget_mintlayer_aio_label">Mintlayer AIO — Basic Pulse &amp; Staking</string>
+    <string name="widget_mintlayer_aio_desc">Customizable ML/BTC pulse, wallet &amp; staking overview, network block pulse, and node sync health</string>
+    <string name="widget_poolops_fleet_label">Mintlayer AIO — PoolOps Fleet &amp; Safety</string>
+    <string name="widget_poolops_fleet_desc">Customizable PoolOps fleet yield, harvest queue, RPC/indexer cache, 4-tier PC Safety headroom, and anomaly alerts</string>
+</resources>

@@ -1,0 +1,1392 @@
+package com.example.ui.dialogs
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.CurrencyBitcoin
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.LockClock
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.SecureFlagPolicy
+import com.example.ui.components.ClearSecretsOnBackgroundEffect
+import com.example.ui.components.InAppAuthPromptGuard
+import com.example.ui.components.LocalSecureDialogPolicy
+import com.example.ui.components.SecureScreenEffect
+import com.example.ui.components.copySensitiveToClipboard
+import com.example.ui.theme.BorderSubtle
+import com.example.ui.theme.FieryRed
+import com.example.ui.theme.MintlayerGreen
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.ObsidianBackground
+import com.example.ui.theme.RobotoMonoFontFamily
+import com.example.ui.theme.SurfaceDark
+import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.WhaleGold
+import com.example.wallet.BiometricAuthHelper
+import com.example.wallet.BitcoinAddressType
+import com.example.wallet.BitcoinCryptoEngine
+import com.example.wallet.BitcoinWalletSnapshot
+import com.example.wallet.BitcoinWalletSyncAndTxEngine
+import com.example.wallet.BroadcastBitcoinOutcome
+import com.example.wallet.HtlcSwapRole
+import com.example.wallet.MintlayerHtlcSwapEngine
+import com.example.wallet.MintlayerTransactionBuilder
+import com.example.wallet.PersistedHtlcSwapRecord
+import com.example.wallet.PreparedBitcoinSendPlan
+import com.example.wallet.TransactionDetailRecord
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.util.Locale
+
+private val BitcoinOrange = Color(0xFFF7931A)
+
+private fun renderBtcQrBitmap(content: String, sizePx: Int = 520): Bitmap? = runCatching {
+    val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx)
+    val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.RGB_565)
+    for (x in 0 until sizePx) {
+        for (y in 0 until sizePx) {
+            bmp.setPixel(x, y, if (matrix.get(x, y)) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+        }
+    }
+    bmp
+}.getOrNull()
+
+/**
+ * Mojito-aligned Bitcoin Receive Sheet defaulting to Native SegWit (`bc1q...`) with an
+ * optional toggle for Nested SegWit (`3...`):
+ *  - Primary default: Native SegWit (`m/84'/0'/0'/0/i`, `bc1q...`)
+ *  - Legacy compatibility: Nested SegWit (`m/49'/0'/0'/0/i`, `3...`)
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BitcoinReceiveBottomSheet(
+    segwitAddress: String,
+    segwitPath: String,
+    nestedSegwitAddress: String,
+    nestedSegwitPath: String,
+    onDismiss: () -> Unit
+) {
+    BackHandler { onDismiss() }
+    val context = LocalContext.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var selectedType by remember { mutableStateOf(BitcoinAddressType.NATIVE_SEGWIT_BIP84) }
+
+    val activeAddress = if (selectedType == BitcoinAddressType.NATIVE_SEGWIT_BIP84) segwitAddress else nestedSegwitAddress
+    val activePath = if (selectedType == BitcoinAddressType.NATIVE_SEGWIT_BIP84) segwitPath else nestedSegwitPath
+    val qrBitmap = remember(activeAddress) {
+        if (activeAddress.isNotBlank()) renderBtcQrBitmap("bitcoin:$activeAddress") else null
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        properties = ModalBottomSheetProperties(securePolicy = LocalSecureDialogPolicy.current),
+        containerColor = SurfaceDark,
+        contentColor = TextPrimary,
+        modifier = Modifier.testTag("btc_receive_bottom_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.CurrencyBitcoin, contentDescription = null, tint = BitcoinOrange, modifier = Modifier.size(22.dp))
+                    Text(
+                        text = "RECEIVE BITCOIN (BTC)",
+                        color = TextPrimary,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 16.sp
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = TextSecondary)
+                }
+            }
+
+            // SegWit (bc1q) vs Taproot (bc1p) toggle
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                BitcoinAddressType.entries.forEach { type ->
+                    val active = selectedType == type
+                    Surface(
+                        color = if (active) BitcoinOrange.copy(alpha = 0.22f) else SurfaceElevated,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (active) BitcoinOrange else BorderSubtle),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 44.dp)
+                            .clickable { selectedType = type }
+                            .testTag("btc_recv_type_${type.name}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(6.dp)) {
+                            Text(
+                                text = type.shortBadge,
+                                color = if (active) BitcoinOrange else TextSecondary,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (qrBitmap != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.White)
+                        .padding(12.dp)
+                ) {
+                    Image(
+                        bitmap = qrBitmap.asImageBitmap(),
+                        contentDescription = "Bitcoin Receive QR Code",
+                        modifier = Modifier.size(210.dp)
+                    )
+                }
+            }
+
+            Surface(
+                color = ObsidianBackground,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, BitcoinOrange.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "${selectedType.displayLabel} • $activePath",
+                        color = BitcoinOrange,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = activeAddress,
+                        color = TextPrimary,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        modifier = Modifier.testTag("btc_receive_address_text")
+                    )
+                }
+            }
+
+            Button(
+                onClick = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("Bitcoin Address", activeAddress))
+                    Toast.makeText(context, "Copied ${selectedType.shortBadge} address", Toast.LENGTH_SHORT).show()
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = BitcoinOrange, contentColor = ObsidianBackground),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("btc_copy_address_btn")
+            ) {
+                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("COPY BITCOIN ADDRESS", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)
+            }
+        }
+    }
+}
+
+/**
+ * Native Bitcoin Send Sheet with `bc1q`/`bc1p` validation, live Mempool.space `sat/vB`
+ * fee tier selector, human-readable Pre-Sign Safety confirmation, and BiometricPrompt signing.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun BitcoinSendBottomSheet(
+    snapshot: BitcoinWalletSnapshot,
+    hideBalances: Boolean = false,
+    onDismiss: () -> Unit,
+    onPrepareSend: (
+        recipient: String,
+        amountSats: Long,
+        feeRateSatPerVb: Int,
+        onResult: (Result<PreparedBitcoinSendPlan>) -> Unit
+    ) -> Unit,
+    onSignAndBroadcast: (
+        plan: PreparedBitcoinSendPlan,
+        onResult: (Result<BroadcastBitcoinOutcome>) -> Unit
+    ) -> Unit,
+    onInspectBroadcastTx: (TransactionDetailRecord) -> Unit
+) {
+    val context = LocalContext.current
+    val fees = snapshot.recommendedFees
+
+    var recipientInput by remember { mutableStateOf("") }
+    var amountBtcInput by remember { mutableStateOf("") }
+    var selectedFeeRate by remember { mutableIntStateOf(fees.halfHourFeeSatPerVb) }
+    var selectedFeeTierKey by remember { mutableStateOf("medium") }
+    var isCustomFeeMode by remember { mutableStateOf(false) }
+    var customFeeInput by remember { mutableStateOf(fees.halfHourFeeSatPerVb.toString()) }
+    var isWorking by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var preparedPlan by remember { mutableStateOf<PreparedBitcoinSendPlan?>(null) }
+    var broadcastOutcome by remember { mutableStateOf<BroadcastBitcoinOutcome?>(null) }
+
+    BackHandler { if (!isWorking) onDismiss() }
+    SecureScreenEffect(enabled = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { target -> !isWorking || target != SheetValue.Hidden }
+    )
+
+    ModalBottomSheet(
+        onDismissRequest = { if (!isWorking) onDismiss() },
+        sheetState = sheetState,
+        properties = ModalBottomSheetProperties(
+            securePolicy = SecureFlagPolicy.SecureOn,
+            shouldDismissOnBackPress = !isWorking
+        ),
+        containerColor = SurfaceDark,
+        contentColor = TextPrimary,
+        modifier = Modifier.testTag("btc_send_bottom_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = BitcoinOrange, modifier = Modifier.size(20.dp))
+                    Text(
+                        text = "SEND BITCOIN (BTC)",
+                        color = TextPrimary,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 16.sp
+                    )
+                }
+                IconButton(enabled = !isWorking, onClick = { if (!isWorking) onDismiss() }) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = TextSecondary)
+                }
+            }
+
+            if (broadcastOutcome != null) {
+                val out = broadcastOutcome!!
+                Surface(
+                    color = ObsidianBackground,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MintlayerGreen),
+                    modifier = Modifier.fillMaxWidth().testTag("btc_send_success_card")
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Default.Verified, contentDescription = null, tint = MintlayerGreen, modifier = Modifier.size(22.dp))
+                            Text("BROADCAST TO BITCOIN MEMPOOL", color = MintlayerGreen, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 14.sp)
+                        }
+                        Text("TXID: ${out.txid}", color = NeonCyan, fontFamily = RobotoMonoFontFamily, fontSize = 12.sp)
+                        Button(
+                            onClick = {
+                                onDismiss()
+                                onInspectBroadcastTx(out.optimisticRecord)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = ObsidianBackground),
+                            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text("VIEW TX DETAILS", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)
+                        }
+                    }
+                }
+            } else if (preparedPlan != null) {
+                val plan = preparedPlan!!
+                Surface(
+                    color = ObsidianBackground,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, BitcoinOrange),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("btc_send_presign_card")
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Text("PRE-SIGN BITCOIN CONFIRMATION", color = BitcoinOrange, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 14.sp)
+                        Text("Recipient: ${plan.recipientAddress}", color = NeonCyan, fontFamily = RobotoMonoFontFamily, fontSize = 12.sp)
+                        Text(
+                            text = "Amount: ${BitcoinWalletSyncAndTxEngine.formatBtc(plan.amountSats)} BTC (${String.format(Locale.US, "%,d", plan.amountSats)} sats)",
+                            color = TextPrimary,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                        Text(
+                            text = "Network Fee: ${String.format(Locale.US, "%,d", plan.feeSats)} sats (${plan.feeRateSatPerVb} sat/vB • ~${plan.estimatedVsizeBytes} vB)",
+                            color = WhaleGold,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = if (plan.changeSats > 0L) {
+                                "Inputs: ${plan.selectedInputs.size} UTXO(s) • Change: ${BitcoinWalletSyncAndTxEngine.formatBtc(plan.changeSats)} BTC (${String.format(Locale.US, "%,d", plan.changeSats)} sats) → ${plan.changeAddress}"
+                            } else {
+                                "Inputs: ${plan.selectedInputs.size} UTXO(s) • Change: 0 BTC"
+                            },
+                            color = TextSecondary,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+
+                errorMsg?.let { Text(it, color = FieryRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        enabled = !isWorking,
+                        onClick = { preparedPlan = null; errorMsg = null },
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Text("EDIT", fontFamily = RobotoMonoFontFamily, color = TextPrimary)
+                    }
+                    Button(
+                        enabled = !isWorking,
+                        onClick = {
+                            if (isWorking) return@Button
+                            // P1-20: Lock button BEFORE launching biometric/PIN prompt to block double-tap race.
+                            isWorking = true
+                            errorMsg = null
+                            InAppAuthPromptGuard.authenticateGuarded(
+                                context = context,
+                                title = "Sign Bitcoin Transaction",
+                                subtitle = "Send ${BitcoinWalletSyncAndTxEngine.formatBtc(plan.amountSats)} BTC",
+                                onSuccess = {
+                                    onSignAndBroadcast(plan) { res ->
+                                        isWorking = false
+                                        res.onSuccess { broadcastOutcome = it }
+                                            .onFailure { errorMsg = it.message ?: "BTC broadcast failed." }
+                                    }
+                                },
+                                onError = { err ->
+                                    isWorking = false
+                                    errorMsg = err
+                                }
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = BitcoinOrange, contentColor = ObsidianBackground),
+                        modifier = Modifier.weight(1.5f).defaultMinSize(minHeight = 48.dp).testTag("btc_send_confirm_sign_btn")
+                    ) {
+                        if (isWorking) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), color = ObsidianBackground, strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("SIGN & SEND BTC", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    text = if (hideBalances) {
+                        "Available: ••••• BTC (•••• sats)"
+                    } else {
+                        "Available: ${BitcoinWalletSyncAndTxEngine.formatBtc(snapshot.totalSats)} BTC (${String.format(Locale.US, "%,d", snapshot.totalSats)} sats)"
+                    },
+                    color = BitcoinOrange,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp
+                )
+
+                OutlinedTextField(
+                    value = recipientInput,
+                    onValueChange = { recipientInput = it },
+                    enabled = !isWorking,
+                    label = { Text("Recipient Bitcoin Address (bc1q..., bc1p..., 3..., 1...)", color = TextSecondary, fontSize = 12.sp) },
+                    singleLine = true,
+                    textStyle = TextStyle(color = TextPrimary, fontFamily = RobotoMonoFontFamily, fontSize = 13.sp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = BitcoinOrange,
+                        unfocusedBorderColor = BorderSubtle,
+                        focusedContainerColor = ObsidianBackground,
+                        unfocusedContainerColor = ObsidianBackground
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("btc_send_recipient_input")
+                )
+
+                OutlinedTextField(
+                    value = amountBtcInput,
+                    onValueChange = { amountBtcInput = it },
+                    enabled = !isWorking,
+                    label = { Text("Amount (BTC)", color = TextSecondary, fontSize = 12.sp) },
+                    singleLine = true,
+                    textStyle = TextStyle(color = TextPrimary, fontFamily = RobotoMonoFontFamily, fontSize = 13.sp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = BitcoinOrange,
+                        unfocusedBorderColor = BorderSubtle,
+                        focusedContainerColor = ObsidianBackground,
+                        unfocusedContainerColor = ObsidianBackground
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("btc_send_amount_input")
+                )
+
+                // Mojito-style Fee Presets: Slow / Medium / Fast + Custom (sat/vB)
+                Text("NETWORK FEE (sat/vB)", color = TextSecondary, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val presets = listOf(
+                        Triple("Slow", fees.hourFeeSatPerVb, "slow"),
+                        Triple("Medium", fees.halfHourFeeSatPerVb, "medium"),
+                        Triple("Fast", fees.fastestFeeSatPerVb, "fast")
+                    )
+                    presets.forEach { (label, rate, key) ->
+                        val active = !isCustomFeeMode && selectedFeeTierKey == key
+                        Surface(
+                            color = if (active) BitcoinOrange.copy(alpha = 0.22f) else SurfaceElevated,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, if (active) BitcoinOrange else BorderSubtle),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 40.dp)
+                                .clickable(enabled = !isWorking) {
+                                    isCustomFeeMode = false
+                                    selectedFeeTierKey = key
+                                    selectedFeeRate = rate
+                                    customFeeInput = rate.toString()
+                                }
+                                .testTag("btc_fee_preset_$key")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                Text(
+                                    text = "$label ($rate sat/vB)",
+                                    color = if (active) BitcoinOrange else TextSecondary,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
+                    Surface(
+                        color = if (isCustomFeeMode) BitcoinOrange.copy(alpha = 0.22f) else SurfaceElevated,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (isCustomFeeMode) BitcoinOrange else BorderSubtle),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 40.dp)
+                            .clickable(enabled = !isWorking) { isCustomFeeMode = true }
+                            .testTag("btc_fee_preset_custom")
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                            Text(
+                                text = "Custom",
+                                color = if (isCustomFeeMode) BitcoinOrange else TextSecondary,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+
+                if (isCustomFeeMode) {
+                    OutlinedTextField(
+                        value = customFeeInput,
+                        onValueChange = { raw ->
+                            customFeeInput = raw.filter { it.isDigit() }
+                            customFeeInput.toIntOrNull()?.takeIf { it >= 1 }?.let { selectedFeeRate = it }
+                        },
+                        enabled = !isWorking,
+                        label = { Text("Custom Fee Rate (sat/vB)", color = TextSecondary, fontSize = 12.sp) },
+                        singleLine = true,
+                        textStyle = TextStyle(color = TextPrimary, fontFamily = RobotoMonoFontFamily, fontSize = 13.sp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = BitcoinOrange,
+                            unfocusedBorderColor = BorderSubtle,
+                            focusedContainerColor = ObsidianBackground,
+                            unfocusedContainerColor = ObsidianBackground
+                        ),
+                        modifier = Modifier.fillMaxWidth().testTag("btc_fee_custom_input")
+                    )
+                }
+
+                errorMsg?.let { Text(it, color = FieryRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+
+                Button(
+                    enabled = !isWorking,
+                    onClick = {
+                        errorMsg = null
+                        val sats = MintlayerTransactionBuilder.parseStrictBtcToSats(amountBtcInput).getOrElse { err ->
+                            errorMsg = err.message ?: "Enter a valid BTC amount greater than 0 (max 21,000,000 BTC)."
+                            return@Button
+                        }
+                        if (sats <= 0L) {
+                            errorMsg = "Enter a valid BTC amount greater than 0 (max 21,000,000 BTC)."
+                            return@Button
+                        }
+                        val effectiveFeeRate = if (isCustomFeeMode) {
+                            customFeeInput.trim().toIntOrNull()?.takeIf { it in 1..10_000 } ?: run {
+                                errorMsg = "Enter a valid custom fee rate (1–10,000 sat/vB)."
+                                return@Button
+                            }
+                        } else {
+                            selectedFeeRate
+                        }
+                        isWorking = true
+                        onPrepareSend(recipientInput, sats, effectiveFeeRate) { res ->
+                            isWorking = false
+                            res.onSuccess { preparedPlan = it }
+                                .onFailure { errorMsg = it.message ?: "Unable to prepare BTC transaction." }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BitcoinOrange, contentColor = ObsidianBackground),
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("btc_send_prepare_btn")
+                ) {
+                    Text("REVIEW BTC TRANSACTION", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Phase 4 Bitcoin HTLC Leg Sheet: Funds a native Bitcoin P2WSH HTLC (sharing the exact SHA-256
+ * secret hash with Mintlayer), Claims a counterparty BTC HTLC by revealing the 32-byte preimage,
+ * or Refunds an expired BTC HTLC after `refundCsvBlocks` confirmations.
+ */
+private data class PendingBtcHtlcSpendReview(
+    val isClaim: Boolean,
+    val txid: String,
+    val vout: Int,
+    val amountSats: Long,
+    val witnessScriptHex: String,
+    val secretPreimageHex: String,
+    val csvBlocks: Int,
+    val destAddress: String,
+    val feeRateSatPerVb: Int
+) {
+    override fun toString(): String =
+        "PendingBtcHtlcSpendReview(isClaim=$isClaim, txid=$txid, vout=$vout, amountSats=$amountSats, secretPreimageHex=<REDACTED>)"
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BitcoinHtlcBottomSheet(
+    snapshot: BitcoinWalletSnapshot,
+    hideBalances: Boolean = false,
+    onDismiss: () -> Unit,
+    onPrepareFundBtcHtlc: (
+        secretHashHex: String,
+        counterpartyPubKeyHex: String,
+        amountSats: Long,
+        refundCsvBlocks: Int,
+        feeRateSatPerVb: Int,
+        onResult: (Result<PreparedBitcoinSendPlan>) -> Unit
+    ) -> Unit,
+    onSignAndBroadcastFund: (
+        plan: PreparedBitcoinSendPlan,
+        onResult: (Result<BroadcastBitcoinOutcome>) -> Unit
+    ) -> Unit,
+    onSignAndBroadcastClaim: (
+        htlcTxid: String,
+        vout: Int,
+        amountSats: Long,
+        witnessScriptHex: String,
+        secretPreimageHex: String,
+        destAddr: String,
+        feeRateSatPerVb: Int,
+        onResult: (Result<BroadcastBitcoinOutcome>) -> Unit
+    ) -> Unit,
+    onSignAndBroadcastRefund: (
+        htlcTxid: String,
+        vout: Int,
+        amountSats: Long,
+        witnessScriptHex: String,
+        refundCsvBlocks: Int,
+        destAddr: String,
+        feeRateSatPerVb: Int,
+        onResult: (Result<BroadcastBitcoinOutcome>) -> Unit
+    ) -> Unit,
+    onInspectBroadcastTx: (TransactionDetailRecord) -> Unit,
+    onPrepareFundBtcHtlcWithTimelock: (
+        (
+            secretHashHex: String,
+            counterpartyPubKeyHex: String,
+            amountSats: Long,
+            refundCsvBlocks: Int,
+            feeRateSatPerVb: Int,
+            mlCounterpartyTimelockBlocks: Long,
+            role: HtlcSwapRole,
+            onResult: (Result<PreparedBitcoinSendPlan>) -> Unit
+        ) -> Unit
+    )? = null,
+    initialRecoveryRecord: PersistedHtlcSwapRecord? = null,
+    initialMode: Int = 0
+) {
+    val context = LocalContext.current
+    val initialAmountBtc = remember(initialRecoveryRecord) {
+        val sats = initialRecoveryRecord?.amountBaseUnits?.toLongOrNull() ?: 0L
+        if (sats > 0L) {
+            BigDecimal.valueOf(sats).movePointLeft(8).stripTrailingZeros().toPlainString()
+        } else ""
+    }
+    var mode by remember(initialRecoveryRecord, initialMode) { mutableIntStateOf(initialMode.coerceIn(0, 2)) } // 0: Fund P2WSH, 1: Claim, 2: Refund
+    var secretHashInput by remember(initialRecoveryRecord) { mutableStateOf(initialRecoveryRecord?.secretHashHex.orEmpty()) }
+    var counterpartyPubKeyInput by remember(initialRecoveryRecord) { mutableStateOf(initialRecoveryRecord?.spendPubKeyHex.orEmpty()) }
+    var amountBtcInput by remember(initialRecoveryRecord) { mutableStateOf(initialAmountBtc) }
+    var csvBlocksInput by remember(initialRecoveryRecord) {
+        val recCsv = initialRecoveryRecord?.refundCsvBlocks?.takeIf { it > 0 }
+        mutableStateOf((recCsv ?: MintlayerHtlcSwapEngine.DEFAULT_BTC_HTLC_CSV_BLOCKS).toString())
+    }
+    var companionMlTimelockInput by remember(initialRecoveryRecord) {
+        val recMl = initialRecoveryRecord?.mlRefundTimelockBlocks?.takeIf { it > 0L }
+        mutableStateOf((recMl ?: MintlayerHtlcSwapEngine.DEFAULT_ML_HTLC_TIMELOCK_BLOCKS).toString())
+    }
+    var htlcRole by remember(initialRecoveryRecord) { mutableStateOf(initialRecoveryRecord?.role ?: HtlcSwapRole.RESPONDER) }
+    var htlcTxidInput by remember(initialRecoveryRecord) { mutableStateOf(initialRecoveryRecord?.fundingTxId.orEmpty()) }
+    var htlcVoutInput by remember(initialRecoveryRecord) { mutableStateOf((initialRecoveryRecord?.fundingVout ?: 0).toString()) }
+    var witnessScriptInput by remember(initialRecoveryRecord) { mutableStateOf(initialRecoveryRecord?.witnessScriptHex.orEmpty()) }
+    var preimageInput by remember(initialRecoveryRecord) { mutableStateOf(initialRecoveryRecord?.secretPreimageHex.orEmpty()) }
+    var destAddrInput by remember { mutableStateOf(snapshot.nextUnusedSegwitReceiveAddress.ifBlank { snapshot.primarySegwitAddress }) }
+
+    var isWorking by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var preparedFundPlan by remember { mutableStateOf<PreparedBitcoinSendPlan?>(null) }
+    var pendingSpendReview by remember { mutableStateOf<PendingBtcHtlcSpendReview?>(null) }
+    var outcome by remember { mutableStateOf<BroadcastBitcoinOutcome?>(null) }
+
+    BackHandler { if (!isWorking) onDismiss() }
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { target -> !isWorking || target != SheetValue.Hidden }
+    )
+
+    SecureScreenEffect(enabled = true)
+    ClearSecretsOnBackgroundEffect {
+        preimageInput = ""
+        // Preserve in-flight confirmation snapshot ONLY while an active biometric/PIN signing prompt is running (P1-18).
+        if (!isWorking && !InAppAuthPromptGuard.isPromptActive()) {
+            pendingSpendReview = null
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            preimageInput = ""
+            pendingSpendReview = null
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = { if (!isWorking) onDismiss() },
+        sheetState = sheetState,
+        properties = ModalBottomSheetProperties(
+            securePolicy = SecureFlagPolicy.SecureOn,
+            shouldDismissOnBackPress = !isWorking
+        ),
+        containerColor = SurfaceDark,
+        contentColor = TextPrimary,
+        modifier = Modifier.testTag("btc_htlc_bottom_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.LockClock, contentDescription = null, tint = BitcoinOrange, modifier = Modifier.size(22.dp))
+                    Text("BITCOIN SWAP LEG", color = TextPrimary, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 15.sp)
+                }
+                IconButton(enabled = !isWorking, onClick = { if (!isWorking) onDismiss() }) { Icon(Icons.Default.Close, contentDescription = "Close", tint = TextSecondary) }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(ObsidianBackground)
+                    .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
+                    .clickable {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("BTC Swap Public Key", snapshot.primarySegwitPubKeyHex))
+                        Toast.makeText(context, "Copied BTC Swap Public Key", Toast.LENGTH_SHORT).show()
+                    }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (hideBalances) {
+                            "Bitcoin Wallet (bc1q & 3...) • Spendable ••••• BTC"
+                        } else {
+                            "Bitcoin Wallet (bc1q & 3...) • Spendable ${BitcoinWalletSyncAndTxEngine.formatBtc(snapshot.totalSats)} BTC"
+                        },
+                        color = TextSecondary,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 11.5.sp
+                    )
+                    Text(
+                        text = "Your BTC Swap Key: ${snapshot.primarySegwitPubKeyHex.take(22)}…",
+                        color = NeonCyan,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp
+                    )
+                }
+                Icon(Icons.Default.ContentCopy, contentDescription = "Copy BTC Swap Key", tint = NeonCyan, modifier = Modifier.size(16.dp))
+            }
+
+            val inputsFrozen = isWorking || preparedFundPlan != null || pendingSpendReview != null
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                listOf(0 to "FUND P2WSH", 1 to "CLAIM", 2 to "REFUND").forEach { (idx, label) ->
+                    val active = mode == idx
+                    Surface(
+                        color = if (active) BitcoinOrange.copy(alpha = 0.22f) else SurfaceElevated,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (active) BitcoinOrange else BorderSubtle),
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 40.dp).clickable(enabled = !inputsFrozen) {
+                            if (!inputsFrozen) {
+                                mode = idx
+                                preparedFundPlan = null
+                                pendingSpendReview = null
+                                errorMsg = null
+                            }
+                        }
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(4.dp)) {
+                            Text(label, color = if (active) BitcoinOrange else TextSecondary, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+
+            if (outcome != null) {
+                val res = outcome!!
+                Surface(color = ObsidianBackground, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, MintlayerGreen), modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("BTC HTLC BROADCAST", color = MintlayerGreen, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 13.sp)
+                        Text("TXID: ${res.txid}", color = NeonCyan, fontFamily = RobotoMonoFontFamily, fontSize = 11.sp)
+                        res.htlcContractSpec?.let { spec ->
+                            Text("P2WSH Address: ${spec.p2wshAddress}", color = BitcoinOrange, fontFamily = RobotoMonoFontFamily, fontSize = 11.sp)
+                            Text("Witness Script: ${spec.witnessScriptHex}", color = TextMuted, fontFamily = RobotoMonoFontFamily, fontSize = 11.5.sp)
+                            Text(
+                                text = "Saved to encrypted HTLC Recovery Vault (retained until confirmed claim/refund).",
+                                color = MintlayerGreen,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontSize = 11.sp
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("BTC P2WSH Address", spec.p2wshAddress))
+                                        Toast.makeText(context, "Copied P2WSH address", Toast.LENGTH_SHORT).show()
+                                    },
+                                    border = BorderStroke(1.dp, BitcoinOrange),
+                                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 40.dp)
+                                ) {
+                                    Text("COPY P2WSH", color = BitcoinOrange, fontFamily = RobotoMonoFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        copySensitiveToClipboard(
+                                            context = context,
+                                            label = "BTC HTLC Witness Script",
+                                            secret = spec.witnessScriptHex
+                                        )
+                                        Toast.makeText(context, "Copied witness script hex (auto-clears in 45s)", Toast.LENGTH_SHORT).show()
+                                    },
+                                    border = BorderStroke(1.dp, NeonCyan),
+                                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 40.dp)
+                                ) {
+                                    Text("COPY SCRIPT", color = NeonCyan, fontFamily = RobotoMonoFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                onDismiss()
+                                onInspectBroadcastTx(res.optimisticRecord)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = ObsidianBackground),
+                            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 46.dp)
+                        ) { Text("VIEW TX DETAILS", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black) }
+                    }
+                }
+            } else if (preparedFundPlan != null) {
+                val plan = preparedFundPlan!!
+                val spec = plan.htlcContractSpec
+                Surface(
+                    color = ObsidianBackground,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, BitcoinOrange),
+                    modifier = Modifier.fillMaxWidth().testTag("btc_htlc_fund_presign_card")
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("CONFIRM BTC HTLC FUNDING", color = BitcoinOrange, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 13.sp)
+                        Text("P2WSH Escrow: ${plan.recipientAddress}", color = NeonCyan, fontFamily = RobotoMonoFontFamily, fontSize = 12.sp)
+                        Text(
+                            text = "Lock Amount: ${BitcoinWalletSyncAndTxEngine.formatBtc(plan.amountSats)} BTC (${String.format(Locale.US, "%,d", plan.amountSats)} sats) • Fee: ${String.format(Locale.US, "%,d", plan.feeSats)} sats (${plan.feeRateSatPerVb} sat/vB)",
+                            color = TextPrimary,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontSize = 12.sp
+                        )
+                        if (spec != null) {
+                            Text("Secret Hash (SHA-256): ${spec.secretHashHex}", color = NeonCyan, fontFamily = RobotoMonoFontFamily, fontSize = 11.sp)
+                            Text("Recipient (Claim) PubKey: ${spec.spendPubKeyHex}", color = TextPrimary, fontFamily = RobotoMonoFontFamily, fontSize = 11.sp)
+                            Text("Refund PubKey (Yours): ${spec.refundPubKeyHex}", color = TextSecondary, fontFamily = RobotoMonoFontFamily, fontSize = 11.sp)
+                        }
+                        Text(
+                            text = if (plan.changeSats > 0L) {
+                                "Change: ${BitcoinWalletSyncAndTxEngine.formatBtc(plan.changeSats)} BTC (${String.format(Locale.US, "%,d", plan.changeSats)} sats) → ${plan.changeAddress}"
+                            } else {
+                                "Change: 0 BTC (no change output)"
+                            },
+                            color = TextSecondary,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontSize = 11.5.sp
+                        )
+                        Text("Refund CSV Timelock: ${spec?.refundCsvBlocks ?: MintlayerHtlcSwapEngine.DEFAULT_BTC_HTLC_CSV_BLOCKS} BTC blocks", color = WhaleGold, fontFamily = RobotoMonoFontFamily, fontSize = 12.sp)
+                        plan.mlCounterpartyTimelockBlocks?.let { mlBlks ->
+                            val roleLabel = if (plan.htlcSwapRole == HtlcSwapRole.INITIATOR) "BTC Initiates (BTC ≥ 2×ML)" else "BTC Responds (ML ≥ 2×BTC)"
+                            Text("Companion ML Timelock: $mlBlks ML blocks • $roleLabel", color = MintlayerGreen, fontFamily = RobotoMonoFontFamily, fontSize = 11.5.sp)
+                        }
+                        Text(
+                            text = "Contract & witnessScriptHex will be encrypted and persisted BEFORE broadcast.",
+                            color = TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                errorMsg?.let { Text(it, color = FieryRed, fontSize = 12.sp) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        enabled = !isWorking,
+                        onClick = {
+                            preparedFundPlan = null
+                            errorMsg = null
+                        },
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Text("EDIT", color = TextSecondary, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                        enabled = !isWorking,
+                        onClick = {
+                            if (isWorking) return@Button
+                            // P1-20: Lock button BEFORE launching biometric/PIN prompt to block double-tap race.
+                            isWorking = true
+                            errorMsg = null
+                            InAppAuthPromptGuard.authenticateGuarded(
+                                context = context,
+                                title = "Fund Bitcoin P2WSH HTLC",
+                                subtitle = "Lock ${BitcoinWalletSyncAndTxEngine.formatBtc(plan.amountSats)} BTC → ${plan.recipientAddress.take(18)}…",
+                                onSuccess = {
+                                    onSignAndBroadcastFund(plan) { r ->
+                                        isWorking = false
+                                        r.onSuccess { outcome = it }.onFailure { errorMsg = it.message }
+                                    }
+                                },
+                                onError = { err ->
+                                    isWorking = false
+                                    errorMsg = err
+                                }
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = BitcoinOrange, contentColor = ObsidianBackground),
+                        modifier = Modifier.weight(1.6f).defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Text(if (isWorking) "SIGNING & BROADCASTING…" else "SIGN & FUND BTC HTLC", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)
+                    }
+                }
+            } else if (pendingSpendReview != null) {
+                // P1-18 + P2-12: Pre-sign confirmation summary for BTC HTLC Claim & Refund using the
+                // exact unified BitcoinWalletSyncAndTxEngine vByte/fee estimator (180/170 vB, min 250 sats).
+                val review = pendingSpendReview!!
+                val estVbytes = if (review.isClaim) {
+                    BitcoinWalletSyncAndTxEngine.HTLC_CLAIM_ESTIMATED_VBYTES
+                } else {
+                    BitcoinWalletSyncAndTxEngine.HTLC_REFUND_ESTIMATED_VBYTES
+                }
+                val estFeeSats = BitcoinWalletSyncAndTxEngine.estimateHtlcSpendFeeSats(
+                    isRefund = !review.isClaim,
+                    feeRateSatPerVb = review.feeRateSatPerVb.toDouble()
+                )
+                val estNetSats = (review.amountSats - estFeeSats).coerceAtLeast(0L)
+                Surface(
+                    color = ObsidianBackground,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, BitcoinOrange),
+                    modifier = Modifier.fillMaxWidth().testTag("btc_htlc_spend_presign_card")
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = if (review.isClaim) "CONFIRM BTC HTLC CLAIM" else "CONFIRM BTC HTLC REFUND",
+                            color = BitcoinOrange,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 13.sp
+                        )
+                        Text("HTLC Outpoint: ${review.txid.take(16)}…:${review.vout}", color = NeonCyan, fontFamily = RobotoMonoFontFamily, fontSize = 11.5.sp)
+                        Text("Destination: ${review.destAddress}", color = TextPrimary, fontFamily = RobotoMonoFontFamily, fontSize = 11.5.sp)
+                        Text(
+                            text = "Locked: ${BitcoinWalletSyncAndTxEngine.formatBtc(review.amountSats)} BTC (${String.format(Locale.US, "%,d", review.amountSats)} sats)",
+                            color = TextPrimary,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = "Est. Network Fee: ~${String.format(Locale.US, "%,d", estFeeSats)} sats (${review.feeRateSatPerVb} sat/vB • ~${estVbytes} vB) • Est. Net: ${BitcoinWalletSyncAndTxEngine.formatBtc(estNetSats)} BTC",
+                            color = WhaleGold,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontSize = 11.5.sp
+                        )
+                        if (review.isClaim) {
+                            Text("Preimage: 32-byte secret captured locally (masked)", color = MintlayerGreen, fontFamily = RobotoMonoFontFamily, fontSize = 11.sp)
+                        } else {
+                            Text("Refund CSV Timelock: ${review.csvBlocks} BTC block(s)", color = WhaleGold, fontFamily = RobotoMonoFontFamily, fontSize = 11.5.sp)
+                        }
+                    }
+                }
+                errorMsg?.let { Text(it, color = FieryRed, fontSize = 12.sp) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        enabled = !isWorking,
+                        onClick = {
+                            pendingSpendReview = null
+                            errorMsg = null
+                        },
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Text("EDIT", color = TextSecondary, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                        enabled = !isWorking,
+                        onClick = {
+                            if (isWorking) return@Button
+                            // P1-18: Snapshot preimage into a local variable BEFORE auth so PIN/Biometric ON_PAUSE cannot wipe it!
+                            val txidSnap = review.txid
+                            val voutSnap = review.vout
+                            val satsSnap = review.amountSats
+                            val scriptSnap = review.witnessScriptHex
+                            val preimageSnap = review.secretPreimageHex
+                            val csvSnap = review.csvBlocks
+                            val destSnap = review.destAddress
+                            val feeRateSnap = review.feeRateSatPerVb
+                            val isClaimSnap = review.isClaim
+                            isWorking = true
+                            errorMsg = null
+                            InAppAuthPromptGuard.authenticateGuarded(
+                                context = context,
+                                title = if (isClaimSnap) "Claim Bitcoin P2WSH HTLC" else "Refund Expired Bitcoin HTLC",
+                                subtitle = if (isClaimSnap) "Reveal secret & sweep BTC" else "Reclaim BTC after CSV timelock",
+                                onSuccess = {
+                                    if (isClaimSnap) {
+                                        onSignAndBroadcastClaim(txidSnap, voutSnap, satsSnap, scriptSnap, preimageSnap, destSnap, feeRateSnap) { r ->
+                                            isWorking = false
+                                            preimageInput = ""
+                                            r.onSuccess {
+                                                pendingSpendReview = null
+                                                outcome = it
+                                            }.onFailure { errorMsg = it.message }
+                                        }
+                                    } else {
+                                        onSignAndBroadcastRefund(txidSnap, voutSnap, satsSnap, scriptSnap, csvSnap, destSnap, feeRateSnap) { r ->
+                                            isWorking = false
+                                            r.onSuccess {
+                                                pendingSpendReview = null
+                                                outcome = it
+                                            }.onFailure { errorMsg = it.message }
+                                        }
+                                    }
+                                },
+                                onError = { err ->
+                                    isWorking = false
+                                    errorMsg = err
+                                }
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = BitcoinOrange, contentColor = ObsidianBackground),
+                        modifier = Modifier.weight(1.6f).defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Text(
+                            text = when {
+                                isWorking -> "SIGNING…"
+                                review.isClaim -> "SIGN & CLAIM BTC"
+                                else -> "SIGN & REFUND BTC"
+                            },
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
+                }
+            } else {
+                when (mode) {
+                    0 -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(
+                                HtlcSwapRole.RESPONDER to "BTC RESPONDS (ML ≥ 2×BTC)",
+                                HtlcSwapRole.INITIATOR to "BTC INITIATES (BTC ≥ 2×ML)"
+                            ).forEach { (roleOpt, roleLabel) ->
+                                val active = htlcRole == roleOpt
+                                Surface(
+                                    color = if (active) NeonCyan.copy(alpha = 0.2f) else SurfaceElevated,
+                                    shape = RoundedCornerShape(7.dp),
+                                    border = BorderStroke(1.dp, if (active) NeonCyan else BorderSubtle),
+                                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 36.dp).clickable {
+                                        htlcRole = roleOpt
+                                        if (roleOpt == HtlcSwapRole.RESPONDER && csvBlocksInput == "144" && companionMlTimelockInput == "360") {
+                                            csvBlocksInput = MintlayerHtlcSwapEngine.DEFAULT_BTC_HTLC_CSV_BLOCKS.toString()
+                                            companionMlTimelockInput = MintlayerHtlcSwapEngine.DEFAULT_ML_HTLC_TIMELOCK_BLOCKS.toString()
+                                        } else if (roleOpt == HtlcSwapRole.INITIATOR &&
+                                            csvBlocksInput == MintlayerHtlcSwapEngine.DEFAULT_BTC_HTLC_CSV_BLOCKS.toString() &&
+                                            companionMlTimelockInput == MintlayerHtlcSwapEngine.DEFAULT_ML_HTLC_TIMELOCK_BLOCKS.toString()
+                                        ) {
+                                            csvBlocksInput = "144"
+                                            companionMlTimelockInput = "360"
+                                        }
+                                        errorMsg = null
+                                    }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(4.dp)) {
+                                        Text(roleLabel, color = if (active) NeonCyan else TextSecondary, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                                    }
+                                }
+                            }
+                        }
+                        BtcField(secretHashInput, { secretHashInput = it }, "SHA-256 Secret Hash (64 hex chars)", enabled = !isWorking)
+                        BtcField(counterpartyPubKeyInput, { counterpartyPubKeyInput = it }, "Counterparty Compressed BTC PubKey (66 hex)", enabled = !isWorking)
+                        BtcField(amountBtcInput, { amountBtcInput = it }, "BTC Amount to Lock in HTLC", enabled = !isWorking)
+                        BtcField(csvBlocksInput, { csvBlocksInput = it }, "BTC Refund CSV Timelock (Required, e.g. 72 ≈ 12h)", enabled = !isWorking)
+                        BtcField(companionMlTimelockInput, { companionMlTimelockInput = it }, "Companion ML Refund Timelock (Required, e.g. 1440 ≈ 48h)", enabled = !isWorking)
+                        val btcCsvPreview = csvBlocksInput.trim().toIntOrNull() ?: 0
+                        val mlBlkPreview = companionMlTimelockInput.trim().toLongOrNull() ?: 0L
+                        val asymCheck = MintlayerHtlcSwapEngine.validateAsymmetricTimelock(
+                            btcCsvBlocks = btcCsvPreview,
+                            mlLockBlocks = mlBlkPreview,
+                            role = htlcRole
+                        )
+                        val asymOk = asymCheck.isSuccess
+                        val btcHours = (btcCsvPreview * 10.0) / 60.0
+                        val mlHours = (mlBlkPreview * 2.0) / 60.0
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background((if (asymOk) MintlayerGreen else FieryRed).copy(alpha = 0.14f))
+                                .border(1.dp, if (asymOk) MintlayerGreen else FieryRed, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                                .testTag("btc_htlc_asymmetric_timelock_banner")
+                        ) {
+                            Text(
+                                text = if (asymOk) {
+                                    val cmp = if (htlcRole == HtlcSwapRole.INITIATOR) ">" else "<"
+                                    "Asymmetric Timelock Valid ✓  BTC ~${String.format(Locale.US, "%.1f", btcHours)}h $cmp ML ~${String.format(Locale.US, "%.1f", mlHours)}h"
+                                } else {
+                                    asymCheck.exceptionOrNull()?.message ?: "Asymmetric timelock requirement not met for selected swap role."
+                                },
+                                color = if (asymOk) MintlayerGreen else FieryRed,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    1 -> {
+                        BtcField(htlcTxidInput, { htlcTxidInput = it }, "Funded BTC HTLC TXID (64 hex)", enabled = !isWorking)
+                        BtcField(htlcVoutInput, { htlcVoutInput = it }, "Output Index (vout)", enabled = !isWorking)
+                        BtcField(amountBtcInput, { amountBtcInput = it }, "Locked HTLC Amount (BTC)", enabled = !isWorking)
+                        BtcField(witnessScriptInput, { witnessScriptInput = it }, "P2WSH Witness Script Hex", enabled = !isWorking)
+                        BtcField(preimageInput, { preimageInput = it }, "32-Byte Secret Preimage (64 hex)", isSensitive = true, enabled = !isWorking)
+                        BtcField(destAddrInput, { destAddrInput = it }, "Claim BTC Address (bc1q...)", enabled = !isWorking)
+                    }
+                    2 -> {
+                        BtcField(htlcTxidInput, { htlcTxidInput = it }, "Funded BTC HTLC TXID (64 hex)", enabled = !isWorking)
+                        BtcField(htlcVoutInput, { htlcVoutInput = it }, "Output Index (vout)", enabled = !isWorking)
+                        BtcField(amountBtcInput, { amountBtcInput = it }, "Locked HTLC Amount (BTC)", enabled = !isWorking)
+                        BtcField(witnessScriptInput, { witnessScriptInput = it }, "P2WSH Witness Script Hex", enabled = !isWorking)
+                        BtcField(csvBlocksInput, { csvBlocksInput = it }, "Refund CSV Timelock Blocks (1–65535)", enabled = !isWorking)
+                        BtcField(destAddrInput, { destAddrInput = it }, "Refund BTC Address (bc1q...)", enabled = !isWorking)
+                    }
+                }
+
+                errorMsg?.let { Text(it, color = FieryRed, fontSize = 12.sp) }
+
+                Button(
+                    enabled = !isWorking,
+                    onClick = {
+                        errorMsg = null
+                        val sats = MintlayerTransactionBuilder.parseStrictBtcToSats(amountBtcInput).getOrElse { err ->
+                            errorMsg = err.message ?: "Enter a valid BTC HTLC amount greater than 0 (max 21,000,000 BTC)."
+                            return@Button
+                        }
+                        if (sats <= 0L) {
+                            errorMsg = "Enter a valid BTC HTLC amount greater than 0 (max 21,000,000 BTC)."
+                            return@Button
+                        }
+                        val feeRate = snapshot.recommendedFees.halfHourFeeSatPerVb
+                        when (mode) {
+                            0 -> {
+                                val csv = csvBlocksInput.trim().toIntOrNull()
+                                if (csv == null || csv !in 6..65_535) {
+                                    errorMsg = "Enter a valid BTC CSV timelock between 6 (~1h) and 65,535 blocks."
+                                    return@Button
+                                }
+                                val mlBlks = companionMlTimelockInput.trim().toLongOrNull()
+                                if (mlBlks == null || mlBlks < MintlayerHtlcSwapEngine.MIN_TIMELOCK_BLOCKS) {
+                                    errorMsg = "Companion Mintlayer refund timelock is required (at least ${MintlayerHtlcSwapEngine.MIN_TIMELOCK_BLOCKS} ML blocks)."
+                                    return@Button
+                                }
+                                val guard = MintlayerHtlcSwapEngine.validateAsymmetricTimelock(
+                                    btcCsvBlocks = csv,
+                                    mlLockBlocks = mlBlks,
+                                    role = htlcRole
+                                )
+                                if (guard.isFailure) {
+                                    errorMsg = guard.exceptionOrNull()?.message
+                                        ?: "Asymmetric timelock check failed."
+                                    return@Button
+                                }
+                                isWorking = true
+                                val withTimelock = onPrepareFundBtcHtlcWithTimelock
+                                if (withTimelock != null) {
+                                    withTimelock(secretHashInput, counterpartyPubKeyInput, sats, csv, feeRate, mlBlks, htlcRole) { r ->
+                                        isWorking = false
+                                        r.onSuccess { preparedFundPlan = it }.onFailure { errorMsg = it.message }
+                                    }
+                                } else {
+                                    onPrepareFundBtcHtlc(secretHashInput, counterpartyPubKeyInput, sats, csv, feeRate) { r ->
+                                        isWorking = false
+                                        r.onSuccess { preparedFundPlan = it }.onFailure { errorMsg = it.message }
+                                    }
+                                }
+                            }
+                            1 -> {
+                                val cleanTxid = htlcTxidInput.trim()
+                                if (cleanTxid.length != 64 || !cleanTxid.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                                    errorMsg = "Enter a valid 64-hex-character BTC HTLC TXID."
+                                    return@Button
+                                }
+                                val vout = htlcVoutInput.trim().toIntOrNull()
+                                if (vout == null || vout < 0) {
+                                    errorMsg = "Enter a valid non-negative output index (vout >= 0)."
+                                    return@Button
+                                }
+                                val cleanScript = witnessScriptInput.trim()
+                                if (cleanScript.isEmpty() || cleanScript.length % 2 != 0 || !cleanScript.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                                    errorMsg = "Enter a valid even-length hex P2WSH witness script."
+                                    return@Button
+                                }
+                                // P1-3: Fail closed on malformed witness scripts before showing Claim review
+                                val parsedScript = BitcoinCryptoEngine.parseHtlcWitnessScript(cleanScript)
+                                if (parsedScript == null) {
+                                    errorMsg = "Malformed or unsupported Bitcoin P2WSH HTLC witness script; refusing to reveal secret preimage."
+                                    return@Button
+                                }
+                                val cleanPreimage = preimageInput.trim()
+                                if (cleanPreimage.length != 64 || !cleanPreimage.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                                    errorMsg = "Enter a valid 32-byte (64-hex-char) secret preimage."
+                                    return@Button
+                                }
+                                val preBytes = com.example.wallet.NativeMintlayerCryptoEngine.hexToBytes(cleanPreimage)
+                                val preHash = try {
+                                    MintlayerHtlcSwapEngine.sha256Hex(preBytes)
+                                } finally {
+                                    preBytes.fill(0)
+                                }
+                                if (!preHash.equals(parsedScript.secretHashHex, ignoreCase = true)) {
+                                    errorMsg = "Secret preimage SHA-256 hash does not match this Bitcoin HTLC witness script."
+                                    return@Button
+                                }
+                                val cleanDest = destAddrInput.trim()
+                                if (!BitcoinCryptoEngine.isValidMainnetAddress(cleanDest)) {
+                                    errorMsg = "Enter a valid Mainnet claim BTC destination address."
+                                    return@Button
+                                }
+                                pendingSpendReview = PendingBtcHtlcSpendReview(
+                                    isClaim = true,
+                                    txid = cleanTxid,
+                                    vout = vout,
+                                    amountSats = sats,
+                                    witnessScriptHex = cleanScript,
+                                    secretPreimageHex = cleanPreimage,
+                                    csvBlocks = 0,
+                                    destAddress = cleanDest,
+                                    feeRateSatPerVb = feeRate
+                                )
+                            }
+                            2 -> {
+                                val cleanTxid = htlcTxidInput.trim()
+                                if (cleanTxid.length != 64 || !cleanTxid.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                                    errorMsg = "Enter a valid 64-hex-character BTC HTLC TXID."
+                                    return@Button
+                                }
+                                val vout = htlcVoutInput.trim().toIntOrNull()
+                                if (vout == null || vout < 0) {
+                                    errorMsg = "Enter a valid non-negative output index (vout >= 0)."
+                                    return@Button
+                                }
+                                val cleanScript = witnessScriptInput.trim()
+                                if (cleanScript.isEmpty() || cleanScript.length % 2 != 0 || !cleanScript.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                                    errorMsg = "Enter a valid even-length hex P2WSH witness script."
+                                    return@Button
+                                }
+                                // P1-3: Fail closed on malformed witness scripts before showing Refund review
+                                val parsedScript = BitcoinCryptoEngine.parseHtlcWitnessScript(cleanScript)
+                                if (parsedScript == null) {
+                                    errorMsg = "Malformed or unsupported Bitcoin P2WSH HTLC witness script; refusing to sign refund."
+                                    return@Button
+                                }
+                                val csv = csvBlocksInput.trim().toIntOrNull()
+                                if (csv == null || csv !in 1..65_535) {
+                                    errorMsg = "Enter a valid BTC CSV timelock between 1 and 65,535 blocks."
+                                    return@Button
+                                }
+                                if (csv < parsedScript.refundCsvBlocks) {
+                                    errorMsg = "Refund CSV ($csv blocks) is smaller than the witness script timelock (${parsedScript.refundCsvBlocks} blocks)."
+                                    return@Button
+                                }
+                                val cleanDest = destAddrInput.trim()
+                                if (!BitcoinCryptoEngine.isValidMainnetAddress(cleanDest)) {
+                                    errorMsg = "Enter a valid Mainnet refund BTC destination address."
+                                    return@Button
+                                }
+                                pendingSpendReview = PendingBtcHtlcSpendReview(
+                                    isClaim = false,
+                                    txid = cleanTxid,
+                                    vout = vout,
+                                    amountSats = sats,
+                                    witnessScriptHex = cleanScript,
+                                    secretPreimageHex = "",
+                                    csvBlocks = csv,
+                                    destAddress = cleanDest,
+                                    feeRateSatPerVb = feeRate
+                                )
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BitcoinOrange, contentColor = ObsidianBackground),
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text(
+                        text = when (mode) {
+                            0 -> "REVIEW BTC HTLC FUNDING"
+                            1 -> "REVIEW BTC HTLC CLAIM"
+                            else -> "REVIEW BTC HTLC REFUND"
+                        },
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BtcField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    isSensitive: Boolean = false,
+    enabled: Boolean = true
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        enabled = enabled,
+        label = { Text(label, color = TextSecondary, fontSize = 12.sp) },
+        singleLine = true,
+        keyboardOptions = if (isSensitive) {
+            KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password)
+        } else {
+            KeyboardOptions.Default
+        },
+        textStyle = TextStyle(color = TextPrimary, fontFamily = RobotoMonoFontFamily, fontSize = 12.sp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = BitcoinOrange,
+            unfocusedBorderColor = BorderSubtle,
+            focusedContainerColor = ObsidianBackground,
+            unfocusedContainerColor = ObsidianBackground
+        ),
+        modifier = Modifier.fillMaxWidth()
+    )
+}

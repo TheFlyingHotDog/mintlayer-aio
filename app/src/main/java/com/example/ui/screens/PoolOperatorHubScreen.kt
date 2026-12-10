@@ -1,0 +1,2404 @@
+package com.example.ui.screens
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.MintlayerNetwork
+import com.example.ui.components.ClearSecretsOnBackgroundEffect
+import com.example.ui.components.InAppAuthPromptGuard
+import com.example.ui.components.LocalSecureDialogPolicy
+import com.example.ui.components.PoolOpsMonitorHost
+import com.example.ui.components.SecureScreenEffect
+import com.example.ui.components.currentCardSpacing
+import com.example.ui.components.safeReadClipboardText
+import com.example.ui.theme.AppThemeFlushCardShape
+import com.example.ui.theme.BorderSubtle
+import com.example.ui.theme.FieryRed
+import com.example.ui.theme.MintlayerGreen
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.ObsidianBackground
+import com.example.ui.theme.OnAccentPrimary
+import com.example.ui.theme.RobotoMonoFontFamily
+import com.example.ui.theme.SurfaceDark
+import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.WhaleGold
+import com.example.ui.theme.appThemeTactileSurface
+import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
+import com.example.wallet.BiometricAuthHelper
+import com.example.wallet.MintlayerTransactionBuilder
+import com.example.wallet.PoolOperatorRoleWalletUiState
+import com.example.wallet.PoolOperatorWalletRole
+import com.example.wallet.PoolPayoutsDestinationUiState
+import com.example.wallet.PreparedSendTransactionPlan
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
+import java.math.BigInteger
+import java.util.Locale
+
+@Composable
+fun PoolOperatorHubScreen(
+    viewModel: MintlayerSurveillanceViewModel,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val payoutsDestState by viewModel.poolPayoutsDestinationState.collectAsStateWithLifecycle()
+    val coldDecommState by viewModel.coldDecommWalletState.collectAsStateWithLifecycle()
+    val mainWalletProfile by viewModel.nonCustodialVaultProfile.collectAsStateWithLifecycle()
+    val hideBalances by viewModel.hideBalances.collectAsState()
+    val spacing = currentCardSpacing()
+
+    var createDialogRole by remember { mutableStateOf<PoolOperatorWalletRole?>(null) }
+    var createMainPayoutsAccountDialog by remember { mutableStateOf(false) }
+    var importDialogRole by remember { mutableStateOf<PoolOperatorWalletRole?>(null) }
+    var keysDialogRole by remember { mutableStateOf<PoolOperatorWalletRole?>(null) }
+    var qrDialogState by remember { mutableStateOf<Pair<PoolOperatorWalletRole, String>?>(null) }
+    var sweepDialogRole by remember { mutableStateOf<PoolOperatorWalletRole?>(null) }
+    var isMigratingLegacyVault by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .background(ObsidianBackground)
+            .testTag("pool_operator_hub_screen"),
+        contentPadding = PaddingValues(spacing.listContentPadding),
+        verticalArrangement = Arrangement.spacedBy(spacing.cardVerticalGap)
+    ) {
+        item(key = "pool_operator_ml_poolops_notice") {
+            PoolOperatorCompanionNoticeCard()
+        }
+
+        item(key = "pool_operator_separation_overview") {
+            PoolOperatorSeparationOverviewCard(
+                mainWalletConfigured = mainWalletProfile != null,
+                payoutsConfigured = payoutsDestState.selectedAccount != null,
+                coldDecommConfigured = coldDecommState.profile != null
+            )
+        }
+
+        item(key = "pool_operator_payouts_wallet") {
+            StreamlinedPoolPayoutsMainWalletCard(
+                state = payoutsDestState,
+                hideBalances = hideBalances,
+                onSelectAccount = { accountId -> viewModel.selectPoolPayoutsMainAccount(accountId) },
+                onRefresh = { viewModel.syncPoolPayoutsDestinationNow() },
+                onCreateDedicatedAccount = { createMainPayoutsAccountDialog = true },
+                onOpenMainWalletTab = { viewModel.setNavIndex(0) },
+                onShowQr = { addr -> qrDialogState = PoolOperatorWalletRole.PAYOUTS to addr },
+                onMigrateLegacyVault = {
+                    if (isMigratingLegacyVault) return@StreamlinedPoolPayoutsMainWalletCard
+                    isMigratingLegacyVault = true
+                    InAppAuthPromptGuard.authenticateGuarded(
+                        context = context,
+                        title = "Import Legacy Pool Payouts Wallet",
+                        subtitle = "Move your legacy Pool Payouts phrase into Main Wallet",
+                        onSuccess = {
+                            viewModel.migrateLegacyIsolatedPayoutsVaultToMainWallet { res ->
+                                isMigratingLegacyVault = false
+                                res.onSuccess { prof ->
+                                    Toast.makeText(
+                                        context,
+                                        "Imported ${prof.walletName} into Main Wallet",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }.onFailure { err ->
+                                    Toast.makeText(
+                                        context,
+                                        err.message ?: "Legacy import failed",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        },
+                        onError = { err ->
+                            isMigratingLegacyVault = false
+                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                }
+            )
+        }
+
+        item(key = "pool_operator_cold_decomm_wallet") {
+            PoolOperatorRoleWalletCard(
+                state = coldDecommState,
+                accentColor = WhaleGold,
+                roleDescription = "Dedicated cold wallet protecting 40,000+ ML pool pledges on decommission. Paste its address into ML-PoolOps → Cold Decommission Address, and sign decommission QR/hex requests directly here.",
+                sweepButtonLabel = "SEND MATURED FUNDS",
+                hideBalances = hideBalances,
+                cardTestTag = "pool_operator_cold_card",
+                onCreateWallet = { createDialogRole = PoolOperatorWalletRole.COLD_DECOMMISSION },
+                onImportWallet = { importDialogRole = PoolOperatorWalletRole.COLD_DECOMMISSION },
+                onRefresh = { viewModel.syncPoolOperatorWallet(PoolOperatorWalletRole.COLD_DECOMMISSION) },
+                onShowQr = { addr -> qrDialogState = PoolOperatorWalletRole.COLD_DECOMMISSION to addr },
+                onOpenKeys = { keysDialogRole = PoolOperatorWalletRole.COLD_DECOMMISSION },
+                onOpenSweep = { sweepDialogRole = PoolOperatorWalletRole.COLD_DECOMMISSION },
+                onOpenColdSign = { viewModel.openManualColdDecommissionDialog("") }
+            )
+        }
+
+        item(key = "pool_operator_node_monitor") {
+            PoolOpsMonitorHost(viewModel = viewModel)
+        }
+    }
+
+    if (createMainPayoutsAccountDialog) {
+        CreatePoolOperatorWalletDialog(
+            role = PoolOperatorWalletRole.PAYOUTS,
+            isMainWalletSubAccount = true,
+            generateMnemonic = { words -> viewModel.generateFreshPoolOperatorMnemonic(words) },
+            onConfirmSave = { phrase, verified, onDone ->
+                viewModel.createDedicatedPoolPayoutsMainAccount(
+                    rawMnemonic = phrase,
+                    walletName = "Pool Payouts",
+                    backupVerified = verified
+                ) { res ->
+                    onDone(res)
+                    if (res.isSuccess) {
+                        createMainPayoutsAccountDialog = false
+                    }
+                }
+            },
+            onDismiss = { createMainPayoutsAccountDialog = false }
+        )
+    }
+
+    createDialogRole?.let { role ->
+        CreatePoolOperatorWalletDialog(
+            role = role,
+            generateMnemonic = { words -> viewModel.generateFreshPoolOperatorMnemonic(words) },
+            onConfirmSave = { phrase, verified, onDone ->
+                viewModel.createOrImportPoolOperatorWallet(
+                    role = role,
+                    rawMnemonic = phrase,
+                    walletName = role.title,
+                    backupVerified = verified
+                ) { res ->
+                    onDone(res)
+                    if (res.isSuccess) {
+                        createDialogRole = null
+                    }
+                }
+            },
+            onDismiss = { createDialogRole = null }
+        )
+    }
+
+    importDialogRole?.let { role ->
+        ImportPoolOperatorWalletDialog(
+            role = role,
+            onConfirmImport = { phrase, passphrase, onDone ->
+                viewModel.createOrImportPoolOperatorWallet(
+                    role = role,
+                    rawMnemonic = phrase,
+                    passphrase = passphrase.ifEmpty { null },
+                    walletName = role.title,
+                    backupVerified = true
+                ) { res ->
+                    onDone(res)
+                    if (res.isSuccess) {
+                        importDialogRole = null
+                    }
+                }
+            },
+            onDismiss = { importDialogRole = null }
+        )
+    }
+
+    keysDialogRole?.let { role ->
+        val prof = coldDecommState.profile
+        if (prof != null) {
+            PoolOperatorKeysAndPhraseDialog(
+                role = role,
+                profile = prof,
+                onRevealPhrase = { cb -> viewModel.revealPoolOperatorRecoveryPhrase(role, cb) },
+                onMarkVerified = { viewModel.markPoolOperatorBackupVerified(role) },
+                onWipeWallet = {
+                    viewModel.wipePoolOperatorWallet(role)
+                    keysDialogRole = null
+                },
+                onDismiss = { keysDialogRole = null }
+            )
+        } else {
+            keysDialogRole = null
+        }
+    }
+
+    qrDialogState?.let { (role, address) ->
+        PoolOperatorAddressQrDialog(
+            role = role,
+            address = address,
+            onDismiss = { qrDialogState = null }
+        )
+    }
+
+    sweepDialogRole?.let { role ->
+        PoolOperatorSweepSendDialog(
+            role = role,
+            roleState = coldDecommState,
+            defaultMainWalletAddress = mainWalletProfile?.primaryReceiveAddress.orEmpty(),
+            hideBalances = hideBalances,
+            onPrepareTransfer = { recipient, atoms, cb ->
+                viewModel.preparePoolOperatorTransfer(role, recipient, atoms, cb)
+            },
+            onSignAndBroadcast = { plan, cb ->
+                viewModel.signAndBroadcastPoolOperatorTransfer(role, plan, cb)
+            },
+            onDismiss = { sweepDialogRole = null }
+        )
+    }
+}
+
+@Composable
+private fun PoolOperatorCompanionNoticeCard() {
+    val spacing = currentCardSpacing()
+    Surface(
+        color = SurfaceDark,
+        shape = AppThemeFlushCardShape,
+        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+            .testTag("pool_operator_companion_notice_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(spacing.cardInternalPadding),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Info,
+                    contentDescription = null,
+                    tint = NeonCyan,
+                    modifier = Modifier.size(19.dp)
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "DEDICATED ML-POOLOPS OPERATOR SUITE",
+                        color = NeonCyan,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        text = "FOR ML-POOLOPS DESKTOP OPERATORS",
+                        color = WhaleGold,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.5.sp
+                    )
+                }
+            }
+            Text(
+                text = "This section is for pool operators managing Mintlayer staking pools with the ML-PoolOps PC companion. Harvested rewards sweep directly into your Main Wallet (zero double-sweep fees), while your 40,000+ ML pool pledges stay protected by an isolated Cold Decommission Vault that signs decommission requests right here. Standard delegators can stake directly from Delegate & Pools without ML-PoolOps.",
+                color = TextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 17.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun PoolOperatorSeparationOverviewCard(
+    mainWalletConfigured: Boolean,
+    payoutsConfigured: Boolean,
+    coldDecommConfigured: Boolean
+) {
+    val spacing = currentCardSpacing()
+    Surface(
+        color = SurfaceDark,
+        shape = AppThemeFlushCardShape,
+        border = BorderStroke(1.dp, WhaleGold.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+            .testTag("pool_operator_separation_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(spacing.cardInternalPadding),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Shield,
+                    contentDescription = null,
+                    tint = WhaleGold,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "CLEAN 2-TIER MOBILE + PC CUSTODY",
+                        color = TextPrimary,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 13.5.sp
+                    )
+                    Text(
+                        text = "PC wallet-rpc-daemon signs blocks; rewards land directly in your Main Wallet; Cold Decommission Vault stays strictly isolated.",
+                        color = TextSecondary,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(ObsidianBackground)
+                    .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                RoleSummaryRow(
+                    step = "1",
+                    title = "Main Wallet (Direct Pool Payouts)",
+                    location = "ML-PoolOps → Main Wallet Deposit Address",
+                    ready = payoutsConfigured || mainWalletConfigured,
+                    accent = NeonCyan
+                )
+                HorizontalDivider(color = BorderSubtle.copy(alpha = 0.45f))
+                RoleSummaryRow(
+                    step = "2",
+                    title = "Cold Decommission Vault (Isolated)",
+                    location = "ML-PoolOps → Cold Decommission Address",
+                    ready = coldDecommConfigured,
+                    accent = WhaleGold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoleSummaryRow(
+    step: String,
+    title: String,
+    location: String,
+    ready: Boolean,
+    accent: Color
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(accent.copy(alpha = 0.18f))
+                    .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(5.dp))
+            ) {
+                Text(
+                    text = step,
+                    color = accent,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 11.sp
+                )
+            }
+            Column {
+                Text(
+                    text = title,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp
+                )
+                Text(
+                    text = location,
+                    color = TextMuted,
+                    fontSize = 11.sp
+                )
+            }
+        }
+        Text(
+            text = if (ready) "READY" else "NOT SET",
+            color = if (ready) MintlayerGreen else TextMuted,
+            fontFamily = RobotoMonoFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 10.5.sp
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StreamlinedPoolPayoutsMainWalletCard(
+    state: PoolPayoutsDestinationUiState,
+    hideBalances: Boolean,
+    onSelectAccount: (String) -> Unit,
+    onRefresh: () -> Unit,
+    onCreateDedicatedAccount: () -> Unit,
+    onOpenMainWalletTab: () -> Unit,
+    onShowQr: (String) -> Unit,
+    onMigrateLegacyVault: () -> Unit
+) {
+    val context = LocalContext.current
+    val spacing = currentCardSpacing()
+    val selected = state.selectedAccount
+    val snapshot = state.snapshot
+
+    Surface(
+        color = SurfaceDark,
+        shape = AppThemeFlushCardShape,
+        border = BorderStroke(
+            1.dp,
+            if (selected != null) NeonCyan.copy(alpha = 0.55f) else BorderSubtle
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+            .testTag("pool_operator_payouts_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(spacing.cardInternalPadding),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AccountBalanceWallet,
+                            contentDescription = null,
+                            tint = NeonCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "POOL PAYOUTS (MAIN WALLET)",
+                            color = TextPrimary,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 13.5.sp,
+                            softWrap = true
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(MintlayerGreen.copy(alpha = 0.16f))
+                                .border(1.dp, MintlayerGreen.copy(alpha = 0.6f), RoundedCornerShape(5.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "DIRECT PAYOUTS • ZERO EXTRA SWEEP FEE",
+                                color = MintlayerGreen,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+                }
+
+                if (selected != null) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(SurfaceElevated)
+                            .border(1.dp, NeonCyan.copy(alpha = 0.55f), RoundedCornerShape(7.dp))
+                            .clickable(enabled = !state.isSyncing) { onRefresh() }
+                    ) {
+                        if (state.isSyncing) {
+                            CircularProgressIndicator(
+                                color = NeonCyan,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Sync Pool Payouts Account",
+                                tint = NeonCyan,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = "Harvested staking rewards from ML-PoolOps go straight into your Main Wallet — no intermediate wallet or second sweep transaction needed. Use your primary account or add a dedicated \"Pool Payouts\" account inside Main Wallet.",
+                color = TextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp
+            )
+
+            // Safe 1-tap migration banner ONLY if an existing user previously created the old isolated Pool Payouts vault
+            if (state.hasLegacyIsolatedPayoutsVault && !state.legacyIsolatedPayoutsAddress.isNullOrBlank()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(WhaleGold.copy(alpha = 0.12f))
+                        .border(1.dp, WhaleGold.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "LEGACY ISOLATED POOL PAYOUTS WALLET DETECTED",
+                        color = WhaleGold,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 11.sp
+                    )
+                    Text(
+                        text = "Address: ${state.legacyIsolatedPayoutsAddress}",
+                        color = TextPrimary,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 10.5.sp,
+                        softWrap = true
+                    )
+                    Button(
+                        onClick = onMigrateLegacyVault,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = WhaleGold,
+                            contentColor = OnAccentPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 38.dp)
+                            .testTag("pool_operator_migrate_legacy_payouts_btn")
+                    ) {
+                        Text(
+                            text = "IMPORT INTO MAIN WALLET (1 TAP)",
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+
+            if (selected == null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onOpenMainWalletTab,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NeonCyan,
+                            contentColor = OnAccentPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 42.dp)
+                    ) {
+                        Text(
+                            text = "OPEN WALLET TAB",
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onCreateDedicatedAccount,
+                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.6f)),
+                        modifier = Modifier.defaultMinSize(minHeight = 42.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "NEW ACCOUNT",
+                            color = NeonCyan,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            } else {
+                // Multi-account picker chips when user has multiple Main Wallet accounts
+                if (state.availableAccounts.size > 1) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        state.availableAccounts.forEach { acc ->
+                            val isSelected = acc.accountId == selected.accountId
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (isSelected) NeonCyan.copy(alpha = 0.2f) else ObsidianBackground)
+                                    .border(
+                                        1.dp,
+                                        if (isSelected) NeonCyan else BorderSubtle,
+                                        RoundedCornerShape(6.dp)
+                                    )
+                                    .clickable { onSelectAccount(acc.accountId) }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = acc.walletName,
+                                    color = if (isSelected) NeonCyan else TextSecondary,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = if (isSelected) FontWeight.Black else FontWeight.Medium,
+                                    fontSize = 10.5.sp
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Public mtc1... Address & PoolOps Paste Guidance
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(ObsidianBackground)
+                        .border(1.dp, NeonCyan.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "PASTE INTO ML-POOLOPS → MAIN WALLET DEPOSIT ADDRESS (${selected.walletName.uppercase(Locale.US)})",
+                        color = NeonCyan,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp
+                    )
+                    Text(
+                        text = selected.primaryReceiveAddress,
+                        color = TextPrimary,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(
+                                    ClipData.newPlainText("Main Wallet Pool Payouts", selected.primaryReceiveAddress)
+                                )
+                                Toast.makeText(
+                                    context,
+                                    "Copied Main Wallet payout address for ML-PoolOps",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 38.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.ContentCopy,
+                                contentDescription = null,
+                                tint = NeonCyan,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "COPY ADDRESS",
+                                color = NeonCyan,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onShowQr(selected.primaryReceiveAddress) },
+                            border = BorderStroke(1.dp, BorderSubtle),
+                            modifier = Modifier.defaultMinSize(minHeight = 38.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.QrCode2,
+                                contentDescription = null,
+                                tint = TextPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "QR",
+                                color = TextPrimary,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+
+                // Live Balance + Dedicated Sub-Account Action
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(ObsidianBackground)
+                            .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
+                            .padding(9.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "SPENDABLE BALANCE",
+                            color = TextMuted,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp
+                        )
+                        Text(
+                            text = if (hideBalances) {
+                                "•••••• ML"
+                            } else if (snapshot != null) {
+                                "${String.format(Locale.US, "%,.4f", snapshot.spendableMl)} ML"
+                            } else {
+                                "Tap Sync…"
+                            },
+                            color = MintlayerGreen,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 14.sp
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onCreateDedicatedAccount,
+                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f)),
+                        modifier = Modifier.defaultMinSize(minHeight = 46.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "SUB-ACCOUNT",
+                            color = NeonCyan,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.5.sp
+                        )
+                    }
+                }
+
+                state.statusMessage?.takeIf { it.isNotBlank() }?.let { msg ->
+                    Text(
+                        text = msg,
+                        color = TextMuted,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 10.5.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PoolOperatorRoleWalletCard(
+    state: PoolOperatorRoleWalletUiState,
+    accentColor: Color,
+    roleDescription: String,
+    sweepButtonLabel: String,
+    hideBalances: Boolean,
+    cardTestTag: String,
+    onCreateWallet: () -> Unit,
+    onImportWallet: () -> Unit,
+    onRefresh: () -> Unit,
+    onShowQr: (String) -> Unit,
+    onOpenKeys: () -> Unit,
+    onOpenSweep: () -> Unit,
+    onOpenColdSign: (() -> Unit)? = null
+) {
+    val context = LocalContext.current
+    val spacing = currentCardSpacing()
+    val profile = state.profile
+    val snapshot = state.snapshot
+
+    Surface(
+        color = SurfaceDark,
+        shape = AppThemeFlushCardShape,
+        border = BorderStroke(
+            1.dp,
+            if (profile != null) accentColor.copy(alpha = 0.55f) else BorderSubtle
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+            .testTag(cardTestTag)
+    ) {
+        Column(
+            modifier = Modifier.padding(spacing.cardInternalPadding),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (state.role == PoolOperatorWalletRole.COLD_DECOMMISSION) {
+                                Icons.Default.Lock
+                            } else {
+                                Icons.Default.AccountBalanceWallet
+                            },
+                            contentDescription = null,
+                            tint = accentColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = state.role.title.uppercase(Locale.US),
+                            color = TextPrimary,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 13.5.sp,
+                            softWrap = true
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(accentColor.copy(alpha = 0.16f))
+                                .border(1.dp, accentColor.copy(alpha = 0.6f), RoundedCornerShape(5.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = state.role.shortBadge,
+                                color = accentColor,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.5.sp
+                            )
+                        }
+                        if (profile != null) {
+                            val verifiedColor = if (profile.backupVerified) MintlayerGreen else WhaleGold
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(verifiedColor.copy(alpha = 0.16f))
+                                    .border(1.dp, verifiedColor.copy(alpha = 0.6f), RoundedCornerShape(5.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = if (profile.backupVerified) "BACKUP VERIFIED" else "VERIFY BACKUP",
+                                    color = verifiedColor,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.5.sp
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (profile != null) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(SurfaceElevated)
+                            .border(1.dp, accentColor.copy(alpha = 0.55f), RoundedCornerShape(7.dp))
+                            .clickable(enabled = !state.isSyncing) { onRefresh() }
+                    ) {
+                        if (state.isSyncing) {
+                            CircularProgressIndicator(
+                                color = accentColor,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Sync ${state.role.title}",
+                                tint = accentColor,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = roleDescription,
+                color = TextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp
+            )
+
+            if (profile == null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onCreateWallet,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = accentColor,
+                            contentColor = OnAccentPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 42.dp)
+                            .testTag("${cardTestTag}_create_btn")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "CREATE WALLET",
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onImportWallet,
+                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 42.dp)
+                            .testTag("${cardTestTag}_import_btn")
+                    ) {
+                        Text(
+                            text = "IMPORT",
+                            color = accentColor,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                }
+            } else {
+                // Public mtc1... Address & PoolOps Paste Guidance
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(ObsidianBackground)
+                        .border(1.dp, accentColor.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "PASTE INTO ${state.role.poolOpsFieldLabel.uppercase(Locale.US)}",
+                        color = accentColor,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp
+                    )
+                    Text(
+                        text = profile.primaryReceiveAddress,
+                        color = TextPrimary,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(
+                                    ClipData.newPlainText(state.role.title, profile.primaryReceiveAddress)
+                                )
+                                Toast.makeText(
+                                    context,
+                                    "Copied ${state.role.title} address for ML-PoolOps",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            border = BorderStroke(1.dp, accentColor.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 38.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.ContentCopy,
+                                contentDescription = null,
+                                tint = accentColor,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "COPY ADDRESS",
+                                color = accentColor,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onShowQr(profile.primaryReceiveAddress) },
+                            border = BorderStroke(1.dp, BorderSubtle),
+                            modifier = Modifier.defaultMinSize(minHeight = 38.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.QrCode2,
+                                contentDescription = null,
+                                tint = TextPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "QR",
+                                color = TextPrimary,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+
+                // Live Balance Strip
+                val spendableAtoms = snapshot?.spendableMlAtoms ?: BigInteger.ZERO
+                val lockedAtoms = snapshot?.unbondingLockedMlAtoms ?: BigInteger.ZERO
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(ObsidianBackground)
+                            .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
+                            .padding(9.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "SPENDABLE BALANCE",
+                            color = TextMuted,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp
+                        )
+                        Text(
+                            text = if (hideBalances) {
+                                "•••••• ML"
+                            } else if (snapshot != null) {
+                                "${String.format(Locale.US, "%,.4f", snapshot.spendableMl)} ML"
+                            } else {
+                                "Syncing…"
+                            },
+                            color = MintlayerGreen,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 14.sp
+                        )
+                    }
+                    if (lockedAtoms > BigInteger.ZERO) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(ObsidianBackground)
+                                .border(1.dp, WhaleGold.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                .padding(9.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "UNBONDING LOCKED",
+                                color = WhaleGold,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp
+                            )
+                            Text(
+                                text = if (hideBalances) {
+                                    "•••••• ML"
+                                } else {
+                                    "${String.format(Locale.US, "%,.2f", snapshot?.unbondingLockedMl ?: 0.0)} ML"
+                                },
+                                color = WhaleGold,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 14.sp
+                            )
+                        }
+                    }
+                }
+
+                // Unbonding lock countdowns (relevant especially for Cold Decommission pledges)
+                val locks = snapshot?.unbondingLocks.orEmpty()
+                if (locks.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(ObsidianBackground)
+                            .border(1.dp, WhaleGold.copy(alpha = 0.35f), RoundedCornerShape(7.dp))
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        locks.take(3).forEach { lock ->
+                            Text(
+                                text = "Locked ${if (hideBalances) "•••• ML" else "${String.format(Locale.US, "%,.2f", lock.amountMl)} ML"} • ${lock.countdownLabel()}",
+                                color = WhaleGold,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+
+                // Role-Isolated Actions: Cold Decommission Sign + Send Matured + Keys & Phrase
+                if (onOpenColdSign != null) {
+                    Button(
+                        onClick = onOpenColdSign,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = WhaleGold,
+                            contentColor = OnAccentPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 42.dp)
+                            .testTag("${cardTestTag}_sign_decomm_btn")
+                    ) {
+                        Icon(
+                            Icons.Default.Shield,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "SIGN DECOMMISSION REQUEST (HEX / QR)",
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onOpenSweep,
+                        enabled = spendableAtoms > BigInteger.ZERO,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MintlayerGreen,
+                            contentColor = OnAccentPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 40.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Send,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = sweepButtonLabel,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 10.5.sp
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenKeys,
+                        border = BorderStroke(1.dp, WhaleGold.copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 40.dp)
+                            .testTag("${cardTestTag}_keys_btn")
+                    ) {
+                        Icon(
+                            Icons.Default.Key,
+                            contentDescription = null,
+                            tint = WhaleGold,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "KEYS & PHRASE",
+                            color = WhaleGold,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.5.sp
+                        )
+                    }
+                }
+
+                state.statusMessage?.takeIf { it.isNotBlank() }?.let { msg ->
+                    Text(
+                        text = msg,
+                        color = TextMuted,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 10.5.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CreatePoolOperatorWalletDialog(
+    role: PoolOperatorWalletRole,
+    isMainWalletSubAccount: Boolean = false,
+    generateMnemonic: (Int) -> String,
+    onConfirmSave: (String, Boolean, (Result<*>) -> Unit) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val defaultWords = if (role == PoolOperatorWalletRole.COLD_DECOMMISSION) 24 else 12
+    var wordCount by remember(role) { mutableIntStateOf(defaultWords) }
+    var phrase by remember(role, wordCount) { mutableStateOf(generateMnemonic(wordCount)) }
+    val words = remember(phrase) { phrase.split(" ").filter { it.isNotBlank() } }
+    var acknowledgedOffline by remember(role) { mutableStateOf(false) }
+    var verifyWordInput by remember(role, phrase) { mutableStateOf("") }
+    val verifyIndex = remember(words) { if (words.size >= 12) words.size - 2 else 0 }
+    var isSaving by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    // P0-11: Protect Cold Decommission / Pool Operator recovery phrases from screenshots, Recents, & background leaks.
+    SecureScreenEffect(enabled = true)
+    ClearSecretsOnBackgroundEffect {
+        phrase = ""
+        verifyWordInput = ""
+        if (!isSaving) {
+            onDismiss()
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            phrase = ""
+            verifyWordInput = ""
+        }
+    }
+
+    val expectedWord = words.getOrNull(verifyIndex).orEmpty()
+    val spotCheckPassed = expectedWord.isNotEmpty() && verifyWordInput.trim().equals(expectedWord, ignoreCase = true)
+
+    AlertDialog(
+        onDismissRequest = { if (!isSaving) onDismiss() },
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        containerColor = SurfaceDark,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "CREATE ${role.title.uppercase(Locale.US)}",
+                    color = if (role == PoolOperatorWalletRole.COLD_DECOMMISSION) WhaleGold else NeonCyan,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 14.sp
+                )
+                Text(
+                    text = if (isMainWalletSubAccount) {
+                        "Added as a dedicated sub-account in your Main Wallet — kept separate from Cold Decommission."
+                    } else {
+                        "Isolated exclusively in Pool Operator — never mixed with your Main Wallet."
+                    },
+                    color = TextSecondary,
+                    fontSize = 11.5.sp
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(12 to "12 Words", 24 to "24 Words").forEach { (count, label) ->
+                        val selected = wordCount == count
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (selected) NeonCyan else ObsidianBackground)
+                                .border(1.dp, if (selected) NeonCyan else BorderSubtle, RoundedCornerShape(7.dp))
+                                .clickable {
+                                    wordCount = count
+                                    errorMsg = null
+                                }
+                                .padding(vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) OnAccentPrimary else TextSecondary,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = if (isMainWalletSubAccount) {
+                        "Write down these $wordCount words offline and label them \"${role.title}\". They are stored encrypted in your Main Wallet Keystore."
+                    } else {
+                        "Write down these $wordCount words offline and label them \"${role.title}\". They are stored ONLY inside Pool Operator's encrypted Keystore."
+                    },
+                    color = WhaleGold,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp
+                )
+
+                // Numbered 2-column recovery word grid
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(ObsidianBackground)
+                        .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    words.chunked(2).forEachIndexed { rowIdx, pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            pair.forEachIndexed { colIdx, w ->
+                                val num = rowIdx * 2 + colIdx + 1
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(SurfaceElevated)
+                                        .padding(horizontal = 7.dp, vertical = 5.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        text = "${String.format(Locale.US, "%02d", num)}.",
+                                        color = TextMuted,
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontSize = 11.sp
+                                    )
+                                    Text(
+                                        text = w,
+                                        color = TextPrimary,
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.5.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = verifyWordInput,
+                    onValueChange = {
+                        verifyWordInput = it
+                        errorMsg = null
+                    },
+                    label = { Text("Confirm Word #${verifyIndex + 1} (Optional now)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Password
+                    ),
+                    colors = operatorFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { acknowledgedOffline = !acknowledgedOffline }
+                ) {
+                    Checkbox(
+                        checked = acknowledgedOffline,
+                        onCheckedChange = { acknowledgedOffline = it },
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = MintlayerGreen,
+                            checkmarkColor = OnAccentPrimary
+                        )
+                    )
+                    Text(
+                        text = "I wrote down this ${role.title} recovery phrase offline.",
+                        color = TextPrimary,
+                        fontSize = 12.sp
+                    )
+                }
+
+                errorMsg?.let { err ->
+                    Text(text = err, color = FieryRed, fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    isSaving = true
+                    errorMsg = null
+                    onConfirmSave(phrase, spotCheckPassed) { res ->
+                        isSaving = false
+                        res.onFailure { e ->
+                            errorMsg = e.message ?: "Failed to create wallet."
+                        }
+                    }
+                },
+                enabled = !isSaving && acknowledgedOffline && words.size >= 12,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MintlayerGreen,
+                    contentColor = OnAccentPrimary
+                )
+            ) {
+                Text(if (isSaving) "Creating…" else "Save ${role.title}", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isSaving) {
+                Text("Cancel", color = TextMuted)
+            }
+        }
+    )
+}
+
+@Composable
+private fun ImportPoolOperatorWalletDialog(
+    role: PoolOperatorWalletRole,
+    onConfirmImport: (String, String, (Result<*>) -> Unit) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var mnemonicInput by remember(role) { mutableStateOf("") }
+    var passphraseInput by remember(role) { mutableStateOf("") }
+    var isImporting by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    // P0-11: Secure imported Cold Decommission / Pool Operator mnemonic & passphrase inputs.
+    SecureScreenEffect(enabled = true)
+    ClearSecretsOnBackgroundEffect {
+        mnemonicInput = ""
+        passphraseInput = ""
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            mnemonicInput = ""
+            passphraseInput = ""
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!isImporting) onDismiss() },
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        containerColor = SurfaceDark,
+        title = {
+            Text(
+                text = "IMPORT ${role.title.uppercase(Locale.US)}",
+                color = if (role == PoolOperatorWalletRole.COLD_DECOMMISSION) WhaleGold else NeonCyan,
+                fontFamily = RobotoMonoFontFamily,
+                fontWeight = FontWeight.Black,
+                fontSize = 14.sp
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Import an existing 12- or 24-word BIP-39 phrase dedicated to ${role.title}. Must be different from your Main Wallet and the other Pool Operator role.",
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp
+                )
+                OutlinedTextField(
+                    value = mnemonicInput,
+                    onValueChange = {
+                        mnemonicInput = it
+                        errorMsg = null
+                    },
+                    label = { Text("12 or 24 BIP-39 Recovery Words") },
+                    minLines = 3,
+                    maxLines = 5,
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Password
+                    ),
+                    colors = operatorFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = passphraseInput,
+                    onValueChange = { passphraseInput = it },
+                    label = { Text("Optional BIP-39 Passphrase") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Password
+                    ),
+                    colors = operatorFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                errorMsg?.let { err ->
+                    Text(text = err, color = FieryRed, fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    isImporting = true
+                    errorMsg = null
+                    onConfirmImport(mnemonicInput, passphraseInput) { res ->
+                        isImporting = false
+                        res.onSuccess {
+                            Toast.makeText(context, "Imported ${role.title}", Toast.LENGTH_SHORT).show()
+                        }.onFailure { e ->
+                            errorMsg = e.message ?: "Import failed."
+                        }
+                    }
+                },
+                enabled = !isImporting && mnemonicInput.trim().split(Regex("\\s+")).size >= 12,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MintlayerGreen,
+                    contentColor = OnAccentPrimary
+                )
+            ) {
+                Text(if (isImporting) "Importing…" else "Import Wallet", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isImporting) {
+                Text("Cancel", color = TextMuted)
+            }
+        }
+    )
+}
+
+@Composable
+private fun PoolOperatorKeysAndPhraseDialog(
+    role: PoolOperatorWalletRole,
+    profile: com.example.wallet.NonCustodialVaultProfile,
+    onRevealPhrase: ((Result<String>) -> Unit) -> Unit,
+    onMarkVerified: () -> Unit,
+    onWipeWallet: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val accent = if (role == PoolOperatorWalletRole.COLD_DECOMMISSION) WhaleGold else NeonCyan
+    var revealedPhrase by remember(role) { mutableStateOf<String?>(null) }
+    var spotInput by remember(role) { mutableStateOf("") }
+    var confirmRemove by remember(role) { mutableStateOf(false) }
+    var statusErr by remember(role) { mutableStateOf<String?>(null) }
+
+    val revealedWords = remember(revealedPhrase) {
+        revealedPhrase?.split(" ")?.filter { it.isNotBlank() }.orEmpty()
+    }
+    val checkIdx = remember(revealedWords) { if (revealedWords.size >= 4) revealedWords.size - 1 else 0 }
+
+    // P0-11: Secure Cold Decommission phrase reveal against screenshots, Recents, & background leaks.
+    SecureScreenEffect(enabled = true)
+    ClearSecretsOnBackgroundEffect {
+        revealedPhrase = null
+        spotInput = ""
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            revealedPhrase = null
+            spotInput = ""
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = {
+            revealedPhrase = null
+            spotInput = ""
+            onDismiss()
+        },
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        containerColor = SurfaceDark,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "${role.title.uppercase(Locale.US)} — KEYS",
+                    color = accent,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 14.sp
+                )
+                Text(
+                    text = "Isolated hardware-backed Keystore slot (separate from Main Wallet)",
+                    color = TextSecondary,
+                    fontSize = 11.5.sp
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 440.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(ObsidianBackground)
+                        .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
+                        .padding(9.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "ROLE ADDRESS (${profile.wordCount}-WORD BIP-39)",
+                        color = TextMuted,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp
+                    )
+                    Text(
+                        text = profile.primaryReceiveAddress,
+                        color = TextPrimary,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 11.sp
+                    )
+                    Text(
+                        text = "PoolOps Field: ${role.poolOpsFieldLabel}",
+                        color = accent,
+                        fontSize = 11.sp
+                    )
+                }
+
+                if (revealedPhrase == null) {
+                    Button(
+                        onClick = {
+                            statusErr = null
+                            InAppAuthPromptGuard.authenticateGuarded(
+                                context = context,
+                                title = "Reveal ${role.title} Phrase",
+                                subtitle = "Authenticate to view your isolated ${role.title} recovery words",
+                                onSuccess = {
+                                    onRevealPhrase { res ->
+                                        res.onSuccess { phrase ->
+                                            revealedPhrase = phrase
+                                        }.onFailure { e ->
+                                            statusErr = e.message ?: "Unable to decrypt recovery phrase."
+                                        }
+                                    }
+                                },
+                                onError = { err -> statusErr = err }
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = accent,
+                            contentColor = OnAccentPrimary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("REVEAL RECOVERY PHRASE", fontWeight = FontWeight.Black, fontSize = 12.sp)
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(ObsidianBackground)
+                            .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${role.shortBadge} PHRASE",
+                                color = accent,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 10.5.sp
+                            )
+                            TextButton(onClick = { revealedPhrase = null }) {
+                                Icon(Icons.Default.VisibilityOff, contentDescription = null, tint = TextMuted, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(3.dp))
+                                Text("Hide", color = TextMuted, fontSize = 11.sp)
+                            }
+                        }
+                        revealedWords.chunked(2).forEachIndexed { rowIdx, pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                pair.forEachIndexed { colIdx, w ->
+                                    val num = rowIdx * 2 + colIdx + 1
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(SurfaceElevated)
+                                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "${String.format(Locale.US, "%02d", num)}.",
+                                            color = TextMuted,
+                                            fontFamily = RobotoMonoFontFamily,
+                                            fontSize = 10.5.sp
+                                        )
+                                        Text(
+                                            text = w,
+                                            color = TextPrimary,
+                                            fontFamily = RobotoMonoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.5.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (!profile.backupVerified && revealedWords.isNotEmpty()) {
+                        OutlinedTextField(
+                            value = spotInput,
+                            onValueChange = { spotInput = it },
+                            label = { Text("Enter Word #${checkIdx + 1} to Verify Backup") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.Password
+                            ),
+                            colors = operatorFieldColors(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                if (spotInput.trim().equals(revealedWords[checkIdx], ignoreCase = true)) {
+                                    onMarkVerified()
+                                    Toast.makeText(context, "${role.title} backup verified", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    statusErr = "Word #${checkIdx + 1} did not match. Check your written backup."
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MintlayerGreen,
+                                contentColor = OnAccentPrimary
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("MARK BACKUP VERIFIED", fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = BorderSubtle.copy(alpha = 0.6f))
+
+                if (!confirmRemove) {
+                    OutlinedButton(
+                        onClick = { confirmRemove = true },
+                        border = BorderStroke(1.dp, FieryRed.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = null, tint = FieryRed, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("REMOVE ${role.title.uppercase(Locale.US)}", color = FieryRed, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(FieryRed.copy(alpha = 0.12f))
+                            .border(1.dp, FieryRed.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                            .padding(9.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Confirm removal of ${role.title} from this device? Your Main Wallet and other Pool Operator wallet will stay untouched. Make sure you have your recovery phrase backed up first.",
+                            color = TextPrimary,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    InAppAuthPromptGuard.authenticateGuarded(
+                                        context = context,
+                                        title = "Remove ${role.title}",
+                                        subtitle = "Authenticate to remove this isolated role wallet",
+                                        onSuccess = {
+                                            revealedPhrase = null
+                                            spotInput = ""
+                                            onWipeWallet()
+                                        },
+                                        onError = { err -> statusErr = err }
+                                    )
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = FieryRed, contentColor = TextPrimary),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Confirm Remove", fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                            }
+                            TextButton(onClick = { confirmRemove = false }) {
+                                Text("Cancel", color = TextMuted)
+                            }
+                        }
+                    }
+                }
+
+                statusErr?.let { err ->
+                    Text(text = err, color = FieryRed, fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                revealedPhrase = null
+                onDismiss()
+            }) {
+                Text("Done", color = accent, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@Composable
+private fun PoolOperatorAddressQrDialog(
+    role: PoolOperatorWalletRole,
+    address: String,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val accent = if (role == PoolOperatorWalletRole.COLD_DECOMMISSION) WhaleGold else NeonCyan
+    val qrBitmap = remember(address) { generateQrBitmap(address, 512) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(securePolicy = LocalSecureDialogPolicy.current),
+        containerColor = SurfaceDark,
+        title = {
+            Text(
+                text = role.title.uppercase(Locale.US),
+                color = accent,
+                fontFamily = RobotoMonoFontFamily,
+                fontWeight = FontWeight.Black,
+                fontSize = 14.sp
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Paste into ${role.poolOpsFieldLabel}",
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center
+                )
+                if (qrBitmap != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White)
+                            .padding(10.dp)
+                    ) {
+                        Image(
+                            bitmap = qrBitmap.asImageBitmap(),
+                            contentDescription = "${role.title} QR Code",
+                            modifier = Modifier.size(210.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = address,
+                    color = TextPrimary,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontSize = 11.sp,
+                    textAlign = TextAlign.Center
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText(role.title, address))
+                    Toast.makeText(context, "Copied ${role.title} address", Toast.LENGTH_SHORT).show()
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = OnAccentPrimary)
+            ) {
+                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("Copy Address", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = TextMuted)
+            }
+        }
+    )
+}
+
+@Composable
+private fun PoolOperatorSweepSendDialog(
+    role: PoolOperatorWalletRole,
+    roleState: PoolOperatorRoleWalletUiState,
+    defaultMainWalletAddress: String,
+    hideBalances: Boolean = false,
+    onPrepareTransfer: (String, BigInteger, (Result<PreparedSendTransactionPlan>) -> Unit) -> Unit,
+    onSignAndBroadcast: (PreparedSendTransactionPlan, (Result<*>) -> Unit) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val snapshot = roleState.snapshot
+    val spendableAtoms = snapshot?.spendableMlAtoms ?: BigInteger.ZERO
+    var recipient by remember(role, defaultMainWalletAddress) { mutableStateOf(defaultMainWalletAddress) }
+    var amountText by remember(role) { mutableStateOf("") }
+    var preparedPlan by remember(role) { mutableStateOf<PreparedSendTransactionPlan?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val matchesMainWallet = defaultMainWalletAddress.isNotBlank() &&
+        recipient.trim().equals(defaultMainWalletAddress.trim(), ignoreCase = true)
+
+    // P2-1 + P2-12: Enforce FLAG_SECURE unconditionally on Pool Operator Sweep/Send dialog and block dismissal while signing.
+    SecureScreenEffect(enabled = true)
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        properties = DialogProperties(
+            securePolicy = SecureFlagPolicy.SecureOn,
+            dismissOnBackPress = !busy,
+            dismissOnClickOutside = !busy
+        ),
+        containerColor = SurfaceDark,
+        title = {
+            Text(
+                text = if (role == PoolOperatorWalletRole.PAYOUTS) {
+                    "SWEEP REWARDS TO MAIN WALLET"
+                } else {
+                    "SEND FROM COLD DECOMMISSION VAULT"
+                },
+                color = MintlayerGreen,
+                fontFamily = RobotoMonoFontFamily,
+                fontWeight = FontWeight.Black,
+                fontSize = 13.5.sp
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = if (hideBalances) {
+                        "Available: ••••• ML"
+                    } else {
+                        "Available: ${String.format(Locale.US, "%,.6f", snapshot?.spendableMl ?: 0.0)} ML"
+                    },
+                    color = MintlayerGreen,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp
+                )
+                val inputsFrozen = busy || preparedPlan != null
+                OutlinedTextField(
+                    value = recipient,
+                    onValueChange = {
+                        recipient = it
+                        preparedPlan = null
+                        errorMsg = null
+                    },
+                    enabled = !inputsFrozen,
+                    label = { Text("Destination Address (mtc1…)") },
+                    singleLine = true,
+                    colors = operatorFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (matchesMainWallet) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = MintlayerGreen,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Sending directly to your Main Wallet tab address",
+                            color = MintlayerGreen,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                } else {
+                    TextButton(
+                        enabled = !inputsFrozen,
+                        onClick = {
+                            val clip = safeReadClipboardText(context)
+                            if (!clip.isNullOrBlank()) {
+                                recipient = clip
+                                preparedPlan = null
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Default.ContentPaste, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Paste Destination Address", color = NeonCyan, fontSize = 11.5.sp)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = amountText,
+                        onValueChange = {
+                            amountText = it
+                            preparedPlan = null
+                            errorMsg = null
+                        },
+                        enabled = !inputsFrozen,
+                        label = { Text("Amount (ML)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        colors = operatorFieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        enabled = !inputsFrozen,
+                        onClick = {
+                            val utxoCount = (snapshot?.spendableUtxos?.size ?: 1).coerceAtLeast(1)
+                            val estFee = MintlayerTransactionBuilder.computeFeeAtoms(
+                                estimatedBytes = 240L + utxoCount * 120L,
+                                feeRateAtomsPerKb = BigInteger("100000000000")
+                            )
+                            val maxAtoms = (spendableAtoms - estFee).max(BigInteger.ZERO)
+                            amountText = com.example.wallet.WalletAssetHolding.formatAtomsWithDecimals(maxAtoms, 11)
+                            preparedPlan = null
+                            errorMsg = null
+                        },
+                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.6f))
+                    ) {
+                        Text("MAX", color = NeonCyan, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                    }
+                }
+
+                preparedPlan?.let { plan ->
+                    val sendAmountLabel = when (val req = plan.assetRequest) {
+                        is com.example.wallet.SendAssetRequest.NativeMl -> "${com.example.wallet.WalletAssetHolding.formatAtomsWithDecimals(req.amountAtoms, 11)} ML"
+                        is com.example.wallet.SendAssetRequest.Mls01TokenOrNft -> "${com.example.wallet.WalletAssetHolding.formatAtomsWithDecimals(req.amountAtoms, req.decimals)} ${req.symbol}"
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(ObsidianBackground)
+                            .border(1.dp, MintlayerGreen.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                            .padding(9.dp)
+                            .testTag("pool_operator_sweep_preview_card"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "PRE-SIGN CONFIRMATION READY",
+                            color = MintlayerGreen,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 10.5.sp
+                        )
+                        Text(
+                            text = "Send Amount: $sendAmountLabel",
+                            color = MintlayerGreen,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = "Recipient: ${plan.recipientAddress}",
+                            color = NeonCyan,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            softWrap = true
+                        )
+                        Text(
+                            text = "Network Fee: ${String.format(Locale.US, "%,.6f", plan.feeMl)} ML (${plan.estimatedSizeBytes} B)",
+                            color = WhaleGold,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontSize = 11.5.sp
+                        )
+                        Text(
+                            text = if (plan.mlChangeAtoms > BigInteger.ZERO) {
+                                "Inputs: ${plan.selectedInputs.size} UTXO(s) • Change: ${com.example.wallet.WalletAssetHolding.formatAtomsWithDecimals(plan.mlChangeAtoms, 11)} ML → ${plan.changeAddress}"
+                            } else {
+                                "Inputs: ${plan.selectedInputs.size} UTXO(s) • Change: 0 ML"
+                            },
+                            color = TextSecondary,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                errorMsg?.let { err ->
+                    Text(text = err, color = FieryRed, fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            if (preparedPlan == null) {
+                Button(
+                    onClick = {
+                        val atomsRes = MintlayerTransactionBuilder.parseStrictMlToAtoms(amountText)
+                        val atoms = atomsRes.getOrElse { err ->
+                            errorMsg = err.message ?: "Enter a valid ML amount greater than 0."
+                            return@Button
+                        }
+                        if (atoms <= BigInteger.ZERO) {
+                            errorMsg = "Enter a valid ML amount greater than 0."
+                            return@Button
+                        }
+                        busy = true
+                        errorMsg = null
+                        onPrepareTransfer(recipient.trim(), atoms) { res ->
+                            busy = false
+                            res.onSuccess { plan -> preparedPlan = plan }
+                                .onFailure { e -> errorMsg = e.message ?: "Unable to prepare transfer." }
+                        }
+                    },
+                    enabled = !busy && recipient.trim().isNotEmpty() && amountText.trim().isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = OnAccentPrimary)
+                ) {
+                    Text(if (busy) "Estimating…" else "Review Fee", fontWeight = FontWeight.Bold)
+                }
+            } else {
+                Button(
+                    onClick = {
+                        if (busy) return@Button
+                        val planToSign = preparedPlan ?: return@Button
+                        val authAmountLabel = when (val req = planToSign.assetRequest) {
+                            is com.example.wallet.SendAssetRequest.NativeMl -> "${com.example.wallet.WalletAssetHolding.formatAtomsWithDecimals(req.amountAtoms, 11)} ML"
+                            is com.example.wallet.SendAssetRequest.Mls01TokenOrNft -> "${com.example.wallet.WalletAssetHolding.formatAtomsWithDecimals(req.amountAtoms, req.decimals)} ${req.symbol}"
+                        }
+                        // P1-20: Lock button BEFORE launching biometric/PIN prompt to block double-tap race.
+                        busy = true
+                        errorMsg = null
+                        InAppAuthPromptGuard.authenticateGuarded(
+                            context = context,
+                            title = "Sign ${role.title} Transfer",
+                            subtitle = "Send $authAmountLabel to ${planToSign.recipientAddress} (Fee ${String.format(Locale.US, "%.6f", planToSign.feeMl)} ML)",
+                            onSuccess = {
+                                onSignAndBroadcast(planToSign) { res ->
+                                    busy = false
+                                    res.onSuccess {
+                                        Toast.makeText(context, "Broadcast to Mintlayer Mainnet", Toast.LENGTH_LONG).show()
+                                        onDismiss()
+                                    }.onFailure { e ->
+                                        errorMsg = e.message ?: "Broadcast failed."
+                                    }
+                                }
+                            },
+                            onError = { err ->
+                                busy = false
+                                errorMsg = err
+                            }
+                        )
+                    },
+                    enabled = !busy,
+                    colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentPrimary)
+                ) {
+                    Text(if (busy) "Broadcasting…" else "Sign & Broadcast", fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (preparedPlan != null) {
+                    TextButton(
+                        onClick = {
+                            preparedPlan = null
+                            errorMsg = null
+                        },
+                        enabled = !busy
+                    ) {
+                        Text("Edit", color = NeonCyan)
+                    }
+                }
+                TextButton(onClick = onDismiss, enabled = !busy) {
+                    Text("Cancel", color = TextMuted)
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun operatorFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = NeonCyan,
+    unfocusedBorderColor = BorderSubtle,
+    focusedTextColor = TextPrimary,
+    unfocusedTextColor = TextPrimary,
+    focusedContainerColor = ObsidianBackground,
+    unfocusedContainerColor = ObsidianBackground
+)
+
+private fun generateQrBitmap(content: String, sizePx: Int): Bitmap? {
+    if (content.isBlank()) return null
+    return runCatching {
+        val hints = mapOf(EncodeHintType.MARGIN to 1)
+        val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
+        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.RGB_565)
+        for (x in 0 until sizePx) {
+            for (y in 0 until sizePx) {
+                bmp.setPixel(x, y, if (matrix.get(x, y)) AndroidColor.BLACK else AndroidColor.WHITE)
+            }
+        }
+        bmp
+    }.getOrNull()
+}

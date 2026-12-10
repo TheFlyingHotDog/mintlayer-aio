@@ -1,0 +1,2047 @@
+package com.example.wallet
+
+import com.example.data.model.MintlayerNetwork
+import com.example.data.remote.AddressUtxoReconciliationReport
+import com.example.data.remote.MintlayerApiV2Client
+import com.example.data.remote.MintlayerLockType
+import com.example.data.remote.MintlayerOutpoint
+import com.example.data.remote.MintlayerParsedUtxo
+import com.example.data.remote.ParsedApiListingResult
+import com.example.data.remote.PreviousAddressSyncHint
+import com.example.data.remote.UtxoReconciliationStatus
+import com.example.util.optCleanString
+import java.io.IOException
+import java.math.BigDecimal
+import java.math.BigInteger
+import java.math.RoundingMode
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+class WalletIndexerTransientException(
+    val httpStatus: Int,
+    message: String
+) : IOException(message)
+
+data class DerivedHdAddressState(
+    val address: String,
+    val chainType: HdChainType,
+    val index: Int,
+    val liquidAtoms: BigInteger = BigInteger.ZERO,
+    val lockedAtoms: BigInteger = BigInteger.ZERO,
+    val txHistoryIds: List<String> = emptyList()
+) {
+    val shortPath: String get() = "${chainType.pathBranch}/$index"
+    val fullPath: String get() = "m/44'/19788'/0'/${chainType.pathBranch}/$index"
+    val isUsed: Boolean
+        get() = txHistoryIds.isNotEmpty() || liquidAtoms > BigInteger.ZERO || lockedAtoms > BigInteger.ZERO
+}
+
+data class WalletDelegationPosition(
+    val delegationId: String,
+    val poolId: String,
+    val spendDestination: String,
+    val balanceAtoms: BigInteger,
+    val nextNonce: Long = 0L,
+    val creationBlockHeight: Long? = null,
+    val discoveredAtAddress: String = ""
+) {
+    val balanceMl: Double get() = MintlayerNetwork.atomsBigIntegerToDecimalMl(balanceAtoms)
+}
+
+data class WalletUnbondingLockPosition(
+    val sourceTxId: String,
+    val outputIndex: Int,
+    val destinationAddress: String,
+    val amountAtoms: BigInteger,
+    val lockType: MintlayerLockType,
+    val lockValue: Long,
+    val remainingBlocksEstimate: Long? = null,
+    val fundingBlockHeight: Long? = null
+) {
+    val amountMl: Double get() = MintlayerNetwork.atomsBigIntegerToDecimalMl(amountAtoms)
+
+    fun countdownLabel(): String {
+        val blocks = remainingBlocksEstimate ?: when (lockType) {
+            MintlayerLockType.FOR_BLOCK_COUNT -> lockValue.takeIf { it > 0L } ?: 7_200L
+            else -> null
+        }
+        return when {
+            blocks != null && blocks > 0L -> {
+                val hours = (blocks * 120.0) / 3600.0
+                if (hours >= 24.0) {
+                    "~${String.format(java.util.Locale.US, "%,d", blocks)} blocks (~${String.format(java.util.Locale.US, "%.1f", hours / 24.0)}d)"
+                } else {
+                    "~${String.format(java.util.Locale.US, "%,d", blocks)} blocks (~${String.format(java.util.Locale.US, "%.1f", hours)}h)"
+                }
+            }
+            blocks == 0L && (lockType == MintlayerLockType.FOR_BLOCK_COUNT || lockType == MintlayerLockType.UNTIL_HEIGHT) -> {
+                "Matured (0 blocks remaining)"
+            }
+            lockType == MintlayerLockType.UNTIL_TIME && lockValue > 0L -> {
+                val nowSec = System.currentTimeMillis() / 1000L
+                val remHrs = ((lockValue - nowSec).coerceAtLeast(0L)) / 3600.0
+                if (remHrs >= 24.0) "~${String.format(java.util.Locale.US, "%.1f", remHrs / 24.0)}d left"
+                else "~${String.format(java.util.Locale.US, "%.1f", remHrs)}h left"
+            }
+            else -> lockType.displayLabel
+        }
+    }
+}
+
+data class WalletDexLockedOrder(
+    val orderId: String,
+    val concludeDestination: String,
+    val lockedMlAtoms: BigInteger,
+    val giveSymbol: String,
+    val askSymbol: String,
+    val giveTokenId: String? = null,
+    val askTokenId: String? = null,
+    val giveDecimals: Int = 11,
+    val askDecimals: Int = 11,
+    val initiallyGivenAtoms: BigInteger = lockedMlAtoms,
+    val initiallyAskedAtoms: BigInteger = BigInteger.ZERO,
+    val remainingGiveAtoms: BigInteger = lockedMlAtoms,
+    val remainingAskAtoms: BigInteger = BigInteger.ZERO,
+    val nextNonce: Long = 0L
+) {
+    val lockedMl: Double get() = MintlayerNetwork.atomsBigIntegerToDecimalMl(lockedMlAtoms)
+    val fillPercent: Double
+        get() = if (initiallyGivenAtoms > BigInteger.ZERO) {
+            val filled = (initiallyGivenAtoms - remainingGiveAtoms).max(BigInteger.ZERO)
+            (BigDecimal(filled).divide(BigDecimal(initiallyGivenAtoms), 4, RoundingMode.HALF_UP).toDouble() * 100.0)
+                .coerceIn(0.0, 100.0)
+        } else 0.0
+}
+
+data class WalletHtlcPosition(
+    val sourceTxId: String,
+    val outputIndex: Int,
+    val amountAtoms: BigInteger,
+    val tokenId: String? = null,
+    val assetSymbol: String = "ML",
+    val decimals: Int = 11,
+    val secretHashHex: String = "",
+    val spendAddress: String = "",
+    val refundAddress: String = "",
+    val refundTimelockBlocks: Long? = null,
+    val remainingBlocksEstimate: Long? = null,
+    val canUserClaim: Boolean = false,
+    val canUserRefund: Boolean = false,
+    val refundLockKind: SpendableLockEncodingKind = SpendableLockEncodingKind.FOR_BLOCK_COUNT,
+    val fundingBlockHeight: Long? = null
+) {
+    val amountMl: Double get() = MintlayerNetwork.atomsBigIntegerToDecimalMl(amountAtoms)
+    val lockValue: Long? get() = refundTimelockBlocks
+}
+
+data class WalletAssetHolding(
+    val tokenId: String,
+    val symbol: String,
+    val decimals: Int,
+    val spendableAtoms: BigInteger,
+    val lockedAtoms: BigInteger = BigInteger.ZERO,
+    val isNft: Boolean = false,
+    val iconUrl: String = "",
+    val nftName: String = "",
+    val nftDescription: String = ""
+) {
+    val totalAtoms: BigInteger get() = spendableAtoms + lockedAtoms
+
+    fun formatSpendable(): String = formatAtomsWithDecimals(spendableAtoms, decimals)
+    fun formatTotal(): String = formatAtomsWithDecimals(totalAtoms, decimals)
+
+    companion object {
+        fun formatAtomsWithDecimals(atoms: BigInteger, decimals: Int): String {
+            if (decimals <= 0) return atoms.toString()
+            val clampedScale = decimals.coerceIn(0, 18)
+            val divisor = BigDecimal.TEN.pow(clampedScale)
+            val dec = BigDecimal(atoms).divide(divisor, clampedScale, RoundingMode.DOWN)
+            return dec.stripTrailingZeros().toPlainString()
+        }
+    }
+}
+
+data class NonCustodialWalletSnapshot(
+    val primaryReceiveAddress: String,
+    val nextUnusedReceiveAddress: String,
+    val nextUnusedReceiveIndex: Int,
+    val nextUnusedChangeAddress: String,
+    val nextUnusedChangeIndex: Int,
+    val chainTipHeight: Long,
+    val spendableMlAtoms: BigInteger,
+    val stakedMlAtoms: BigInteger,
+    val unbondingLockedMlAtoms: BigInteger,
+    val dexLockedMlAtoms: BigInteger,
+    val derivedAddresses: List<DerivedHdAddressState>,
+    val spendableUtxos: List<SpendableUtxoInputSpec>,
+    val delegations: List<WalletDelegationPosition>,
+    val unbondingLocks: List<WalletUnbondingLockPosition> = emptyList(),
+    val dexLockedOrders: List<WalletDexLockedOrder>,
+    val htlcPositions: List<WalletHtlcPosition> = emptyList(),
+    val tokenHoldings: List<WalletAssetHolding>,
+    val mergedTransactionIds: List<String>,
+    val syncedAtMs: Long = System.currentTimeMillis(),
+    val transientErrorCount: Int = 0,
+    val isCompleteGapVerified: Boolean = true,
+    val lastFullGapAuditAtMs: Long = 0L,
+    val hasTruncatedApiListing: Boolean = false
+) {
+    val totalControlledMlAtoms: BigInteger
+        get() = spendableMlAtoms + stakedMlAtoms + unbondingLockedMlAtoms + dexLockedMlAtoms
+
+    val spendableMl: Double get() = MintlayerNetwork.atomsBigIntegerToDecimalMl(spendableMlAtoms)
+    val stakedMl: Double get() = MintlayerNetwork.atomsBigIntegerToDecimalMl(stakedMlAtoms)
+    val unbondingLockedMl: Double get() = MintlayerNetwork.atomsBigIntegerToDecimalMl(unbondingLockedMlAtoms)
+    val dexLockedMl: Double get() = MintlayerNetwork.atomsBigIntegerToDecimalMl(dexLockedMlAtoms)
+    val totalControlledMl: Double get() = MintlayerNetwork.atomsBigIntegerToDecimalMl(totalControlledMlAtoms)
+
+    val ownAddressToPathMap: Map<String, String>
+        get() = derivedAddresses.associate { it.address.lowercase() to it.shortPath }
+
+    val ownAddressSetLower: Set<String>
+        get() = derivedAddresses.mapTo(HashSet()) { it.address.lowercase() }
+}
+
+/**
+ * Network data port for [WalletHdSyncEngine] so Mojito-parity 20-gap HD discovery
+ * and atom-exact balance reconciliation can be unit-tested offline deterministically.
+ */
+interface WalletHdIndexerPort {
+    suspend fun fetchChainTipHeight(): Long?
+    suspend fun reconcileAddress(address: String): AddressUtxoReconciliationReport
+    suspend fun reconcileAddressWithHint(
+        address: String,
+        previousHint: PreviousAddressSyncHint?
+    ): AddressUtxoReconciliationReport = reconcileAddress(address)
+    suspend fun fetchSpendableUtxos(address: String): List<MintlayerParsedUtxo>
+    suspend fun fetchDelegations(address: String): JSONArray?
+    suspend fun fetchDelegationsListing(address: String): ParsedApiListingResult? =
+        fetchDelegations(address)?.let { ParsedApiListingResult(items = it, isTruncated = false) }
+    suspend fun fetchDelegationDetail(delegationId: String): JSONObject? = null
+    suspend fun fetchOpenOrders(offset: Int, items: Int): JSONArray?
+    suspend fun fetchOrderDetail(orderId: String): JSONObject? = null
+    suspend fun resolveTokenDecimalsAndSymbol(tokenId: String): Triple<String, Int, String> // symbol, decimals, iconUrl
+    suspend fun fetchNftMetadata(nftId: String): JSONObject?
+    suspend fun fetchTransactionDetailJson(txId: String): JSONObject? = null
+}
+
+class ApiV2WalletHdIndexerPort(
+    private val apiClient: MintlayerApiV2Client
+) : WalletHdIndexerPort {
+    override suspend fun fetchChainTipHeight(): Long? = apiClient.fetchChainTipHeight()
+    override suspend fun reconcileAddress(address: String): AddressUtxoReconciliationReport =
+        apiClient.reconcileAddressAccounting(address)
+    override suspend fun reconcileAddressWithHint(
+        address: String,
+        previousHint: PreviousAddressSyncHint?
+    ): AddressUtxoReconciliationReport =
+        apiClient.reconcileAddressAccountingWithHint(address, previousHint)
+    override suspend fun fetchSpendableUtxos(address: String): List<MintlayerParsedUtxo> =
+        apiClient.fetchSpendableUtxosForSigning(address)
+    override suspend fun fetchDelegations(address: String): JSONArray? =
+        apiClient.fetchAddressDelegationsJson(address)
+    override suspend fun fetchDelegationsListing(address: String): ParsedApiListingResult? =
+        apiClient.fetchAddressDelegationsListing(address)
+    override suspend fun fetchDelegationDetail(delegationId: String): JSONObject? =
+        apiClient.fetchDelegationDetailJson(delegationId)
+    override suspend fun fetchOpenOrders(offset: Int, items: Int): JSONArray? =
+        apiClient.fetchOpenOrdersJson(offset, items)
+    override suspend fun fetchOrderDetail(orderId: String): JSONObject? =
+        apiClient.fetchOrderDetailJson(orderId)
+    override suspend fun resolveTokenDecimalsAndSymbol(tokenId: String): Triple<String, Int, String> {
+        val meta = apiClient.resolveTokenMetadata(tokenId)
+        return Triple(meta.symbol, meta.numberOfDecimals, meta.iconUrl)
+    }
+    override suspend fun fetchNftMetadata(nftId: String): JSONObject? =
+        apiClient.fetchNftMetadataJson(nftId)
+    override suspend fun fetchTransactionDetailJson(txId: String): JSONObject? =
+        apiClient.fetchTransactionDetailJson(txId)
+}
+
+data class FastPathSyncResult(
+    val snapshot: NonCustodialWalletSnapshot,
+    val verifiedReportsByLower: Map<String, AddressUtxoReconciliationReport>
+)
+
+/**
+ * Mojito-parity HD wallet discovery engine (`m/44'/19788'/0'/{0,1}/i`) using a strict
+ * 20-address gap limit on both external receiving and internal change branches,
+ * aggregating atom-exact (`10^11` atoms = 1 ML) Spendable, Staked (`mdelg1`/`mpool1`),
+ * Unbonding/Maturity-Locked, DEX-Locked (`mordr1`/HTLC), and MLS-01 Token/NFT balances.
+ */
+class WalletHdSyncEngine(
+    private val cryptoEngine: MintlayerCryptoEngine = NativeMintlayerCryptoEngine,
+    private val indexer: WalletHdIndexerPort,
+    private val gapLimit: Int = DEFAULT_GAP_LIMIT,
+    private val batchSize: Int = 6,
+    private val maxIndicesPerBranch: Int = DEFAULT_MAX_INDICES_PER_BRANCH
+) {
+    /**
+     * Stage 1 Bot-Speed Fast-Path Refresh (~0.4-0.8s, ~8-16 HTTP calls):
+     * Queries `GET /api/v2/delegation/{id}` directly for active delegations and reconciles ONLY
+     * `0/0`, currently funded/locked addresses, and the active receive/change frontiers so live
+     * staked rewards and spendable balances appear immediately without walking 200+ cold addresses.
+     */
+    suspend fun refreshFastPath(
+        accountPubKeyBlob: ByteArray,
+        previousSnapshot: NonCustodialWalletSnapshot
+    ): NonCustodialWalletSnapshot? = refreshFastPathWithReports(accountPubKeyBlob, previousSnapshot)?.snapshot
+
+    suspend fun refreshFastPathWithReports(
+        accountPubKeyBlob: ByteArray,
+        previousSnapshot: NonCustodialWalletSnapshot
+    ): FastPathSyncResult? = withContext(Dispatchers.IO) {
+        if (previousSnapshot.derivedAddresses.isEmpty()) return@withContext null
+
+        val prevDerivedByLower = previousSnapshot.derivedAddresses.associateBy { it.address.lowercase() }
+        val hotAddressOrder = LinkedHashMap<String, Triple<HdChainType, Int, String>>()
+        fun addSpec(chain: HdChainType, idx: Int, addr: String) {
+            val lower = addr.lowercase()
+            if (lower !in hotAddressOrder) {
+                hotAddressOrder[lower] = Triple(chain, idx, addr)
+            }
+        }
+
+        // 1. Always include primary receive address 0/0
+        val primaryAddr0 = cryptoEngine.deriveReceivingAddress(accountPubKeyBlob, 0)
+        addSpec(HdChainType.EXTERNAL, 0, primaryAddr0)
+
+        // 2. Include all currently funded, locked, or token-holding addresses (capped at top 24)
+        val utxoOwnerLowers = HashSet<String>().apply {
+            previousSnapshot.spendableUtxos.forEach { add(it.ownerAddress.lowercase()) }
+            previousSnapshot.unbondingLocks.forEach { add(it.destinationAddress.lowercase()) }
+            previousSnapshot.htlcPositions.forEach {
+                add(it.spendAddress.lowercase())
+                add(it.refundAddress.lowercase())
+            }
+        }
+        val fundedCandidates = previousSnapshot.derivedAddresses
+            .filter {
+                it.liquidAtoms > BigInteger.ZERO ||
+                    it.lockedAtoms > BigInteger.ZERO ||
+                    it.address.lowercase() in utxoOwnerLowers
+            }
+            .sortedByDescending { it.liquidAtoms + it.lockedAtoms }
+            .take(24)
+        fundedCandidates.forEach { addSpec(it.chainType, it.index, it.address) }
+
+        // 3. Include active EXTERNAL & CHANGE frontiers (nextUnused .. nextUnused + 3)
+        val extFrontierStart = previousSnapshot.nextUnusedReceiveIndex.coerceIn(0, maxIndicesPerBranch - 1)
+        val extFrontierEnd = (extFrontierStart + 4).coerceAtMost(maxIndicesPerBranch)
+        for (idx in extFrontierStart until extFrontierEnd) {
+            addSpec(HdChainType.EXTERNAL, idx, cryptoEngine.deriveReceivingAddress(accountPubKeyBlob, idx))
+        }
+        val chgFrontierStart = previousSnapshot.nextUnusedChangeIndex.coerceIn(0, maxIndicesPerBranch - 1)
+        val chgFrontierEnd = (chgFrontierStart + 4).coerceAtMost(maxIndicesPerBranch)
+        for (idx in chgFrontierStart until chgFrontierEnd) {
+            addSpec(HdChainType.CHANGE, idx, cryptoEngine.deriveChangeAddress(accountPubKeyBlob, idx))
+        }
+
+        val initialSpecs = hotAddressOrder.values.toList()
+        val prevHintsByLower = buildPreviousHintsMap(previousSnapshot, requireCompleteGapVerified = false)
+
+        val (chainTip, directDelegationUpdates, initialAddrResults) = coroutineScope {
+            val tipDef = async { indexer.fetchChainTipHeight() ?: previousSnapshot.chainTipHeight }
+            val dlgDef = async {
+                val updatedMap = LinkedHashMap<String, WalletDelegationPosition>()
+                val liveTargets = ArrayList<WalletDelegationPosition>()
+                for (dlg in previousSnapshot.delegations) {
+                    if (dlg.balanceAtoms > BigInteger.ZERO || dlg.nextNonce == 0L) {
+                        liveTargets.add(dlg)
+                    } else {
+                        updatedMap[dlg.delegationId.lowercase()] = dlg
+                    }
+                }
+                for (chunk in liveTargets.chunked(6)) {
+                    val fetched = chunk.map { dlg ->
+                        async { dlg to indexer.fetchDelegationDetail(dlg.delegationId) }
+                    }.awaitAll()
+                    for ((dlg, obj) in fetched) {
+                        if (obj != null) {
+                            val balObj = obj.optJSONObject("balance")
+                            val atoms = parseAtomsFlexible(balObj, obj.opt("balance")).max(BigInteger.ZERO)
+                            val nonce = obj.optString("next_nonce", "").trim().toLongOrNull()
+                                ?: obj.optLong("next_nonce", dlg.nextNonce)
+                            val poolId = obj.optString("pool_id", dlg.poolId).trim().ifBlank { dlg.poolId }
+                            val spendDest = obj.optString("spend_destination", "")
+                                .ifBlank { obj.optString("destination", dlg.spendDestination) }
+                                .trim()
+                                .ifBlank { dlg.spendDestination }
+                            val creationHeight = obj.optLong("creation_block_height", -1L)
+                                .takeIf { it >= 0L } ?: dlg.creationBlockHeight
+                            updatedMap[dlg.delegationId.lowercase()] = dlg.copy(
+                                poolId = poolId,
+                                spendDestination = spendDest,
+                                balanceAtoms = atoms,
+                                nextNonce = nonce,
+                                creationBlockHeight = creationHeight
+                            )
+                        } else {
+                            updatedMap[dlg.delegationId.lowercase()] = dlg
+                        }
+                    }
+                }
+                updatedMap
+            }
+            val addrDef = async {
+                val out = ArrayList<Triple<Triple<HdChainType, Int, String>, AddressUtxoReconciliationReport, List<MintlayerParsedUtxo>>>()
+                for (chunk in initialSpecs.chunked(6)) {
+                    val batch = chunk.map { spec ->
+                        async {
+                            val (_, _, addr) = spec
+                            val report = indexer.reconcileAddressWithHint(addr, prevHintsByLower[addr.lowercase()])
+                            val isUsed = report.transactionHistoryIds.isNotEmpty() ||
+                                report.liquidAtoms > BigInteger.ZERO ||
+                                report.lockedAtoms > BigInteger.ZERO ||
+                                report.mls01Tokens.isNotEmpty() ||
+                                report.htlcOutpoints.isNotEmpty()
+                            val utxos = when {
+                                report.status == UtxoReconciliationStatus.TRANSIENT_INDEXER_ERROR -> emptyList()
+                                !isUsed -> emptyList()
+                                report.hasEmbeddedSpendableUtxos -> report.spendableAllOutpoints
+                                else -> indexer.fetchSpendableUtxos(addr)
+                            }
+                            Triple(spec, report, utxos)
+                        }
+                    }.awaitAll()
+                    out.addAll(batch)
+                }
+                out
+            }
+            Triple(tipDef.await(), dlgDef.await(), addrDef.await())
+        }
+
+        val allAddrResults = ArrayList(initialAddrResults)
+        val verifiedCount = allAddrResults.count { it.second.status != UtxoReconciliationStatus.TRANSIENT_INDEXER_ERROR }
+        if (verifiedCount == 0) return@withContext null
+
+        // If the highest frontier index on EXTERNAL or CHANGE was used, probe up to +8 more indices
+        suspend fun probeAdditionalFrontier(chain: HdChainType, startIdx: Int) {
+            val extraSpecs = ArrayList<Triple<HdChainType, Int, String>>()
+            val endIdx = (startIdx + 8).coerceAtMost(maxIndicesPerBranch)
+            for (idx in startIdx until endIdx) {
+                val addr = when (chain) {
+                    HdChainType.EXTERNAL -> cryptoEngine.deriveReceivingAddress(accountPubKeyBlob, idx)
+                    HdChainType.CHANGE -> cryptoEngine.deriveChangeAddress(accountPubKeyBlob, idx)
+                }
+                if (addr.lowercase() !in hotAddressOrder) {
+                    val spec = Triple(chain, idx, addr)
+                    hotAddressOrder[addr.lowercase()] = spec
+                    extraSpecs.add(spec)
+                }
+            }
+            if (extraSpecs.isEmpty()) return
+            coroutineScope {
+                for (chunk in extraSpecs.chunked(4)) {
+                    val batch = chunk.map { spec ->
+                        async {
+                            val (_, _, addr) = spec
+                            val report = indexer.reconcileAddressWithHint(addr, prevHintsByLower[addr.lowercase()])
+                            val isUsed = report.transactionHistoryIds.isNotEmpty() ||
+                                report.liquidAtoms > BigInteger.ZERO ||
+                                report.lockedAtoms > BigInteger.ZERO ||
+                                report.mls01Tokens.isNotEmpty() ||
+                                report.htlcOutpoints.isNotEmpty()
+                            val utxos = when {
+                                report.status == UtxoReconciliationStatus.TRANSIENT_INDEXER_ERROR -> emptyList()
+                                !isUsed -> emptyList()
+                                report.hasEmbeddedSpendableUtxos -> report.spendableAllOutpoints
+                                else -> indexer.fetchSpendableUtxos(addr)
+                            }
+                            Triple(spec, report, utxos)
+                        }
+                    }.awaitAll()
+                    allAddrResults.addAll(batch)
+                    val anyUsedInChunk = batch.any { (_, rep, _) ->
+                        rep.transactionHistoryIds.isNotEmpty() || rep.liquidAtoms > BigInteger.ZERO || rep.lockedAtoms > BigInteger.ZERO
+                    }
+                    if (!anyUsedInChunk) break
+                }
+            }
+        }
+
+        val extTopResult = allAddrResults.firstOrNull {
+            it.first.first == HdChainType.EXTERNAL && it.first.second == extFrontierEnd - 1
+        }
+        if (extTopResult != null && (extTopResult.second.transactionHistoryIds.isNotEmpty() || extTopResult.second.liquidAtoms > BigInteger.ZERO)) {
+            probeAdditionalFrontier(HdChainType.EXTERNAL, extFrontierEnd)
+        }
+        val chgTopResult = allAddrResults.firstOrNull {
+            it.first.first == HdChainType.CHANGE && it.first.second == chgFrontierEnd - 1
+        }
+        if (chgTopResult != null && (chgTopResult.second.transactionHistoryIds.isNotEmpty() || chgTopResult.second.liquidAtoms > BigInteger.ZERO)) {
+            probeAdditionalFrontier(HdChainType.CHANGE, chgFrontierEnd)
+        }
+
+        // Build verified maps & check for newly transacted addresses that might have created new delegations
+        val verifiedReportsByLower = LinkedHashMap<String, AddressUtxoReconciliationReport>()
+        val verifiedUtxosByLower = LinkedHashMap<String, List<MintlayerParsedUtxo>>()
+        val updatedDerivedByLower = LinkedHashMap<String, DerivedHdAddressState>().apply {
+            previousSnapshot.derivedAddresses.forEach { put(it.address.lowercase(), it) }
+        }
+        val changedTxAddresses = LinkedHashSet<String>()
+        val newlySeenTxIds = LinkedHashSet<String>()
+        var fastHasTruncatedListing = false
+
+        for ((spec, report, utxos) in allAddrResults) {
+            if (report.status == UtxoReconciliationStatus.TRANSIENT_INDEXER_ERROR) continue
+            if (report.hasTruncatedApiListing) fastHasTruncatedListing = true
+            val (chain, idx, addr) = spec
+            val lower = addr.lowercase()
+            verifiedReportsByLower[lower] = report
+            if (utxos.isNotEmpty()) {
+                verifiedUtxosByLower[lower] = utxos
+            }
+            val newState = DerivedHdAddressState(
+                address = addr,
+                chainType = chain,
+                index = idx,
+                liquidAtoms = report.liquidAtoms,
+                lockedAtoms = report.lockedAtoms,
+                txHistoryIds = report.transactionHistoryIds
+            )
+            val prevState = prevDerivedByLower[lower]
+            if (prevState == null ||
+                prevState.txHistoryIds != newState.txHistoryIds ||
+                report.isTransactionHistoryTruncated
+            ) {
+                if (newState.isUsed) {
+                    changedTxAddresses.add(addr)
+                }
+                val prevTxSet = prevState?.txHistoryIds?.toSet().orEmpty()
+                newState.txHistoryIds.forEach { txId ->
+                    if (txId !in prevTxSet) newlySeenTxIds.add(txId)
+                }
+            }
+            updatedDerivedByLower[lower] = newState
+        }
+
+        // Discover any newly created delegations on hot/frontier addresses with new tx history
+        if (changedTxAddresses.isNotEmpty()) {
+            coroutineScope {
+                changedTxAddresses.toList().chunked(6).forEach { chunk ->
+                    val fetched = chunk.map { addr ->
+                        async { addr to indexer.fetchDelegationsListing(addr) }
+                    }.awaitAll()
+                    for ((addr, listing) in fetched) {
+                        if (listing == null) continue
+                        if (listing.isTruncated) fastHasTruncatedListing = true
+                        val arr = listing.items
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val dlgId = obj.optString("delegation_id", "").trim()
+                            val poolId = obj.optString("pool_id", "").trim()
+                            if (dlgId.isBlank()) continue
+                            val balObj = obj.optJSONObject("balance")
+                            val atoms = parseAtomsFlexible(balObj, obj.opt("balance")).max(BigInteger.ZERO)
+                            val nonce = obj.optString("next_nonce", "").trim().toLongOrNull()
+                                ?: obj.optLong("next_nonce", 0L)
+                            val creationHeight = obj.optLong("creation_block_height", -1L).takeIf { it >= 0L }
+                            directDelegationUpdates[dlgId.lowercase()] = WalletDelegationPosition(
+                                delegationId = dlgId,
+                                poolId = poolId,
+                                spendDestination = obj.optString("spend_destination", addr).ifBlank { addr },
+                                balanceAtoms = atoms,
+                                nextNonce = nonce,
+                                creationBlockHeight = creationHeight,
+                                discoveredAtAddress = addr
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val allDerived = updatedDerivedByLower.values
+            .sortedWith(compareBy<DerivedHdAddressState> { it.chainType.ordinal }.thenBy { it.index })
+        val ownLowerSet = allDerived.mapTo(HashSet()) { it.address.lowercase() }
+        val freshlyVerifiedLowers = verifiedReportsByLower.keys
+
+        // Preserve unchecked historical items & replace freshly verified addresses atomically
+        val spendableUtxos = ArrayList<SpendableUtxoInputSpec>()
+        val unbondingLocks = ArrayList<WalletUnbondingLockPosition>()
+        val htlcPositions = ArrayList<WalletHtlcPosition>()
+        val seenHtlcKeys = HashSet<String>()
+        val txHeightCache = HashMap<String, Long?>()
+        previousSnapshot.htlcPositions.forEach { prevH ->
+            val prevKey = prevH.sourceTxId.trim().lowercase()
+            if (prevKey.isNotBlank() && prevH.fundingBlockHeight != null) {
+                txHeightCache[prevKey] = prevH.fundingBlockHeight
+            }
+        }
+        previousSnapshot.unbondingLocks.forEach { prevLk ->
+            val prevKey = prevLk.sourceTxId.trim().lowercase()
+            if (prevKey.isNotBlank() && prevLk.fundingBlockHeight != null) {
+                txHeightCache[prevKey] = prevLk.fundingBlockHeight
+            }
+        }
+        val tokenSpendableMap = LinkedHashMap<String, BigInteger>()
+        val tokenLockedMap = LinkedHashMap<String, BigInteger>()
+
+        previousSnapshot.spendableUtxos
+            .filter { it.ownerAddress.lowercase() !in freshlyVerifiedLowers }
+            .forEach { spec ->
+                spendableUtxos.add(spec)
+                if (!spec.tokenId.isNullOrBlank() && spec.tokenAtoms > BigInteger.ZERO) {
+                    tokenSpendableMap[spec.tokenId] = (tokenSpendableMap[spec.tokenId] ?: BigInteger.ZERO) + spec.tokenAtoms
+                }
+            }
+        for (prevLk in previousSnapshot.unbondingLocks) {
+            if (prevLk.destinationAddress.lowercase() !in freshlyVerifiedLowers) {
+                val (updatedRem, resolvedFundingHeight) = resolveUnbondingRemainingBlocksAndFundingHeight(
+                    lockType = prevLk.lockType,
+                    lockValue = prevLk.lockValue.takeIf { it > 0L },
+                    sourceTxId = prevLk.sourceTxId,
+                    chainTip = chainTip,
+                    txHeightCache = txHeightCache
+                )
+                unbondingLocks.add(
+                    prevLk.copy(
+                        remainingBlocksEstimate = updatedRem ?: prevLk.remainingBlocksEstimate,
+                        fundingBlockHeight = resolvedFundingHeight ?: prevLk.fundingBlockHeight
+                    )
+                )
+            }
+        }
+        previousSnapshot.htlcPositions
+            .filter {
+                it.spendAddress.lowercase() !in freshlyVerifiedLowers &&
+                    it.refundAddress.lowercase() !in freshlyVerifiedLowers
+            }
+            .forEach { h ->
+                val dedupKey = "${h.sourceTxId.trim().lowercase()}:${h.outputIndex}"
+                if (seenHtlcKeys.add(dedupKey)) {
+                    val updatedRem = computeRemainingBlocksFromKnownHeight(
+                        lockKind = h.refundLockKind,
+                        lockValue = h.refundTimelockBlocks,
+                        fundingBlockHeight = h.fundingBlockHeight,
+                        chainTip = chainTip
+                    ) ?: h.remainingBlocksEstimate
+                    val updatedH = h.copy(remainingBlocksEstimate = updatedRem)
+                    htlcPositions.add(updatedH)
+                    if (!updatedH.tokenId.isNullOrBlank() && updatedH.amountAtoms > BigInteger.ZERO) {
+                        tokenLockedMap[updatedH.tokenId] = (tokenLockedMap[updatedH.tokenId] ?: BigInteger.ZERO) + updatedH.amountAtoms
+                    }
+                }
+            }
+
+        var spendableMlAtoms = BigInteger.ZERO
+        var unbondingLockedMlAtoms = BigInteger.ZERO
+        var htlcLockedMlAtoms = htlcPositions
+            .filter { it.tokenId.isNullOrBlank() }
+            .fold(BigInteger.ZERO) { acc, h -> acc + h.amountAtoms }
+        unbondingLockedMlAtoms += unbondingLocks.fold(BigInteger.ZERO) { acc, lk -> acc + lk.amountAtoms }
+
+        for (addrState in allDerived) {
+            val lower = addrState.address.lowercase()
+            val report = verifiedReportsByLower[lower]
+            if (report == null) {
+                spendableMlAtoms += addrState.liquidAtoms
+                continue
+            }
+            spendableMlAtoms += report.liquidAtoms
+
+            // P0-8 & P1-13: Ingest ALL Coin & TokenV1 HTLC outpoints from both report.htlcOutpoints
+            // and report.lockedOutpoints (deduped by outpoint) with accurate refundLockKind & height-based countdown.
+            var addrHtlcCoinAtoms = BigInteger.ZERO
+            var addrUnbondingFromOutpoints = BigInteger.ZERO
+            for (htlcUtxo in report.htlcOutpoints) {
+                val added = ingestHtlcUtxo(
+                    htlcUtxo = htlcUtxo,
+                    fallbackAddress = addrState.address,
+                    ownLowerSet = ownLowerSet,
+                    chainTip = chainTip,
+                    txHeightCache = txHeightCache,
+                    seenHtlcKeys = seenHtlcKeys,
+                    htlcPositions = htlcPositions,
+                    tokenLockedMap = tokenLockedMap
+                )
+                htlcLockedMlAtoms += added
+                addrHtlcCoinAtoms += added
+            }
+            if (report.lockedOutpoints.isNotEmpty()) {
+                for (locked in report.lockedOutpoints) {
+                    if (locked.lockType == MintlayerLockType.HTLC_CONTRACT ||
+                        locked.utxoType.equals("Htlc", ignoreCase = true)
+                    ) {
+                        val added = ingestHtlcUtxo(
+                            htlcUtxo = locked,
+                            fallbackAddress = addrState.address,
+                            ownLowerSet = ownLowerSet,
+                            chainTip = chainTip,
+                            txHeightCache = txHeightCache,
+                            seenHtlcKeys = seenHtlcKeys,
+                            htlcPositions = htlcPositions,
+                            tokenLockedMap = tokenLockedMap
+                        )
+                        htlcLockedMlAtoms += added
+                        addrHtlcCoinAtoms += added
+                        continue
+                    }
+                    if (locked.isTokenV1 && locked.tokenId.isNotBlank()) {
+                        val tAtoms = locked.rawTokenAtoms ?: BigInteger.ZERO
+                        if (tAtoms > BigInteger.ZERO) {
+                            tokenLockedMap[locked.tokenId] = (tokenLockedMap[locked.tokenId] ?: BigInteger.ZERO) + tAtoms
+                        }
+                    } else if (locked.coinAtoms > BigInteger.ZERO) {
+                        unbondingLockedMlAtoms += locked.coinAtoms
+                        addrUnbondingFromOutpoints += locked.coinAtoms
+                        val (remBlocks, lockFundingHeight) = resolveUnbondingRemainingBlocksAndFundingHeight(
+                            lockType = locked.lockType,
+                            lockValue = locked.lockValue,
+                            sourceTxId = locked.outpoint.sourceId,
+                            chainTip = chainTip,
+                            txHeightCache = txHeightCache
+                        )
+                        unbondingLocks.add(
+                            WalletUnbondingLockPosition(
+                                sourceTxId = locked.outpoint.sourceId,
+                                outputIndex = locked.outpoint.index,
+                                destinationAddress = locked.destination.ifBlank { addrState.address },
+                                amountAtoms = locked.coinAtoms,
+                                lockType = locked.lockType,
+                                lockValue = locked.lockValue ?: 0L,
+                                remainingBlocksEstimate = remBlocks,
+                                fundingBlockHeight = lockFundingHeight
+                            )
+                        )
+                    }
+                }
+                if (report.isAllUtxosTruncated && report.lockedAtoms > BigInteger.ZERO) {
+                    val unlistedLocked = (report.lockedAtoms - addrHtlcCoinAtoms - addrUnbondingFromOutpoints)
+                        .max(BigInteger.ZERO)
+                    unbondingLockedMlAtoms += unlistedLocked
+                }
+            } else if (report.lockedAtoms > BigInteger.ZERO &&
+                report.htlcOutpoints.none { !it.isTokenV1 && it.coinAtoms > BigInteger.ZERO }
+            ) {
+                unbondingLockedMlAtoms += report.lockedAtoms
+            }
+
+            val rawSpendable = verifiedUtxosByLower[lower].orEmpty()
+            for (u in rawSpendable) {
+                if (!u.outpoint.hasExplicitOutpoint) continue
+                if (u.utxoType.equals("Htlc", ignoreCase = true) ||
+                    u.lockType == MintlayerLockType.HTLC_CONTRACT
+                ) {
+                    htlcLockedMlAtoms += ingestHtlcUtxo(
+                        htlcUtxo = u,
+                        fallbackAddress = addrState.address,
+                        ownLowerSet = ownLowerSet,
+                        chainTip = chainTip,
+                        txHeightCache = txHeightCache,
+                        seenHtlcKeys = seenHtlcKeys,
+                        htlcPositions = htlcPositions,
+                        tokenLockedMap = tokenLockedMap
+                    )
+                    continue
+                }
+                if (u.utxoType.isNotBlank() &&
+                    !u.utxoType.equals("Transfer", ignoreCase = true) &&
+                    !u.utxoType.equals("LockThenTransfer", ignoreCase = true) &&
+                    !u.utxoType.equals("IssueNft", ignoreCase = true)
+                ) {
+                    continue
+                }
+                val dest = u.destination.ifBlank { addrState.address }
+                if (!dest.equals(addrState.address, ignoreCase = true)) continue
+                val lockKind = mapLockKind(u.lockType)
+                val lockVal = u.lockValue ?: 0L
+                val isReward = u.outpoint.sourceType.contains("BlockReward", ignoreCase = true)
+                val isUntransferredNft = u.utxoType.equals("IssueNft", ignoreCase = true)
+                if ((u.isTokenV1 || isUntransferredNft) && u.tokenId.isNotBlank()) {
+                    val tAtoms = u.rawTokenAtoms ?: if (isUntransferredNft) BigInteger.ONE else BigInteger.ZERO
+                    if (tAtoms > BigInteger.ZERO) {
+                        tokenSpendableMap[u.tokenId] = (tokenSpendableMap[u.tokenId] ?: BigInteger.ZERO) + tAtoms
+                        spendableUtxos.add(
+                            SpendableUtxoInputSpec(
+                                sourceIdHex = u.outpoint.sourceId,
+                                outputIndex = u.outpoint.index,
+                                isBlockReward = isReward,
+                                ownerAddress = addrState.address,
+                                chainType = addrState.chainType,
+                                keyIndex = addrState.index,
+                                coinAtoms = BigInteger.ZERO,
+                                tokenId = u.tokenId,
+                                tokenAtoms = tAtoms,
+                                lockKind = lockKind,
+                                lockValue = lockVal,
+                                isUntransferredIssueNft = isUntransferredNft
+                            )
+                        )
+                    }
+                } else if (u.coinAtoms > BigInteger.ZERO) {
+                    spendableUtxos.add(
+                        SpendableUtxoInputSpec(
+                            sourceIdHex = u.outpoint.sourceId,
+                            outputIndex = u.outpoint.index,
+                            isBlockReward = isReward,
+                            ownerAddress = addrState.address,
+                            chainType = addrState.chainType,
+                            keyIndex = addrState.index,
+                            coinAtoms = u.coinAtoms,
+                            lockKind = lockKind,
+                            lockValue = lockVal
+                        )
+                    )
+                }
+            }
+        }
+
+        // Refresh known DEX orders directly via /order/{id} using real token decimals.
+        // Never falsely mark orders as concluded when detail lookup fails or returns null.
+        val refreshedDexOrders = ArrayList<WalletDexLockedOrder>()
+        if (previousSnapshot.dexLockedOrders.isNotEmpty()) {
+            coroutineScope {
+                for (chunk in previousSnapshot.dexLockedOrders.chunked(6)) {
+                    val fetched = chunk.map { ord ->
+                        async { ord to indexer.fetchOrderDetail(ord.orderId) }
+                    }.awaitAll()
+                    for ((ord, detailObj) in fetched) {
+                        if (detailObj != null) {
+                            val parsed = parseWalletDexLockedOrder(detailObj, fallbackOrder = ord)
+                            if (parsed != null) {
+                                refreshedDexOrders.add(parsed)
+                            }
+                        } else {
+                            // Preserve known order safely when detail endpoint is unavailable/rate-limited
+                            refreshedDexOrders.add(ord)
+                        }
+                    }
+                }
+            }
+        }
+        val dexOrdersLockedMlAtoms = refreshedDexOrders.fold(BigInteger.ZERO) { acc, o -> acc + o.lockedMlAtoms }
+        refreshedDexOrders.forEach { ord ->
+            if (!ord.giveTokenId.isNullOrBlank() && ord.remainingGiveAtoms > BigInteger.ZERO) {
+                tokenLockedMap[ord.giveTokenId] = (tokenLockedMap[ord.giveTokenId] ?: BigInteger.ZERO) + ord.remainingGiveAtoms
+            }
+            val filledAsk = (ord.initiallyAskedAtoms - ord.remainingAskAtoms).max(BigInteger.ZERO)
+            if (!ord.askTokenId.isNullOrBlank() && filledAsk > BigInteger.ZERO) {
+                tokenLockedMap[ord.askTokenId] = (tokenLockedMap[ord.askTokenId] ?: BigInteger.ZERO) + filledAsk
+            }
+        }
+
+        val fastTransientErrors = allAddrResults.count {
+            it.second.status == UtxoReconciliationStatus.TRANSIENT_INDEXER_ERROR
+        }
+        val fastCompleteVerified = fastTransientErrors == 0 && previousSnapshot.isCompleteGapVerified
+        val preservePrevFastTokens = !fastCompleteVerified || fastHasTruncatedListing
+
+        val prevTokenHoldingsById = previousSnapshot.tokenHoldings.associateBy { it.tokenId }
+        val allTokenIds = LinkedHashSet<String>().apply {
+            addAll(tokenSpendableMap.keys)
+            addAll(tokenLockedMap.keys)
+            if (preservePrevFastTokens) {
+                // Never clobber previously verified token holdings when any fast-path address failed or truncated
+                previousSnapshot.tokenHoldings.forEach { add(it.tokenId) }
+            }
+        }.toList()
+        val holdings = coroutineScope {
+            allTokenIds.map { tid ->
+                async {
+                    val spendAtoms = tokenSpendableMap[tid] ?: BigInteger.ZERO
+                    val lockAtoms = tokenLockedMap[tid] ?: BigInteger.ZERO
+                    val prev = prevTokenHoldingsById[tid]
+                    if (prev != null) {
+                        if (preservePrevFastTokens && spendAtoms == BigInteger.ZERO && lockAtoms == BigInteger.ZERO) {
+                            prev
+                        } else {
+                            prev.copy(spendableAtoms = spendAtoms, lockedAtoms = lockAtoms)
+                        }
+                    } else {
+                        val (sym, decimals, iconUrl) = indexer.resolveTokenDecimalsAndSymbol(tid)
+                        val isNft = decimals == 0 && (spendAtoms + lockAtoms) == BigInteger.ONE
+                        WalletAssetHolding(
+                            tokenId = tid,
+                            symbol = sym.ifBlank { tid.take(12) },
+                            decimals = if (isNft) 0 else decimals,
+                            spendableAtoms = spendAtoms,
+                            lockedAtoms = lockAtoms,
+                            isNft = isNft,
+                            iconUrl = iconUrl
+                        )
+                    }
+                }
+            }.awaitAll()
+        }.sortedWith(compareBy<WalletAssetHolding> { it.isNft }.thenByDescending { it.totalAtoms })
+
+        val maxUsedExtIdx = allDerived
+            .filter { it.chainType == HdChainType.EXTERNAL && it.isUsed }
+            .maxOfOrNull { it.index } ?: -1
+        val maxUsedChgIdx = allDerived
+            .filter { it.chainType == HdChainType.CHANGE && it.isUsed }
+            .maxOfOrNull { it.index } ?: -1
+        val nextReceiveIdx = maxOf(previousSnapshot.nextUnusedReceiveIndex, maxUsedExtIdx + 1)
+        val nextChangeIdx = maxOf(previousSnapshot.nextUnusedChangeIndex, maxUsedChgIdx + 1)
+        val nextReceiveAddr = allDerived.firstOrNull { it.chainType == HdChainType.EXTERNAL && it.index == nextReceiveIdx }?.address
+            ?: cryptoEngine.deriveReceivingAddress(accountPubKeyBlob, nextReceiveIdx)
+        val nextChangeAddr = allDerived.firstOrNull { it.chainType == HdChainType.CHANGE && it.index == nextChangeIdx }?.address
+            ?: cryptoEngine.deriveChangeAddress(accountPubKeyBlob, nextChangeIdx)
+
+        val delegations = directDelegationUpdates.values.toList()
+        val stakedMlAtoms = delegations.fold(BigInteger.ZERO) { acc, d -> acc + d.balanceAtoms }
+        val mergedTxIds = LinkedHashSet<String>().apply {
+            addAll(newlySeenTxIds)
+            addAll(previousSnapshot.mergedTransactionIds)
+        }.toList()
+
+        val fastSnapshot = NonCustodialWalletSnapshot(
+            primaryReceiveAddress = previousSnapshot.primaryReceiveAddress.ifBlank { primaryAddr0 },
+            nextUnusedReceiveAddress = nextReceiveAddr,
+            nextUnusedReceiveIndex = nextReceiveIdx,
+            nextUnusedChangeAddress = nextChangeAddr,
+            nextUnusedChangeIndex = nextChangeIdx,
+            chainTipHeight = chainTip,
+            spendableMlAtoms = spendableMlAtoms,
+            stakedMlAtoms = stakedMlAtoms,
+            unbondingLockedMlAtoms = unbondingLockedMlAtoms,
+            dexLockedMlAtoms = dexOrdersLockedMlAtoms + htlcLockedMlAtoms,
+            derivedAddresses = allDerived,
+            spendableUtxos = spendableUtxos,
+            delegations = delegations,
+            unbondingLocks = unbondingLocks,
+            dexLockedOrders = refreshedDexOrders,
+            htlcPositions = htlcPositions,
+            tokenHoldings = holdings,
+            mergedTransactionIds = mergedTxIds,
+            syncedAtMs = System.currentTimeMillis(),
+            transientErrorCount = if (fastTransientErrors > 0) fastTransientErrors else previousSnapshot.transientErrorCount,
+            isCompleteGapVerified = fastCompleteVerified,
+            lastFullGapAuditAtMs = previousSnapshot.lastFullGapAuditAtMs,
+            hasTruncatedApiListing = fastHasTruncatedListing || previousSnapshot.hasTruncatedApiListing
+        )
+        FastPathSyncResult(
+            snapshot = fastSnapshot,
+            verifiedReportsByLower = verifiedReportsByLower
+        )
+    }
+
+    suspend fun syncAccount(
+        accountPubKeyBlob: ByteArray,
+        previousSnapshot: NonCustodialWalletSnapshot? = null,
+        preVerifiedReportsByLower: Map<String, AddressUtxoReconciliationReport> = emptyMap(),
+        politeBackgroundMode: Boolean = false
+    ): NonCustodialWalletSnapshot = withContext(Dispatchers.IO) {
+        val prevAddrStateByLower = previousSnapshot?.derivedAddresses
+            ?.associateBy { it.address.lowercase() }
+            .orEmpty()
+        val prevHintsByLower = buildPreviousHintsMap(previousSnapshot)
+        val effectiveBatchSize = if (politeBackgroundMode) minOf(batchSize, 3) else batchSize
+
+        val inlineRetryBudget = AtomicInteger(2)
+        val (chainTip, externalBranch, changeBranch) = coroutineScope {
+            val tipDef = async { indexer.fetchChainTipHeight() ?: previousSnapshot?.chainTipHeight ?: 0L }
+            val extDef = async {
+                scanBranch(
+                    accountPubKeyBlob = accountPubKeyBlob,
+                    chainType = HdChainType.EXTERNAL,
+                    prevHintsByLower = prevHintsByLower,
+                    inlineRetryBudget = inlineRetryBudget,
+                    preVerifiedReportsByLower = preVerifiedReportsByLower,
+                    branchBatchSize = effectiveBatchSize
+                )
+            }
+            val chgDef = async {
+                scanBranch(
+                    accountPubKeyBlob = accountPubKeyBlob,
+                    chainType = HdChainType.CHANGE,
+                    prevHintsByLower = prevHintsByLower,
+                    inlineRetryBudget = inlineRetryBudget,
+                    preVerifiedReportsByLower = preVerifiedReportsByLower,
+                    branchBatchSize = effectiveBatchSize
+                )
+            }
+            Triple(tipDef.await(), extDef.await(), chgDef.await())
+        }
+
+        val scannedDerived = externalBranch.addresses + changeBranch.addresses
+        val totalTransientErrors = externalBranch.transientErrorCount + changeBranch.transientErrorCount
+        val lastErrorStatus = if (externalBranch.lastErrorHttpStatus != 0) {
+            externalBranch.lastErrorHttpStatus
+        } else {
+            changeBranch.lastErrorHttpStatus
+        }
+        val scannedUsedAddresses = scannedDerived.filter { it.isUsed }
+        if (scannedUsedAddresses.isEmpty() && totalTransientErrors > 0 && previousSnapshot == null) {
+            throw WalletIndexerTransientException(
+                httpStatus = lastErrorStatus,
+                message = when {
+                    lastErrorStatus == 429 -> "Mainnet API v2 rate-limited (HTTP 429)"
+                    lastErrorStatus == 503 -> "Mainnet API v2 catching up or temporarily unavailable (HTTP 503)"
+                    lastErrorStatus >= 500 -> "Mainnet API v2 busy (HTTP $lastErrorStatus)"
+                    else -> "Mainnet API v2 temporarily unreachable"
+                }
+            )
+        }
+
+        val reportByAddr = externalBranch.reportsByAddr + changeBranch.reportsByAddr
+        val utxosByAddr = externalBranch.spendableByAddr + changeBranch.spendableByAddr
+        var anyTruncatedApiListing = reportByAddr.values.any { it.hasTruncatedApiListing }
+        val isBranchScanComplete = totalTransientErrors == 0 &&
+            !externalBranch.wasTruncatedByErrors &&
+            !changeBranch.wasTruncatedByErrors
+        val freshlyVerifiedLowers = HashSet<String>()
+        for ((lower, rep) in reportByAddr) {
+            if (rep.status != UtxoReconciliationStatus.TRANSIENT_INDEXER_ERROR) {
+                freshlyVerifiedLowers.add(lower)
+            }
+        }
+        if (freshlyVerifiedLowers.isEmpty() && totalTransientErrors > 0) {
+            throw WalletIndexerTransientException(
+                httpStatus = lastErrorStatus,
+                message = when {
+                    lastErrorStatus == 429 -> "Mainnet API v2 rate-limited (HTTP 429)"
+                    lastErrorStatus == 503 -> "Mainnet API v2 catching up or temporarily unavailable (HTTP 503)"
+                    lastErrorStatus >= 500 -> "Mainnet API v2 busy (HTTP $lastErrorStatus)"
+                    else -> "Mainnet API v2 temporarily unreachable"
+                }
+            )
+        }
+
+        // On incomplete/rate-limited scans, never lose previously verified addresses that failed or
+        // were truncated past the error cutoff.
+        val allDerived: List<DerivedHdAddressState> = if (!isBranchScanComplete && previousSnapshot != null) {
+            val mergedDerivedByLower = LinkedHashMap<String, DerivedHdAddressState>()
+            previousSnapshot.derivedAddresses.forEach { mergedDerivedByLower[it.address.lowercase()] = it }
+            scannedDerived.forEach { state ->
+                val lower = state.address.lowercase()
+                if (lower in freshlyVerifiedLowers || lower !in mergedDerivedByLower) {
+                    mergedDerivedByLower[lower] = state
+                }
+            }
+            mergedDerivedByLower.values.sortedWith(
+                compareBy<DerivedHdAddressState> { it.chainType.ordinal }.thenBy { it.index }
+            )
+        } else {
+            scannedDerived
+        }
+        val usedAddresses = allDerived.filter { it.isUsed }
+        val ownLowerSet = allDerived.mapTo(HashSet()) { it.address.lowercase() }
+
+        var spendableMlAtoms = BigInteger.ZERO
+        var unbondingLockedMlAtoms = BigInteger.ZERO
+        var htlcLockedMlAtoms = BigInteger.ZERO
+
+        val spendableUtxos = ArrayList<SpendableUtxoInputSpec>()
+        val unbondingLocks = ArrayList<WalletUnbondingLockPosition>()
+        val htlcPositions = ArrayList<WalletHtlcPosition>()
+        val seenHtlcKeys = HashSet<String>()
+        val txHeightCache = HashMap<String, Long?>()
+        previousSnapshot?.htlcPositions?.forEach { prevH ->
+            val prevKey = prevH.sourceTxId.trim().lowercase()
+            if (prevKey.isNotBlank() && prevH.fundingBlockHeight != null) {
+                txHeightCache[prevKey] = prevH.fundingBlockHeight
+            }
+        }
+        previousSnapshot?.unbondingLocks?.forEach { prevLk ->
+            val prevKey = prevLk.sourceTxId.trim().lowercase()
+            if (prevKey.isNotBlank() && prevLk.fundingBlockHeight != null) {
+                txHeightCache[prevKey] = prevLk.fundingBlockHeight
+            }
+        }
+        val tokenSpendableMap = LinkedHashMap<String, BigInteger>()
+        val tokenLockedMap = LinkedHashMap<String, BigInteger>()
+        val mergedTxIds = LinkedHashSet<String>()
+
+        // When a scan was truncated or hit transient errors, preserve cached UTXOs/locks/HTLCs for
+        // addresses that were NOT freshly verified so verified holdings are never clobbered.
+        if (!isBranchScanComplete && previousSnapshot != null) {
+            previousSnapshot.spendableUtxos
+                .filter { it.ownerAddress.lowercase() !in freshlyVerifiedLowers }
+                .forEach { spec ->
+                    spendableUtxos.add(spec)
+                    if (!spec.tokenId.isNullOrBlank() && spec.tokenAtoms > BigInteger.ZERO) {
+                        tokenSpendableMap[spec.tokenId] =
+                            (tokenSpendableMap[spec.tokenId] ?: BigInteger.ZERO) + spec.tokenAtoms
+                    }
+                }
+            for (prevLk in previousSnapshot.unbondingLocks) {
+                if (prevLk.destinationAddress.lowercase() !in freshlyVerifiedLowers) {
+                    val (updatedRem, resolvedFundingHeight) = resolveUnbondingRemainingBlocksAndFundingHeight(
+                        lockType = prevLk.lockType,
+                        lockValue = prevLk.lockValue.takeIf { it > 0L },
+                        sourceTxId = prevLk.sourceTxId,
+                        chainTip = chainTip,
+                        txHeightCache = txHeightCache
+                    )
+                    unbondingLocks.add(
+                        prevLk.copy(
+                            remainingBlocksEstimate = updatedRem ?: prevLk.remainingBlocksEstimate,
+                            fundingBlockHeight = resolvedFundingHeight ?: prevLk.fundingBlockHeight
+                        )
+                    )
+                    unbondingLockedMlAtoms += prevLk.amountAtoms
+                }
+            }
+            previousSnapshot.htlcPositions
+                .filter {
+                    it.spendAddress.lowercase() !in freshlyVerifiedLowers &&
+                        it.refundAddress.lowercase() !in freshlyVerifiedLowers
+                }
+                .forEach { prevH ->
+                    val dedupKey = "${prevH.sourceTxId.trim().lowercase()}:${prevH.outputIndex}"
+                    if (seenHtlcKeys.add(dedupKey)) {
+                        val updatedRem = computeRemainingBlocksFromKnownHeight(
+                            lockKind = prevH.refundLockKind,
+                            lockValue = prevH.refundTimelockBlocks,
+                            fundingBlockHeight = prevH.fundingBlockHeight,
+                            chainTip = chainTip
+                        ) ?: prevH.remainingBlocksEstimate
+                        val updatedH = prevH.copy(remainingBlocksEstimate = updatedRem)
+                        htlcPositions.add(updatedH)
+                        if (!updatedH.tokenId.isNullOrBlank() && updatedH.amountAtoms > BigInteger.ZERO) {
+                            tokenLockedMap[updatedH.tokenId] =
+                                (tokenLockedMap[updatedH.tokenId] ?: BigInteger.ZERO) + updatedH.amountAtoms
+                        } else if (updatedH.tokenId.isNullOrBlank() && updatedH.amountAtoms > BigInteger.ZERO) {
+                            htlcLockedMlAtoms += updatedH.amountAtoms
+                        }
+                    }
+                }
+            previousSnapshot.mergedTransactionIds.forEach { mergedTxIds.add(it) }
+        } else if (anyTruncatedApiListing && previousSnapshot != null) {
+            previousSnapshot.mergedTransactionIds.forEach { mergedTxIds.add(it) }
+        }
+
+        // Aggregate exact atom totals & spendable UTXOs across all discovered addresses
+        for (addrState in allDerived) {
+            addrState.txHistoryIds.forEach { mergedTxIds.add(it) }
+            val lower = addrState.address.lowercase()
+            val report = reportByAddr[lower]
+            if (report == null || report.status == UtxoReconciliationStatus.TRANSIENT_INDEXER_ERROR) {
+                if (!isBranchScanComplete && previousSnapshot != null) {
+                    spendableMlAtoms += addrState.liquidAtoms
+                }
+                continue
+            }
+            spendableMlAtoms += report.liquidAtoms
+            var addrHtlcCoinAtoms = BigInteger.ZERO
+            var addrUnbondingFromOutpoints = BigInteger.ZERO
+            for (htlcUtxo in report.htlcOutpoints) {
+                val added = ingestHtlcUtxo(
+                    htlcUtxo = htlcUtxo,
+                    fallbackAddress = addrState.address,
+                    ownLowerSet = ownLowerSet,
+                    chainTip = chainTip,
+                    txHeightCache = txHeightCache,
+                    seenHtlcKeys = seenHtlcKeys,
+                    htlcPositions = htlcPositions,
+                    tokenLockedMap = tokenLockedMap
+                )
+                htlcLockedMlAtoms += added
+                addrHtlcCoinAtoms += added
+            }
+            if (report.lockedOutpoints.isNotEmpty()) {
+                for (locked in report.lockedOutpoints) {
+                    if (locked.lockType == MintlayerLockType.HTLC_CONTRACT ||
+                        locked.utxoType.equals("Htlc", ignoreCase = true)
+                    ) {
+                        val added = ingestHtlcUtxo(
+                            htlcUtxo = locked,
+                            fallbackAddress = addrState.address,
+                            ownLowerSet = ownLowerSet,
+                            chainTip = chainTip,
+                            txHeightCache = txHeightCache,
+                            seenHtlcKeys = seenHtlcKeys,
+                            htlcPositions = htlcPositions,
+                            tokenLockedMap = tokenLockedMap
+                        )
+                        htlcLockedMlAtoms += added
+                        addrHtlcCoinAtoms += added
+                        continue
+                    }
+                    if (locked.isTokenV1 && locked.tokenId.isNotBlank()) {
+                        val tAtoms = locked.rawTokenAtoms ?: BigInteger.ZERO
+                        if (tAtoms > BigInteger.ZERO) {
+                            tokenLockedMap[locked.tokenId] =
+                                (tokenLockedMap[locked.tokenId] ?: BigInteger.ZERO) + tAtoms
+                        }
+                    } else if (locked.coinAtoms > BigInteger.ZERO) {
+                        unbondingLockedMlAtoms += locked.coinAtoms
+                        addrUnbondingFromOutpoints += locked.coinAtoms
+                        val (remBlocks, lockFundingHeight) = resolveUnbondingRemainingBlocksAndFundingHeight(
+                            lockType = locked.lockType,
+                            lockValue = locked.lockValue,
+                            sourceTxId = locked.outpoint.sourceId,
+                            chainTip = chainTip,
+                            txHeightCache = txHeightCache
+                        )
+                        unbondingLocks.add(
+                            WalletUnbondingLockPosition(
+                                sourceTxId = locked.outpoint.sourceId,
+                                outputIndex = locked.outpoint.index,
+                                destinationAddress = locked.destination.ifBlank { addrState.address },
+                                amountAtoms = locked.coinAtoms,
+                                lockType = locked.lockType,
+                                lockValue = locked.lockValue ?: 0L,
+                                remainingBlocksEstimate = remBlocks,
+                                fundingBlockHeight = lockFundingHeight
+                            )
+                        )
+                    }
+                }
+                if (report.isAllUtxosTruncated && report.lockedAtoms > BigInteger.ZERO) {
+                    val unlistedLocked = (report.lockedAtoms - addrHtlcCoinAtoms - addrUnbondingFromOutpoints)
+                        .max(BigInteger.ZERO)
+                    unbondingLockedMlAtoms += unlistedLocked
+                }
+            } else if (report.lockedAtoms > BigInteger.ZERO &&
+                report.htlcOutpoints.none { !it.isTokenV1 && it.coinAtoms > BigInteger.ZERO }
+            ) {
+                unbondingLockedMlAtoms += report.lockedAtoms
+            }
+
+            val rawSpendable = utxosByAddr[lower].orEmpty()
+            for (u in rawSpendable) {
+                if (!u.outpoint.hasExplicitOutpoint) continue
+                if (u.utxoType.equals("Htlc", ignoreCase = true) ||
+                    u.lockType == MintlayerLockType.HTLC_CONTRACT
+                ) {
+                    htlcLockedMlAtoms += ingestHtlcUtxo(
+                        htlcUtxo = u,
+                        fallbackAddress = addrState.address,
+                        ownLowerSet = ownLowerSet,
+                        chainTip = chainTip,
+                        txHeightCache = txHeightCache,
+                        seenHtlcKeys = seenHtlcKeys,
+                        htlcPositions = htlcPositions,
+                        tokenLockedMap = tokenLockedMap
+                    )
+                    continue
+                }
+                if (u.utxoType.isNotBlank() &&
+                    !u.utxoType.equals("Transfer", ignoreCase = true) &&
+                    !u.utxoType.equals("LockThenTransfer", ignoreCase = true) &&
+                    !u.utxoType.equals("IssueNft", ignoreCase = true)
+                ) {
+                    continue
+                }
+                val dest = u.destination.ifBlank { addrState.address }
+                if (!dest.equals(addrState.address, ignoreCase = true)) continue
+                val lockKind = mapLockKind(u.lockType)
+                val lockVal = u.lockValue ?: 0L
+                val isReward = u.outpoint.sourceType.contains("BlockReward", ignoreCase = true)
+                val isUntransferredNft = u.utxoType.equals("IssueNft", ignoreCase = true)
+
+                if ((u.isTokenV1 || isUntransferredNft) && u.tokenId.isNotBlank()) {
+                    val tAtoms = u.rawTokenAtoms ?: if (isUntransferredNft) BigInteger.ONE else BigInteger.ZERO
+                    if (tAtoms > BigInteger.ZERO) {
+                        tokenSpendableMap[u.tokenId] = (tokenSpendableMap[u.tokenId] ?: BigInteger.ZERO) + tAtoms
+                        spendableUtxos.add(
+                            SpendableUtxoInputSpec(
+                                sourceIdHex = u.outpoint.sourceId,
+                                outputIndex = u.outpoint.index,
+                                isBlockReward = isReward,
+                                ownerAddress = addrState.address,
+                                chainType = addrState.chainType,
+                                keyIndex = addrState.index,
+                                coinAtoms = BigInteger.ZERO,
+                                tokenId = u.tokenId,
+                                tokenAtoms = tAtoms,
+                                lockKind = lockKind,
+                                lockValue = lockVal,
+                                isUntransferredIssueNft = isUntransferredNft
+                            )
+                        )
+                    }
+                } else if (u.coinAtoms > BigInteger.ZERO) {
+                    spendableUtxos.add(
+                        SpendableUtxoInputSpec(
+                            sourceIdHex = u.outpoint.sourceId,
+                            outputIndex = u.outpoint.index,
+                            isBlockReward = isReward,
+                            ownerAddress = addrState.address,
+                            chainType = addrState.chainType,
+                            keyIndex = addrState.index,
+                            coinAtoms = u.coinAtoms,
+                            lockKind = lockKind,
+                            lockValue = lockVal
+                        )
+                    )
+                }
+            }
+        }
+
+        // Query delegations for active addresses (deduped by delegation_id).
+        // When previousSnapshot is complete, only re-query changed/new addresses + existing delegation
+        // owner addresses + 0/0, slashing 200+ redundant calls on large HD wallets to ~3-6 calls.
+        val delegationsById = LinkedHashMap<String, WalletDelegationPosition>()
+        val prevDelegationsByOwnerLower = HashMap<String, MutableList<WalletDelegationPosition>>()
+        previousSnapshot?.delegations?.forEach { prevDlg ->
+            val spendKey = prevDlg.spendDestination.trim().lowercase()
+            if (spendKey.isNotBlank()) prevDelegationsByOwnerLower.getOrPut(spendKey) { ArrayList() }.add(prevDlg)
+            val discKey = prevDlg.discoveredAtAddress.trim().lowercase()
+            if (discKey.isNotBlank() && discKey != spendKey) {
+                prevDelegationsByOwnerLower.getOrPut(discKey) { ArrayList() }.add(prevDlg)
+            }
+            if (!isBranchScanComplete) {
+                // Seed previously verified delegations so truncated/rate-limited scans never wipe pool state
+                delegationsById[prevDlg.delegationId.lowercase()] = prevDlg
+            }
+        }
+        val targetDelegationAddresses: List<String> = if (previousSnapshot != null && previousSnapshot.isCompleteGapVerified) {
+            val addrSet = LinkedHashSet<String>()
+            allDerived.firstOrNull { it.chainType == HdChainType.EXTERNAL && it.index == 0 }
+                ?.let { addrSet.add(it.address) }
+            previousSnapshot.delegations.forEach { prevDlg ->
+                val spend = prevDlg.spendDestination.trim()
+                if (spend.isNotBlank() && spend.lowercase() in ownLowerSet) addrSet.add(spend)
+                val disc = prevDlg.discoveredAtAddress.trim()
+                if (disc.isNotBlank() && disc.lowercase() in ownLowerSet) addrSet.add(disc)
+            }
+            usedAddresses.forEach { state ->
+                val lower = state.address.lowercase()
+                val prev = prevAddrStateByLower[lower]
+                val rep = reportByAddr[lower]
+                if (prev == null ||
+                    prev.txHistoryIds != state.txHistoryIds ||
+                    rep?.isTransactionHistoryTruncated == true
+                ) {
+                    addrSet.add(state.address)
+                }
+            }
+            addrSet.toList().ifEmpty { allDerived.take(1).map { it.address } }
+        } else {
+            usedAddresses.ifEmpty { allDerived.take(1) }.map { it.address }
+        }
+        var delegationFetchFailedForKnownOwner = false
+        val delegationChunkSize = 8
+        coroutineScope {
+            targetDelegationAddresses.chunked(delegationChunkSize).forEach { chunk ->
+                val results = chunk.map { addr ->
+                    async { addr to indexer.fetchDelegationsListing(addr) }
+                }.awaitAll()
+                for ((addr, listing) in results) {
+                    if (listing == null) {
+                        val knownForAddr = prevDelegationsByOwnerLower[addr.lowercase()].orEmpty()
+                        if (knownForAddr.isNotEmpty()) {
+                            delegationFetchFailedForKnownOwner = true
+                            knownForAddr.forEach { prevDlg ->
+                                delegationsById.putIfAbsent(prevDlg.delegationId.lowercase(), prevDlg)
+                            }
+                        }
+                        continue
+                    }
+                    if (listing.isTruncated) {
+                        anyTruncatedApiListing = true
+                    }
+                    val arr = listing.items
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val dlgId = obj.optString("delegation_id", "").trim()
+                        val poolId = obj.optString("pool_id", "").trim()
+                        if (dlgId.isBlank()) continue
+                        val balObj = obj.optJSONObject("balance")
+                        val atoms = parseAtomsFlexible(balObj, obj.opt("balance"))
+                        val nonce = obj.optString("next_nonce", "").trim().toLongOrNull()
+                            ?: obj.optLong("next_nonce", 0L)
+                        val creationHeight = obj.optLong("creation_block_height", -1L).takeIf { it >= 0L }
+                        // Include active 0-balance newly created delegations too so users can immediately top-up/stake into them!
+                        delegationsById[dlgId.lowercase()] = WalletDelegationPosition(
+                            delegationId = dlgId,
+                            poolId = poolId,
+                            spendDestination = obj.optString("spend_destination", addr).ifBlank { addr },
+                            balanceAtoms = atoms.max(BigInteger.ZERO),
+                            nextNonce = nonce,
+                            creationBlockHeight = creationHeight,
+                            discoveredAtAddress = addr
+                        )
+                    }
+                    // Core v1.5.0: when /address/{addr}/delegations is truncated at 1,000 items,
+                    // never drop previously verified delegations for this address that may lie past row 1,000.
+                    if (listing.isTruncated) {
+                        prevDelegationsByOwnerLower[addr.lowercase()].orEmpty().forEach { prevDlg ->
+                            delegationsById.putIfAbsent(prevDlg.delegationId.lowercase(), prevDlg)
+                        }
+                    }
+                }
+            }
+        }
+        val delegations = delegationsById.values.toList()
+        val stakedMlAtoms = delegations.fold(BigInteger.ZERO) { acc, d -> acc + d.balanceAtoms }
+
+        // Check open native DEX (mordr1) orders owned by any derived address for DEX-locked ML & MLS-01 tokens
+        val dexOrders = ArrayList<WalletDexLockedOrder>()
+        val seenDexOrderIdsLower = HashSet<String>()
+        var dexOrdersLockedMlAtoms = BigInteger.ZERO
+        var allOrderPagesComplete = false
+        if (usedAddresses.isNotEmpty()) {
+            var orderPageOffset = 0
+            val orderPageSize = 100
+            for (page in 0 until 5) {
+                val openOrders = indexer.fetchOpenOrders(offset = orderPageOffset, items = orderPageSize) ?: break
+                for (i in 0 until openOrders.length()) {
+                    val obj = openOrders.optJSONObject(i) ?: continue
+                    val concludeDest = obj.optCleanString("conclude_destination")
+                        .ifBlank { obj.optCleanString("conclude_key") }
+                    if (concludeDest.lowercase() !in ownLowerSet) continue
+                    val parsedOrd = parseWalletDexLockedOrder(obj) ?: continue
+                    if (!seenDexOrderIdsLower.add(parsedOrd.orderId.lowercase())) continue
+                    dexOrdersLockedMlAtoms += parsedOrd.lockedMlAtoms
+                    if (!parsedOrd.giveTokenId.isNullOrBlank() && parsedOrd.remainingGiveAtoms > BigInteger.ZERO) {
+                        tokenLockedMap[parsedOrd.giveTokenId] =
+                            (tokenLockedMap[parsedOrd.giveTokenId] ?: BigInteger.ZERO) + parsedOrd.remainingGiveAtoms
+                    }
+                    val filledAskAtoms = (parsedOrd.initiallyAskedAtoms - parsedOrd.remainingAskAtoms).max(BigInteger.ZERO)
+                    if (!parsedOrd.askTokenId.isNullOrBlank() && filledAskAtoms > BigInteger.ZERO) {
+                        tokenLockedMap[parsedOrd.askTokenId] =
+                            (tokenLockedMap[parsedOrd.askTokenId] ?: BigInteger.ZERO) + filledAskAtoms
+                    }
+                    dexOrders.add(parsedOrd)
+                }
+                if (openOrders.length() < orderPageSize) {
+                    allOrderPagesComplete = true
+                    break
+                }
+                orderPageOffset += orderPageSize
+            }
+
+            // If DEX order pagination truncated (full final page or transient error), never assume
+            // previously known orders are concluded — query each missing order directly by ID.
+            if (!allOrderPagesComplete && previousSnapshot != null && previousSnapshot.dexLockedOrders.isNotEmpty()) {
+                val missingPrevOrders = previousSnapshot.dexLockedOrders.filter {
+                    it.orderId.lowercase() !in seenDexOrderIdsLower
+                }
+                if (missingPrevOrders.isNotEmpty()) {
+                    coroutineScope {
+                        missingPrevOrders.chunked(6).forEach { chunk ->
+                            val fetched = chunk.map { prevOrd ->
+                                async { prevOrd to indexer.fetchOrderDetail(prevOrd.orderId) }
+                            }.awaitAll()
+                            for ((prevOrd, detailObj) in fetched) {
+                                val resolvedOrd = if (detailObj != null) {
+                                    parseWalletDexLockedOrder(detailObj, fallbackOrder = prevOrd)
+                                } else {
+                                    // Keep previously known order when direct lookup fails
+                                    prevOrd
+                                }
+                                if (resolvedOrd != null && seenDexOrderIdsLower.add(resolvedOrd.orderId.lowercase())) {
+                                    dexOrdersLockedMlAtoms += resolvedOrd.lockedMlAtoms
+                                    if (!resolvedOrd.giveTokenId.isNullOrBlank() && resolvedOrd.remainingGiveAtoms > BigInteger.ZERO) {
+                                        tokenLockedMap[resolvedOrd.giveTokenId] =
+                                            (tokenLockedMap[resolvedOrd.giveTokenId] ?: BigInteger.ZERO) + resolvedOrd.remainingGiveAtoms
+                                    }
+                                    val filledAskAtoms = (resolvedOrd.initiallyAskedAtoms - resolvedOrd.remainingAskAtoms).max(BigInteger.ZERO)
+                                    if (!resolvedOrd.askTokenId.isNullOrBlank() && filledAskAtoms > BigInteger.ZERO) {
+                                        tokenLockedMap[resolvedOrd.askTokenId] =
+                                            (tokenLockedMap[resolvedOrd.askTokenId] ?: BigInteger.ZERO) + filledAskAtoms
+                                    }
+                                    dexOrders.add(resolvedOrd)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val isCompleteGap = isBranchScanComplete && !delegationFetchFailedForKnownOwner
+        val preservePrevTokens = (!isCompleteGap || anyTruncatedApiListing) && previousSnapshot != null
+
+        // Resolve MLS-01 token & NFT holdings metadata (preserving verified holdings on incomplete/truncated sync)
+        val prevTokenHoldingsById = previousSnapshot?.tokenHoldings?.associateBy { it.tokenId }.orEmpty()
+        val allTokenIds = LinkedHashSet<String>().apply {
+            addAll(tokenSpendableMap.keys)
+            addAll(tokenLockedMap.keys)
+            if (preservePrevTokens) {
+                previousSnapshot!!.tokenHoldings.forEach { add(it.tokenId) }
+            }
+        }.toList()
+        val holdings = coroutineScope {
+            allTokenIds.map { tid ->
+                async {
+                    val spendAtoms = tokenSpendableMap[tid] ?: BigInteger.ZERO
+                    val lockAtoms = tokenLockedMap[tid] ?: BigInteger.ZERO
+                    val prev = prevTokenHoldingsById[tid]
+                    if (preservePrevTokens && prev != null && spendAtoms == BigInteger.ZERO && lockAtoms == BigInteger.ZERO) {
+                        prev
+                    } else {
+                        val (sym, decimals, iconUrl) = indexer.resolveTokenDecimalsAndSymbol(tid)
+                        var isNft = decimals == 0 && (spendAtoms + lockAtoms) == BigInteger.ONE
+                        var nftName = ""
+                        var nftDesc = ""
+                        if (isNft || sym.isBlank()) {
+                            val nftJson = indexer.fetchNftMetadata(tid)
+                            if (nftJson != null && (nftJson.has("name") || nftJson.has("ticker") || nftJson.has("owner"))) {
+                                isNft = true
+                                nftName = extractStringOrNested(nftJson, "name")
+                                nftDesc = extractStringOrNested(nftJson, "description")
+                            }
+                        }
+                        WalletAssetHolding(
+                            tokenId = tid,
+                            symbol = sym.ifBlank { nftName.ifBlank { prev?.symbol?.takeIf { it.isNotBlank() } ?: tid.take(12) } },
+                            decimals = if (isNft) 0 else decimals,
+                            spendableAtoms = spendAtoms,
+                            lockedAtoms = lockAtoms,
+                            isNft = isNft,
+                            iconUrl = iconUrl.ifBlank { prev?.iconUrl.orEmpty() },
+                            nftName = nftName.ifBlank { prev?.nftName.orEmpty() },
+                            nftDescription = nftDesc.ifBlank { prev?.nftDescription.orEmpty() }
+                        )
+                    }
+                }
+            }.awaitAll()
+        }.sortedWith(compareBy<WalletAssetHolding> { it.isNft }.thenByDescending { it.totalAtoms })
+
+        val nextReceiveIdx = if (isCompleteGap || previousSnapshot == null) {
+            externalBranch.nextUnusedIndex
+        } else {
+            maxOf(externalBranch.nextUnusedIndex, previousSnapshot.nextUnusedReceiveIndex)
+        }
+        val nextChangeIdx = if (isCompleteGap || previousSnapshot == null) {
+            changeBranch.nextUnusedIndex
+        } else {
+            maxOf(changeBranch.nextUnusedIndex, previousSnapshot.nextUnusedChangeIndex)
+        }
+        val primaryAddr = allDerived.firstOrNull { it.chainType == HdChainType.EXTERNAL && it.index == 0 }?.address
+            ?: cryptoEngine.deriveReceivingAddress(accountPubKeyBlob, 0)
+        val nextReceiveAddr = allDerived.firstOrNull { it.chainType == HdChainType.EXTERNAL && it.index == nextReceiveIdx }?.address
+            ?: cryptoEngine.deriveReceivingAddress(accountPubKeyBlob, nextReceiveIdx)
+        val nextChangeAddr = allDerived.firstOrNull { it.chainType == HdChainType.CHANGE && it.index == nextChangeIdx }?.address
+            ?: cryptoEngine.deriveChangeAddress(accountPubKeyBlob, nextChangeIdx)
+
+        val nowSyncMs = System.currentTimeMillis()
+        val effectiveTransientErrors = totalTransientErrors + (if (delegationFetchFailedForKnownOwner) 1 else 0)
+        NonCustodialWalletSnapshot(
+            primaryReceiveAddress = primaryAddr,
+            nextUnusedReceiveAddress = nextReceiveAddr,
+            nextUnusedReceiveIndex = nextReceiveIdx,
+            nextUnusedChangeAddress = nextChangeAddr,
+            nextUnusedChangeIndex = nextChangeIdx,
+            chainTipHeight = chainTip,
+            spendableMlAtoms = spendableMlAtoms,
+            stakedMlAtoms = stakedMlAtoms,
+            unbondingLockedMlAtoms = unbondingLockedMlAtoms,
+            dexLockedMlAtoms = dexOrdersLockedMlAtoms + htlcLockedMlAtoms,
+            derivedAddresses = allDerived,
+            spendableUtxos = spendableUtxos,
+            delegations = delegations,
+            unbondingLocks = unbondingLocks,
+            dexLockedOrders = dexOrders,
+            htlcPositions = htlcPositions,
+            tokenHoldings = holdings,
+            mergedTransactionIds = mergedTxIds.toList(),
+            syncedAtMs = nowSyncMs,
+            transientErrorCount = effectiveTransientErrors,
+            isCompleteGapVerified = isCompleteGap,
+            lastFullGapAuditAtMs = if (isCompleteGap) nowSyncMs else (previousSnapshot?.lastFullGapAuditAtMs ?: 0L),
+            hasTruncatedApiListing = anyTruncatedApiListing
+        )
+    }
+
+    private data class BranchScanResult(
+        val addresses: List<DerivedHdAddressState>,
+        val nextUnusedIndex: Int,
+        val reportsByAddr: Map<String, AddressUtxoReconciliationReport>,
+        val spendableByAddr: Map<String, List<MintlayerParsedUtxo>>,
+        val transientErrorCount: Int = 0,
+        val lastErrorHttpStatus: Int = 0,
+        val wasTruncatedByErrors: Boolean = false
+    )
+
+    private fun buildPreviousHintsMap(
+        previousSnapshot: NonCustodialWalletSnapshot?,
+        requireCompleteGapVerified: Boolean = true
+    ): Map<String, PreviousAddressSyncHint> {
+        if (previousSnapshot == null ||
+            previousSnapshot.hasTruncatedApiListing ||
+            (requireCompleteGapVerified && !previousSnapshot.isCompleteGapVerified)
+        ) return emptyMap()
+        val utxosByOwnerLower = previousSnapshot.spendableUtxos.groupBy { it.ownerAddress.lowercase() }
+        val lockAddrsLower = HashSet<String>().apply {
+            previousSnapshot.unbondingLocks.forEach { add(it.destinationAddress.lowercase()) }
+            previousSnapshot.htlcPositions.forEach {
+                add(it.spendAddress.lowercase())
+                add(it.refundAddress.lowercase())
+            }
+        }
+        val out = HashMap<String, PreviousAddressSyncHint>(previousSnapshot.derivedAddresses.size)
+        for (addrState in previousSnapshot.derivedAddresses) {
+            val lower = addrState.address.lowercase()
+            val prevSpecs = utxosByOwnerLower[lower].orEmpty()
+            val cachedCoinSum = prevSpecs
+                .filter { it.tokenId.isNullOrBlank() }
+                .fold(BigInteger.ZERO) { acc, spec -> acc + spec.coinAtoms }
+            // P1-2: Do not supply a delta hint when cached spendable coin UTXOs do not reconcile
+            // atom-for-atom with addrState.liquidAtoms (e.g. a prior summary-only sync with empty UTXOs).
+            // Omitting the hint forces a fresh live `/spendable-utxos` & `/all-utxos` reconciliation.
+            if (cachedCoinSum != addrState.liquidAtoms) {
+                continue
+            }
+            val hasTokensOnAddr = prevSpecs.any { !it.tokenId.isNullOrBlank() }
+            val hasLocksOrTokens = addrState.lockedAtoms > BigInteger.ZERO ||
+                lower in lockAddrsLower ||
+                hasTokensOnAddr
+            val parsedSpendable = prevSpecs.map { spec ->
+                MintlayerParsedUtxo(
+                    outpoint = MintlayerOutpoint(
+                        sourceType = if (spec.isBlockReward) "BlockReward" else "Transaction",
+                        sourceId = spec.sourceIdHex,
+                        index = spec.outputIndex,
+                        hasExplicitOutpoint = true
+                    ),
+                    utxoType = when {
+                        spec.isUntransferredIssueNft -> "IssueNft"
+                        spec.lockKind == SpendableLockEncodingKind.NONE -> "Transfer"
+                        else -> "LockThenTransfer"
+                    },
+                    destination = spec.ownerAddress,
+                    isTokenV1 = !spec.tokenId.isNullOrBlank(),
+                    tokenId = spec.tokenId.orEmpty(),
+                    coinAtoms = spec.coinAtoms,
+                    rawTokenAtoms = spec.tokenAtoms.takeIf { !spec.tokenId.isNullOrBlank() },
+                    lockType = when (spec.lockKind) {
+                        SpendableLockEncodingKind.FOR_BLOCK_COUNT -> MintlayerLockType.FOR_BLOCK_COUNT
+                        SpendableLockEncodingKind.FOR_SECONDS -> MintlayerLockType.FOR_SECONDS
+                        SpendableLockEncodingKind.UNTIL_HEIGHT -> MintlayerLockType.UNTIL_HEIGHT
+                        SpendableLockEncodingKind.UNTIL_TIME -> MintlayerLockType.UNTIL_TIME
+                        SpendableLockEncodingKind.NONE -> MintlayerLockType.NONE
+                    },
+                    lockValue = spec.lockValue.takeIf { it > 0L }
+                )
+            }
+            out[lower] = PreviousAddressSyncHint(
+                address = addrState.address,
+                liquidAtoms = addrState.liquidAtoms,
+                lockedAtoms = addrState.lockedAtoms,
+                txHistoryIds = addrState.txHistoryIds,
+                spendableAllOutpoints = parsedSpendable,
+                hasLocksOrTokens = hasLocksOrTokens,
+                utxoCrossChecked = previousSnapshot.isCompleteGapVerified
+            )
+        }
+        return out
+    }
+
+    private suspend fun scanBranch(
+        accountPubKeyBlob: ByteArray,
+        chainType: HdChainType,
+        prevHintsByLower: Map<String, PreviousAddressSyncHint> = emptyMap(),
+        inlineRetryBudget: AtomicInteger = AtomicInteger(2),
+        preVerifiedReportsByLower: Map<String, AddressUtxoReconciliationReport> = emptyMap(),
+        branchBatchSize: Int = batchSize
+    ): BranchScanResult = coroutineScope {
+        val discovered = ArrayList<DerivedHdAddressState>()
+        val reports = LinkedHashMap<String, AddressUtxoReconciliationReport>()
+        val spendables = LinkedHashMap<String, List<MintlayerParsedUtxo>>()
+
+        var currentIndex = 0
+        var consecutiveUnused = 0
+        var lastUsedIndex = -1
+        var transientErrors = 0
+        var consecutiveTransientErrors = 0
+        var lastTransientStatus = 0
+        var truncatedByErrors = false
+
+        while (consecutiveUnused < gapLimit && currentIndex < maxIndicesPerBranch) {
+            val remainingGap = (gapLimit - consecutiveUnused).coerceAtLeast(1)
+            val count = minOf(branchBatchSize.coerceAtLeast(1), remainingGap, maxIndicesPerBranch - currentIndex)
+            val batchSpecs = (0 until count).map { offset ->
+                val idx = currentIndex + offset
+                val addr = when (chainType) {
+                    HdChainType.EXTERNAL -> cryptoEngine.deriveReceivingAddress(accountPubKeyBlob, idx)
+                    HdChainType.CHANGE -> cryptoEngine.deriveChangeAddress(accountPubKeyBlob, idx)
+                }
+                idx to addr
+            }
+
+            val batchResults = batchSpecs.map { (idx, addr) ->
+                async {
+                    val lower = addr.lowercase()
+                    val preVerified = preVerifiedReportsByLower[lower]
+                    var report = preVerified ?: indexer.reconcileAddressWithHint(addr, prevHintsByLower[lower])
+                    if (preVerified == null &&
+                        report.status == UtxoReconciliationStatus.TRANSIENT_INDEXER_ERROR &&
+                        inlineRetryBudget.decrementAndGet() >= 0
+                    ) {
+                        delay(450L)
+                        report = indexer.reconcileAddressWithHint(addr, prevHintsByLower[lower])
+                    }
+                    val isUsed = report.transactionHistoryIds.isNotEmpty() ||
+                        report.liquidAtoms > BigInteger.ZERO ||
+                        report.lockedAtoms > BigInteger.ZERO ||
+                        report.mls01Tokens.isNotEmpty() ||
+                        report.htlcOutpoints.isNotEmpty()
+                    val spendableList = when {
+                        !isUsed -> emptyList()
+                        report.hasEmbeddedSpendableUtxos -> report.spendableAllOutpoints
+                        else -> indexer.fetchSpendableUtxos(addr)
+                    }
+                    Triple(idx, addr, Pair(report, spendableList))
+                }
+            }.awaitAll()
+
+            for ((idx, addr, pair) in batchResults) {
+                val (report, utxos) = pair
+                val lower = addr.lowercase()
+                reports[lower] = report
+                if (report.status == UtxoReconciliationStatus.TRANSIENT_INDEXER_ERROR) {
+                    // Core v1.5.0: HTTP 503 CatchupInProgress or HTTP 429 rate-limit MUST NOT be treated
+                    // as an empty/unused address — never advance consecutiveUnused or fabricate a
+                    // zero-balance DerivedHdAddressState for a transiently unreachable address!
+                    transientErrors++
+                    consecutiveTransientErrors++
+                    lastTransientStatus = report.httpStatus
+                } else {
+                    val state = DerivedHdAddressState(
+                        address = addr,
+                        chainType = chainType,
+                        index = idx,
+                        liquidAtoms = report.liquidAtoms,
+                        lockedAtoms = report.lockedAtoms,
+                        txHistoryIds = report.transactionHistoryIds
+                    )
+                    discovered.add(state)
+                    if (utxos.isNotEmpty()) {
+                        spendables[lower] = utxos
+                    }
+                    consecutiveTransientErrors = 0
+                    if (state.isUsed || report.mls01Tokens.isNotEmpty() || report.htlcOutpoints.isNotEmpty()) {
+                        lastUsedIndex = idx
+                        consecutiveUnused = 0
+                    } else {
+                        consecutiveUnused++
+                    }
+                }
+            }
+            if (consecutiveTransientErrors >= 3 || transientErrors >= 8) {
+                truncatedByErrors = true
+                break
+            }
+            currentIndex += count
+        }
+
+        BranchScanResult(
+            addresses = discovered,
+            nextUnusedIndex = (lastUsedIndex + 1).coerceAtLeast(0),
+            reportsByAddr = reports,
+            spendableByAddr = spendables,
+            transientErrorCount = transientErrors,
+            lastErrorHttpStatus = lastTransientStatus,
+            wasTruncatedByErrors = truncatedByErrors || transientErrors > 0
+        )
+    }
+
+    private suspend fun ingestHtlcUtxo(
+        htlcUtxo: MintlayerParsedUtxo,
+        fallbackAddress: String,
+        ownLowerSet: Set<String>,
+        chainTip: Long,
+        txHeightCache: MutableMap<String, Long?>,
+        seenHtlcKeys: MutableSet<String>,
+        htlcPositions: MutableList<WalletHtlcPosition>,
+        tokenLockedMap: MutableMap<String, BigInteger>
+    ): BigInteger {
+        val srcId = htlcUtxo.outpoint.sourceId.trim()
+        val key = "${srcId.lowercase()}:${htlcUtxo.outpoint.index}"
+        if (!seenHtlcKeys.add(key)) return BigInteger.ZERO
+
+        val lockKind = mapHtlcLockKind(htlcUtxo.htlcRefundLockKind)
+        val (remBlocks, fundingHeight) = resolveHtlcRemainingBlocksAndFundingHeight(
+            lockKind = lockKind,
+            lockValue = htlcUtxo.lockValue,
+            sourceTxId = srcId,
+            chainTip = chainTip,
+            txHeightCache = txHeightCache
+        )
+        val resolvedSpend = htlcUtxo.htlcSpendKey.ifBlank { htlcUtxo.destination.ifBlank { fallbackAddress } }
+        val resolvedRefund = htlcUtxo.htlcRefundKey.ifBlank { fallbackAddress }
+        // P2-15: Preserve nullable lockValue verbatim (NEVER fabricate `?: 720L` when missing!).
+        val lockVal: Long? = htlcUtxo.lockValue
+
+        if (htlcUtxo.isTokenV1 && htlcUtxo.tokenId.isNotBlank()) {
+            val tAtoms = htlcUtxo.rawTokenAtoms ?: BigInteger.ZERO
+            if (tAtoms > BigInteger.ZERO) {
+                tokenLockedMap[htlcUtxo.tokenId] = (tokenLockedMap[htlcUtxo.tokenId] ?: BigInteger.ZERO) + tAtoms
+                val (sym, decs, _) = indexer.resolveTokenDecimalsAndSymbol(htlcUtxo.tokenId)
+                htlcPositions.add(
+                    WalletHtlcPosition(
+                        sourceTxId = srcId,
+                        outputIndex = htlcUtxo.outpoint.index,
+                        amountAtoms = tAtoms,
+                        tokenId = htlcUtxo.tokenId,
+                        assetSymbol = sym.ifBlank { "MLS-01" },
+                        decimals = decs.coerceIn(0, 18),
+                        secretHashHex = htlcUtxo.htlcSecretHashHex,
+                        spendAddress = resolvedSpend,
+                        refundAddress = resolvedRefund,
+                        refundTimelockBlocks = lockVal,
+                        remainingBlocksEstimate = remBlocks,
+                        canUserClaim = resolvedSpend.lowercase() in ownLowerSet,
+                        canUserRefund = resolvedRefund.lowercase() in ownLowerSet,
+                        refundLockKind = lockKind,
+                        fundingBlockHeight = fundingHeight
+                    )
+                )
+            }
+            return BigInteger.ZERO
+        } else if (htlcUtxo.coinAtoms > BigInteger.ZERO) {
+            htlcPositions.add(
+                WalletHtlcPosition(
+                    sourceTxId = srcId,
+                    outputIndex = htlcUtxo.outpoint.index,
+                    amountAtoms = htlcUtxo.coinAtoms,
+                    assetSymbol = "ML",
+                    secretHashHex = htlcUtxo.htlcSecretHashHex,
+                    spendAddress = resolvedSpend,
+                    refundAddress = resolvedRefund,
+                    refundTimelockBlocks = lockVal,
+                    remainingBlocksEstimate = remBlocks,
+                    canUserClaim = resolvedSpend.lowercase() in ownLowerSet,
+                    canUserRefund = resolvedRefund.lowercase() in ownLowerSet,
+                    refundLockKind = lockKind,
+                    fundingBlockHeight = fundingHeight
+                )
+            )
+            return htlcUtxo.coinAtoms
+        }
+        return BigInteger.ZERO
+    }
+
+    private fun mapHtlcLockKind(lockType: MintlayerLockType): SpendableLockEncodingKind = when (lockType) {
+        MintlayerLockType.FOR_BLOCK_COUNT -> SpendableLockEncodingKind.FOR_BLOCK_COUNT
+        MintlayerLockType.FOR_SECONDS -> SpendableLockEncodingKind.FOR_SECONDS
+        MintlayerLockType.UNTIL_HEIGHT -> SpendableLockEncodingKind.UNTIL_HEIGHT
+        MintlayerLockType.UNTIL_TIME -> SpendableLockEncodingKind.UNTIL_TIME
+        else -> SpendableLockEncodingKind.FOR_BLOCK_COUNT
+    }
+
+    private fun computeRemainingBlocksFromKnownHeight(
+        lockKind: SpendableLockEncodingKind,
+        lockValue: Long?,
+        fundingBlockHeight: Long?,
+        chainTip: Long
+    ): Long? {
+        if (lockValue == null || lockValue < 0L || chainTip <= 0L) return null
+        return when (lockKind) {
+            SpendableLockEncodingKind.UNTIL_HEIGHT -> (lockValue - chainTip).coerceAtLeast(0L)
+            SpendableLockEncodingKind.FOR_BLOCK_COUNT -> {
+                if (fundingBlockHeight != null && fundingBlockHeight >= 0L) {
+                    ((fundingBlockHeight + lockValue) - chainTip).coerceAtLeast(0L)
+                } else null
+            }
+            else -> null
+        }
+    }
+
+    private suspend fun resolveTxBlockHeightCached(
+        sourceTxId: String,
+        txHeightCache: MutableMap<String, Long?>
+    ): Long? {
+        val txKey = sourceTxId.trim().lowercase()
+        if (txKey.isBlank()) return null
+        if (txHeightCache.containsKey(txKey)) {
+            return txHeightCache[txKey]
+        }
+        val fetchedHeight = try {
+            val txJson = indexer.fetchTransactionDetailJson(txKey)
+            if (txJson != null && txJson.has("block_height") && !txJson.isNull("block_height")) {
+                txJson.optLong("block_height", -1L).takeIf { it >= 0L }
+            } else null
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
+        txHeightCache[txKey] = fetchedHeight
+        return fetchedHeight
+    }
+
+    private suspend fun resolveUnbondingRemainingBlocksAndFundingHeight(
+        lockType: MintlayerLockType,
+        lockValue: Long?,
+        sourceTxId: String,
+        chainTip: Long,
+        txHeightCache: MutableMap<String, Long?>
+    ): Pair<Long?, Long?> {
+        return when (lockType) {
+            MintlayerLockType.UNTIL_HEIGHT -> {
+                val targetH = lockValue?.takeIf { it >= 0L } ?: return null to null
+                val rem = if (chainTip > 0L) (targetH - chainTip).coerceAtLeast(0L) else targetH
+                rem to null
+            }
+            MintlayerLockType.FOR_BLOCK_COUNT -> {
+                val blockCount = lockValue?.takeIf { it > 0L } ?: 7_200L
+                val fundingHeight = resolveTxBlockHeightCached(sourceTxId, txHeightCache)
+                val rem = if (fundingHeight != null && fundingHeight >= 0L && chainTip > 0L) {
+                    ((fundingHeight + blockCount) - chainTip).coerceAtLeast(0L)
+                } else {
+                    blockCount
+                }
+                rem to fundingHeight
+            }
+            else -> null to null
+        }
+    }
+
+    private suspend fun resolveHtlcRemainingBlocksAndFundingHeight(
+        lockKind: SpendableLockEncodingKind,
+        lockValue: Long?,
+        sourceTxId: String,
+        chainTip: Long,
+        txHeightCache: MutableMap<String, Long?>
+    ): Pair<Long?, Long?> {
+        if (lockValue == null || lockValue < 0L) return null to null
+        return when (lockKind) {
+            SpendableLockEncodingKind.UNTIL_HEIGHT -> {
+                val rem = if (chainTip > 0L) (lockValue - chainTip).coerceAtLeast(0L) else null
+                rem to null
+            }
+            SpendableLockEncodingKind.FOR_BLOCK_COUNT -> {
+                val fundingHeight = resolveTxBlockHeightCached(sourceTxId, txHeightCache)
+                val rem = computeRemainingBlocksFromKnownHeight(
+                    lockKind = lockKind,
+                    lockValue = lockValue,
+                    fundingBlockHeight = fundingHeight,
+                    chainTip = chainTip
+                )
+                rem to fundingHeight
+            }
+            else -> null to null
+        }
+    }
+
+    private suspend fun parseWalletDexLockedOrder(
+        obj: JSONObject,
+        fallbackOrder: WalletDexLockedOrder? = null
+    ): WalletDexLockedOrder? {
+        if (obj.optBoolean("concluded", false) || obj.optBoolean("is_concluded", false)) {
+            return null
+        }
+        val orderId = obj.optCleanString("order_id").ifBlank { fallbackOrder?.orderId.orEmpty() }
+        if (orderId.isBlank()) return null
+        val concludeDest = obj.optCleanString("conclude_destination")
+            .ifBlank { obj.optCleanString("conclude_key") }
+            .ifBlank { fallbackOrder?.concludeDestination.orEmpty() }
+
+        val giveCurr = obj.optJSONObject("give_currency")
+        val askCurr = obj.optJSONObject("ask_currency")
+        val giveType = giveCurr?.optCleanString("type").orEmpty()
+        val askType = askCurr?.optCleanString("type").orEmpty()
+        val giveTid = giveCurr?.optCleanString("token_id")?.takeIf { it.isNotEmpty() }
+            ?: fallbackOrder?.giveTokenId?.takeIf { giveType.isBlank() || !giveType.equals("Coin", ignoreCase = true) }
+        val askTid = askCurr?.optCleanString("token_id")?.takeIf { it.isNotEmpty() }
+            ?: fallbackOrder?.askTokenId?.takeIf { askType.isBlank() || !askType.equals("Coin", ignoreCase = true) }
+        val isGivingMl = giveType.equals("Coin", ignoreCase = true) || (giveType.isBlank() && giveTid == null)
+        val isAskingMl = askType.equals("Coin", ignoreCase = true) || (askType.isBlank() && askTid == null)
+
+        val (giveSymResolved, giveDecsResolved) = if (isGivingMl || giveTid == null) {
+            "ML" to 11
+        } else {
+            val (s, d, _) = indexer.resolveTokenDecimalsAndSymbol(giveTid)
+            val resolvedSym = s.ifBlank {
+                giveCurr?.optCleanString("symbol").orEmpty()
+                    .ifBlank { fallbackOrder?.giveSymbol?.takeIf { it.isNotBlank() && it != "MLS-01" }.orEmpty() }
+                    .ifBlank { "MLS-01" }
+            }
+            val resolvedDec = if (s.isNotBlank() || d in 0..18) d.coerceIn(0, 18) else (fallbackOrder?.giveDecimals ?: 11).coerceIn(0, 18)
+            resolvedSym to resolvedDec
+        }
+        val (askSymResolved, askDecsResolved) = if (isAskingMl || askTid == null) {
+            "ML" to 11
+        } else {
+            val (s, d, _) = indexer.resolveTokenDecimalsAndSymbol(askTid)
+            val resolvedSym = s.ifBlank {
+                askCurr?.optCleanString("symbol").orEmpty()
+                    .ifBlank { fallbackOrder?.askSymbol?.takeIf { it.isNotBlank() && it != "MLS-01" }.orEmpty() }
+                    .ifBlank { "MLS-01" }
+            }
+            val resolvedDec = if (s.isNotBlank() || d in 0..18) d.coerceIn(0, 18) else (fallbackOrder?.askDecimals ?: 11).coerceIn(0, 18)
+            resolvedSym to resolvedDec
+        }
+
+        val remGiveAtoms = parseAtomsFlexible(obj.optJSONObject("give_balance"), obj.opt("give_balance"), giveDecsResolved)
+        val remAskAtoms = parseAtomsFlexible(obj.optJSONObject("ask_balance"), obj.opt("ask_balance"), askDecsResolved)
+        val initGiveAtoms = parseAtomsFlexible(obj.optJSONObject("initially_given"), obj.opt("initially_given"), giveDecsResolved)
+            .let { if (it > BigInteger.ZERO) it else fallbackOrder?.initiallyGivenAtoms?.takeIf { prev -> prev > BigInteger.ZERO } ?: remGiveAtoms }
+        val initAskAtoms = parseAtomsFlexible(obj.optJSONObject("initially_asked"), obj.opt("initially_asked"), askDecsResolved)
+            .let { if (it > BigInteger.ZERO) it else fallbackOrder?.initiallyAskedAtoms?.takeIf { prev -> prev > BigInteger.ZERO } ?: remAskAtoms }
+        val filledAskAtoms = (initAskAtoms - remAskAtoms).max(BigInteger.ZERO)
+        val orderNonce = obj.optCleanString("next_nonce").toLongOrNull()
+            ?: obj.optLong("next_nonce", -1L).takeIf { it >= 0L }
+            ?: obj.optCleanString("nonce").toLongOrNull()
+            ?: obj.optLong("nonce", fallbackOrder?.nextNonce ?: 0L)
+
+        // When live order explicitly reports zero remaining balances on both sides, order is concluded/empty.
+        if (remGiveAtoms == BigInteger.ZERO && remAskAtoms == BigInteger.ZERO &&
+            (obj.has("give_balance") || obj.has("ask_balance"))
+        ) {
+            return null
+        }
+        if (remGiveAtoms == BigInteger.ZERO && filledAskAtoms == BigInteger.ZERO && remAskAtoms == BigInteger.ZERO) {
+            return null
+        }
+
+        val lockedMlForOrder = (if (isGivingMl) remGiveAtoms else BigInteger.ZERO) +
+            (if (isAskingMl) filledAskAtoms else BigInteger.ZERO)
+
+        return WalletDexLockedOrder(
+            orderId = orderId,
+            concludeDestination = concludeDest,
+            lockedMlAtoms = lockedMlForOrder,
+            giveSymbol = giveSymResolved,
+            askSymbol = askSymResolved,
+            giveDecimals = giveDecsResolved,
+            askDecimals = askDecsResolved,
+            giveTokenId = giveTid,
+            askTokenId = askTid,
+            initiallyGivenAtoms = initGiveAtoms,
+            initiallyAskedAtoms = initAskAtoms,
+            remainingGiveAtoms = remGiveAtoms,
+            remainingAskAtoms = remAskAtoms,
+            nextNonce = orderNonce
+        )
+    }
+
+    private fun mapLockKind(lockType: MintlayerLockType): SpendableLockEncodingKind = when (lockType) {
+        MintlayerLockType.FOR_BLOCK_COUNT -> SpendableLockEncodingKind.FOR_BLOCK_COUNT
+        MintlayerLockType.FOR_SECONDS -> SpendableLockEncodingKind.FOR_SECONDS
+        MintlayerLockType.UNTIL_HEIGHT -> SpendableLockEncodingKind.UNTIL_HEIGHT
+        MintlayerLockType.UNTIL_TIME -> SpendableLockEncodingKind.UNTIL_TIME
+        else -> SpendableLockEncodingKind.NONE
+    }
+
+    private fun parseAtomsFlexible(obj: JSONObject?, raw: Any?, decimals: Int = 11): BigInteger {
+        val scale = BigDecimal.TEN.pow(decimals.coerceIn(0, 18))
+        val amtObj = obj?.optJSONObject("amount") ?: obj
+        if (amtObj != null) {
+            val a = amtObj.optCleanString("atoms")
+            a.toBigIntegerOrNull()?.let { return it.max(BigInteger.ZERO) }
+            val dec = amtObj.optCleanString("decimal").toBigDecimalOrNull()
+            if (dec != null) {
+                if (dec < BigDecimal.ZERO) return BigInteger.ZERO
+                return dec.multiply(scale).setScale(0, RoundingMode.DOWN).toBigInteger().max(BigInteger.ZERO)
+            }
+        }
+        val str = raw?.toString()?.trim().orEmpty()
+        str.toBigIntegerOrNull()?.let { return it.max(BigInteger.ZERO) }
+        str.toBigDecimalOrNull()?.let { dec ->
+            if (dec < BigDecimal.ZERO) return BigInteger.ZERO
+            return dec.multiply(scale).setScale(0, RoundingMode.DOWN).toBigInteger().max(BigInteger.ZERO)
+        }
+        return BigInteger.ZERO
+    }
+
+    private fun extractStringOrNested(json: JSONObject, field: String): String {
+        val nested = json.optJSONObject(field)
+        if (nested != null) {
+            return nested.optString("string", "").trim()
+        }
+        val flat = json.optString(field, "").trim()
+        return if (flat.startsWith("{")) "" else flat
+    }
+
+    companion object {
+        const val DEFAULT_GAP_LIMIT = 20
+        const val DEFAULT_MAX_INDICES_PER_BRANCH = 2_000
+    }
+}

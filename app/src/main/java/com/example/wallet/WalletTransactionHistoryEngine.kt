@@ -1,0 +1,750 @@
+package com.example.wallet
+
+import com.example.data.remote.MintlayerApiV2Client
+import com.example.util.BoundedLruMap
+import com.example.util.optCleanString
+import java.math.BigDecimal
+import java.math.BigInteger
+import java.math.RoundingMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Fetches, merges, deduplicates, classifies, and chronologically sorts Mintlayer transactions
+ * across all discovered external (`0/i`) and internal change (`1/i`) HD addresses, and reconciles
+ * live `/api/v2/stream` mempool `tx_seen` events so pending transactions automatically promote
+ * from `MEMPOOL` to `CONFIRMED`.
+ *
+ * Also exposes [decodeTransactionJson] for Phase 5's Built-In Mobile Block Explorer.
+ */
+class WalletTransactionHistoryEngine(
+    private val apiClient: MintlayerApiV2Client? = null
+) {
+    private val resolvedTokenMetaCache = BoundedLruMap<String, WalletAssetHolding>(maxEntries = 256)
+
+    suspend fun loadMergedWalletHistory(
+        snapshot: NonCustodialWalletSnapshot,
+        existingMempoolTxs: List<TransactionDetailRecord> = emptyList(),
+        maxTransactions: Int = 60
+    ): List<TransactionDetailRecord> = withContext(Dispatchers.IO) {
+        val client = apiClient ?: return@withContext existingMempoolTxs
+        val ownMap = snapshot.ownAddressToPathMap
+        val baseTokenMetaMap = snapshot.tokenHoldings.associateBy { it.tokenId.lowercase() }
+
+        val uniqueTxIds = LinkedHashSet<String>()
+        // Prioritize pending mempool txs first so they are never truncated past maxTransactions
+        // and always get re-queried to automatically promote to CONFIRMED.
+        existingMempoolTxs.forEach { pending ->
+            val clean = pending.txId.trim().lowercase()
+            if (clean.isNotBlank()) uniqueTxIds.add(clean)
+        }
+        snapshot.mergedTransactionIds.forEach { id ->
+            val clean = id.trim().lowercase()
+            if (clean.isNotBlank()) uniqueTxIds.add(clean)
+        }
+
+        val targetIds = uniqueTxIds.take(maxTransactions)
+        val fetchedPairs = ArrayList<Pair<String, JSONObject?>>(targetIds.size)
+
+        coroutineScope {
+            targetIds.chunked(6).forEach { chunk ->
+                val batch = chunk.map { txId ->
+                    async { txId to client.fetchTransactionDetailJson(txId) }
+                }.awaitAll()
+                fetchedPairs.addAll(batch)
+            }
+        }
+
+        // P2-7: Resolve actual number_of_decimals & ticker for all historical/unheld MLS-01 tokens
+        // referenced in fetched transactions before decoding so custom-decimal tokens never fall back to 10^11.
+        val enrichedTokenMetaMap = enrichTokenMetaMap(
+            client = client,
+            baseTokenMetaMap = baseTokenMetaMap,
+            rawTxJsons = fetchedPairs.mapNotNull { it.second }
+        )
+
+        val decodedRecords = ArrayList<TransactionDetailRecord>(targetIds.size)
+        for ((txId, json) in fetchedPairs) {
+            if (json != null) {
+                decodedRecords.add(
+                    decodeTransactionJson(
+                        txId = txId,
+                        json = json,
+                        ownAddressToPathMap = ownMap,
+                        chainTipHeight = snapshot.chainTipHeight,
+                        tokenHoldingsById = enrichedTokenMetaMap
+                    )
+                )
+            } else {
+                // Keep optimistic/SSE mempool entry alive until indexed or dropped
+                existingMempoolTxs.firstOrNull { it.txId.equals(txId, ignoreCase = true) }
+                    ?.let { decodedRecords.add(it) }
+            }
+        }
+
+        mergeAndSortRecords(decodedRecords, existingMempoolTxs)
+    }
+
+    /**
+     * Decodes a single transaction JSON after resolving actual on-chain `number_of_decimals`
+     * via `apiClient.resolveTokenMetadata(tid)` for any unheld MLS-01 token IDs referenced.
+     */
+    suspend fun decodeTransactionJsonWithMetadata(
+        txId: String,
+        json: JSONObject,
+        ownAddressToPathMap: Map<String, String> = emptyMap(),
+        chainTipHeight: Long = 0L,
+        tokenHoldingsById: Map<String, WalletAssetHolding> = emptyMap()
+    ): TransactionDetailRecord = withContext(Dispatchers.IO) {
+        val client = apiClient
+        val enriched = if (client != null) {
+            enrichTokenMetaMap(client, tokenHoldingsById, listOf(json))
+        } else {
+            tokenHoldingsById
+        }
+        decodeTransactionJson(
+            txId = txId,
+            json = json,
+            ownAddressToPathMap = ownAddressToPathMap,
+            chainTipHeight = chainTipHeight,
+            tokenHoldingsById = enriched
+        )
+    }
+
+    private suspend fun enrichTokenMetaMap(
+        client: MintlayerApiV2Client,
+        baseTokenMetaMap: Map<String, WalletAssetHolding>,
+        rawTxJsons: Collection<JSONObject>
+    ): Map<String, WalletAssetHolding> {
+        val merged = LinkedHashMap<String, WalletAssetHolding>(baseTokenMetaMap.size + 8)
+        baseTokenMetaMap.forEach { (k, v) -> merged[k.lowercase()] = v }
+
+        val referencedIds = LinkedHashSet<String>()
+        rawTxJsons.forEach { collectReferencedTokenIds(it, referencedIds) }
+
+        val uncachedIds = ArrayList<String>()
+        for (tid in referencedIds) {
+            val lower = tid.lowercase()
+            if (merged.containsKey(lower)) continue
+            val cached = resolvedTokenMetaCache[lower]
+            if (cached != null) {
+                merged[lower] = cached
+            } else {
+                uncachedIds.add(tid)
+            }
+        }
+
+        if (uncachedIds.isNotEmpty()) {
+            coroutineScope {
+                uncachedIds.chunked(6).forEach { chunk ->
+                    val resolved = chunk.map { tid ->
+                        async {
+                            tid to runCatching { client.resolveTokenMetadata(tid) }.getOrNull()
+                        }
+                    }.awaitAll()
+                    for ((tid, meta) in resolved) {
+                        if (meta != null) {
+                            val holding = WalletAssetHolding(
+                                tokenId = tid,
+                                symbol = meta.symbol.ifBlank { tid.take(10) },
+                                decimals = meta.numberOfDecimals.coerceIn(0, 18),
+                                spendableAtoms = BigInteger.ZERO,
+                                lockedAtoms = BigInteger.ZERO,
+                                isNft = false,
+                                iconUrl = meta.iconUrl
+                            )
+                            resolvedTokenMetaCache[tid.lowercase()] = holding
+                            merged[tid.lowercase()] = holding
+                        }
+                    }
+                }
+            }
+        }
+        return merged
+    }
+
+    private fun collectReferencedTokenIds(json: JSONObject, out: MutableSet<String>) {
+        fun addIfTokenId(raw: String?) {
+            val clean = raw?.trim().orEmpty()
+            if (clean.startsWith("mmltk1", ignoreCase = true) || clean.startsWith("mmls1", ignoreCase = true)) {
+                out.add(clean)
+            }
+        }
+        val inputsArr = json.optJSONArray("inputs")
+        if (inputsArr != null) {
+            for (i in 0 until inputsArr.length()) {
+                val item = inputsArr.optJSONObject(i) ?: continue
+                val utxoObj = item.optJSONObject("utxo") ?: continue
+                val valObj = utxoObj.optJSONObject("value") ?: utxoObj
+                val tid = valObj.optCleanString("token_id").ifBlank { utxoObj.optCleanString("token_id") }
+                if (valObj.optCleanString("type").equals("TokenV1", ignoreCase = true) && tid.isNotBlank()) {
+                    out.add(tid)
+                } else {
+                    addIfTokenId(tid)
+                }
+            }
+        }
+        val outputsArr = json.optJSONArray("outputs")
+        if (outputsArr != null) {
+            for (i in 0 until outputsArr.length()) {
+                val outObj = outputsArr.optJSONObject(i) ?: continue
+                val valObj = outObj.optJSONObject("value")
+                val tid = valObj?.optCleanString("token_id")?.ifBlank { outObj.optCleanString("token_id") }
+                    ?: outObj.optCleanString("token_id")
+                if (valObj?.optCleanString("type").equals("TokenV1", ignoreCase = true) && tid.isNotBlank()) {
+                    out.add(tid)
+                } else {
+                    addIfTokenId(tid)
+                }
+                listOf("give", "give_value", "ask").forEach { key ->
+                    val sideObj = outObj.optJSONObject(key)
+                    if (sideObj != null) {
+                        val sTid = sideObj.optCleanString("token_id")
+                        if (sideObj.optCleanString("type").equals("TokenV1", ignoreCase = true) && sTid.isNotBlank()) {
+                            out.add(sTid)
+                        } else {
+                            addIfTokenId(sTid)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    companion object {
+        private val ATOMS_PER_ML = BigDecimal("100000000000")
+
+        /**
+         * Pure, reusable transaction decoder shared between Phase 2 Wallet Activity and Phase 5 Block Explorer.
+         * Pass an empty [ownAddressToPathMap] when inspecting an arbitrary transaction in Explorer mode.
+         */
+        fun decodeTransactionJson(
+            txId: String,
+            json: JSONObject,
+            ownAddressToPathMap: Map<String, String> = emptyMap(),
+            chainTipHeight: Long = 0L,
+            tokenHoldingsById: Map<String, WalletAssetHolding> = emptyMap()
+        ): TransactionDetailRecord {
+            val cleanTxId = json.optString("id", txId).ifBlank { txId }.trim().lowercase()
+            val blockId = json.optString("block_id", "").trim().takeIf { it.isNotBlank() && it != "null" }
+            val blockHeight = when {
+                json.has("block_height") && !json.isNull("block_height") ->
+                    json.optLong("block_height", -1L).takeIf { it >= 0L }
+                else -> null
+            }
+            val rawTs = json.optJSONObject("timestamp")?.optLong("timestamp", 0L)
+                ?: json.optLong("timestamp", 0L)
+            val timestampMs = when {
+                rawTs > 1_000_000_000_000L -> rawTs
+                rawTs > 0L -> rawTs * 1000L
+                else -> System.currentTimeMillis()
+            }
+            val isConfirmed = blockHeight != null || !blockId.isNullOrBlank()
+            val status = if (isConfirmed) WalletTxConfirmationStatus.CONFIRMED else WalletTxConfirmationStatus.MEMPOOL
+            val apiConfirmations = MintlayerApiV2Client.parseConfirmationsLong(json)
+            val confirmations = when {
+                blockHeight != null && chainTipHeight >= blockHeight ->
+                    (chainTipHeight - blockHeight + 1L).coerceAtLeast(1L)
+                apiConfirmations > 0L -> apiConfirmations
+                isConfirmed -> 1L
+                else -> 0L
+            }
+
+            val inputsArr = json.optJSONArray("inputs") ?: JSONArray()
+            val outputsArr = json.optJSONArray("outputs") ?: JSONArray()
+
+            val decodedInputs = ArrayList<DecodedTxInputItem>(inputsArr.length())
+            val decodedOutputs = ArrayList<DecodedTxOutputItem>(outputsArr.length())
+
+            var totalInputCoins = BigInteger.ZERO
+            var totalOutputCoins = BigInteger.ZERO
+            var ownInputCoins = BigInteger.ZERO
+            var ownOutputCoins = BigInteger.ZERO
+
+            val tokenNetAtoms = LinkedHashMap<String, BigInteger>()
+            var hasCreateDelegation = false
+            var hasDelegateStaking = false
+            var hasWithdrawDelegation = false
+            var hasCreateOrder = false
+            var hasFillOrder = false
+            var hasConcludeOrder = false
+            var hasHtlc = false
+            var hasBridgeIntent = false
+
+            var stakingPoolId = ""
+            var stakingDelegationId = ""
+            var dexOrderId = ""
+            var dexGiveLabel = ""
+            var dexAskLabel = ""
+            var firstExternalAddr = ""
+
+            for (i in 0 until inputsArr.length()) {
+                val item = inputsArr.optJSONObject(i) ?: continue
+                val inputObj = item.optJSONObject("input") ?: item
+                val utxoObj = item.optJSONObject("utxo")
+                val inputType = inputObj.optString("input_type", "")
+                    .ifBlank { inputObj.optString("type", "UTXO") }
+                    .trim()
+
+                val sourceId = inputObj.optString("source_id", "").trim()
+                val outIdx = inputObj.optInt("index", -1)
+                val outpointLabel = if (sourceId.isNotBlank() && outIdx >= 0) "${sourceId.take(12)}…:$outIdx" else ""
+
+                val utxoDest = utxoObj?.optString("destination", "")?.trim().orEmpty()
+                val accountObj = inputObj.optJSONObject("account") ?: item.optJSONObject("account")
+                val inputDest = utxoDest
+                    .ifBlank { inputObj.optString("destination", "").trim() }
+                    .ifBlank { accountObj?.optString("destination", "")?.trim().orEmpty() }
+                    .ifBlank { accountObj?.optString("authority", "")?.trim().orEmpty() }
+                val ownPath = ownAddressToPathMap[inputDest.lowercase()]
+                val isOwn = ownPath != null
+
+                var coinAtoms = BigInteger.ZERO
+                var tokenId: String? = null
+                var tokenAtoms = BigInteger.ZERO
+                var inputDlgId: String? = null
+                var inputOrdId: String? = null
+
+                if (utxoObj != null) {
+                    val valObj = utxoObj.optJSONObject("value") ?: utxoObj
+                    val vType = valObj.optString("type", "")
+                    val amtObj = valObj.optJSONObject("amount") ?: utxoObj.optJSONObject("amount")
+                    val tid = valObj.optString("token_id", "").trim()
+                    if (vType.equals("TokenV1", ignoreCase = true) || tid.startsWith("mmltk1", ignoreCase = true)) {
+                        tokenId = tid
+                        val tokDecimals = tokenHoldingsById[tid.lowercase()]?.decimals ?: 11
+                        tokenAtoms = parseAtoms(amtObj, null, decimals = tokDecimals)
+                        if (isOwn && tokenAtoms > BigInteger.ZERO) {
+                            tokenNetAtoms[tid] = (tokenNetAtoms[tid] ?: BigInteger.ZERO) - tokenAtoms
+                        }
+                    } else {
+                        coinAtoms = parseAtoms(amtObj, null)
+                    }
+                    if (utxoObj.optString("type", "").contains("Htlc", ignoreCase = true)) {
+                        hasHtlc = true
+                    }
+                }
+
+                val effectiveAccountObj = accountObj ?: inputObj
+                val effectiveCommand = effectiveAccountObj.optString("command", "")
+                    .ifBlank { inputObj.optString("command", "") }
+                when {
+                    (inputType.contains("Account", ignoreCase = true) || accountObj != null) &&
+                        (effectiveAccountObj.optString("account_type", "").contains("Delegation", ignoreCase = true) ||
+                            effectiveAccountObj.has("delegation_id")) -> {
+                        hasWithdrawDelegation = true
+                        inputDlgId = effectiveAccountObj.optString("delegation_id", "").trim()
+                        if (inputDlgId.isNotBlank()) stakingDelegationId = inputDlgId
+                        val amt = parseAtoms(effectiveAccountObj.optJSONObject("amount"), effectiveAccountObj.opt("amount"))
+                        if (amt > BigInteger.ZERO) coinAtoms = amt
+                    }
+                    inputType.contains("FillOrder", ignoreCase = true) ||
+                        effectiveCommand.contains("FillOrder", ignoreCase = true) -> {
+                        hasFillOrder = true
+                        inputOrdId = effectiveAccountObj.optString("order_id", "")
+                            .ifBlank { inputObj.optString("order_id", "") }
+                            .trim()
+                        if (inputOrdId.isNotBlank()) dexOrderId = inputOrdId
+                    }
+                    inputType.contains("ConcludeOrder", ignoreCase = true) ||
+                        effectiveCommand.contains("ConcludeOrder", ignoreCase = true) -> {
+                        hasConcludeOrder = true
+                        inputOrdId = effectiveAccountObj.optString("order_id", "")
+                            .ifBlank { inputObj.optString("order_id", "") }
+                            .trim()
+                        if (inputOrdId.isNotBlank()) dexOrderId = inputOrdId
+                    }
+                }
+
+                totalInputCoins += coinAtoms
+                if (isOwn) {
+                    ownInputCoins += coinAtoms
+                } else if (firstExternalAddr.isBlank() && inputDest.startsWith("mtc1", ignoreCase = true)) {
+                    firstExternalAddr = inputDest
+                }
+
+                decodedInputs.add(
+                    DecodedTxInputItem(
+                        index = i,
+                        inputType = inputType,
+                        sourceOutpoint = outpointLabel,
+                        address = inputDest,
+                        isOwnDerivedAddress = isOwn,
+                        derivedPathLabel = ownPath,
+                        coinAtoms = coinAtoms,
+                        tokenId = tokenId,
+                        tokenSymbol = tokenId?.let { tokenHoldingsById[it.lowercase()]?.symbol },
+                        tokenAtoms = tokenAtoms,
+                        delegationId = inputDlgId,
+                        orderId = inputOrdId
+                    )
+                )
+            }
+
+            for (i in 0 until outputsArr.length()) {
+                val outObj = outputsArr.optJSONObject(i) ?: continue
+                val outType = outObj.optString("type", "Transfer").trim()
+                val dest = outObj.optString("destination", "")
+                    .ifBlank { outObj.optString("conclude_destination", "") }
+                    .ifBlank { outObj.optString("conclude_key", "") }
+                    .ifBlank { outObj.optString("spend_key", "") }
+                    .trim()
+                val ownPath = ownAddressToPathMap[dest.lowercase()]
+                val isOwn = ownPath != null
+
+                val explicitValObj = outObj.optJSONObject("value")
+                val vType = explicitValObj?.optString("type", "")?.trim().orEmpty()
+                val amtObj = explicitValObj?.optJSONObject("amount") ?: outObj.optJSONObject("amount")
+                val tid = explicitValObj?.optString("token_id", "")?.ifBlank { outObj.optString("token_id", "") }?.trim()
+                    ?: outObj.optString("token_id", "").trim()
+
+                var coinAtoms = BigInteger.ZERO
+                var tokenId: String? = null
+                var tokenAtoms = BigInteger.ZERO
+                if (vType.equals("TokenV1", ignoreCase = true) || tid.startsWith("mmltk1", ignoreCase = true)) {
+                    tokenId = tid
+                    val tokDecimals = tokenHoldingsById[tid.lowercase()]?.decimals ?: 11
+                    tokenAtoms = parseAtoms(amtObj, null, decimals = tokDecimals)
+                    if (isOwn && tokenAtoms > BigInteger.ZERO) {
+                        tokenNetAtoms[tid] = (tokenNetAtoms[tid] ?: BigInteger.ZERO) + tokenAtoms
+                    }
+                } else if (vType.isBlank() || vType.equals("Coin", ignoreCase = true)) {
+                    coinAtoms = parseAtoms(amtObj, outObj.opt("amount"))
+                }
+
+                val poolId = outObj.optString("pool_id", "").trim().takeIf { it.isNotBlank() }
+                val dlgId = outObj.optString("delegation_id", "").trim().takeIf { it.isNotBlank() }
+                val ordId = outObj.optString("order_id", "").trim().takeIf { it.isNotBlank() }
+                val lockSummary = extractLockSummary(outObj.optJSONObject("lock"))
+
+                when {
+                    outType.contains("CreateDelegation", ignoreCase = true) -> {
+                        hasCreateDelegation = true
+                        if (poolId != null) stakingPoolId = poolId
+                        if (dlgId != null) stakingDelegationId = dlgId
+                    }
+                    outType.contains("DelegateStaking", ignoreCase = true) -> {
+                        hasDelegateStaking = true
+                        if (dlgId != null) stakingDelegationId = dlgId
+                    }
+                    outType.contains("CreateOrder", ignoreCase = true) -> {
+                        hasCreateOrder = true
+                        if (ordId != null) dexOrderId = ordId
+                        val giveObj = outObj.optJSONObject("give") ?: outObj.optJSONObject("give_value")
+                        val askObj = outObj.optJSONObject("ask")
+                        dexGiveLabel = summarizeOrderSide(giveObj, tokenHoldingsById)
+                        dexAskLabel = summarizeOrderSide(askObj, tokenHoldingsById)
+                        if (coinAtoms == BigInteger.ZERO && giveObj != null) {
+                            val gType = giveObj.optString("type", "")
+                            val gTid = giveObj.optString("token_id", "").trim()
+                            if (gType.equals("TokenV1", ignoreCase = true) || gTid.startsWith("mmltk1", ignoreCase = true)) {
+                                tokenId = gTid
+                                val gDecimals = tokenHoldingsById[gTid.lowercase()]?.decimals ?: 11
+                                tokenAtoms = parseAtoms(giveObj.optJSONObject("amount"), giveObj.opt("amount"), decimals = gDecimals)
+                            } else if (gType.isBlank() || gType.equals("Coin", ignoreCase = true)) {
+                                coinAtoms = parseAtoms(giveObj.optJSONObject("amount"), giveObj.opt("amount"))
+                            }
+                        }
+                    }
+                    outType.contains("CreateStakePool", ignoreCase = true) -> {
+                        if (poolId != null) stakingPoolId = poolId
+                        if (coinAtoms == BigInteger.ZERO) {
+                            val dataObj = outObj.optJSONObject("data")
+                            val pledgeObj = dataObj?.optJSONObject("pledge")
+                                ?: dataObj?.optJSONObject("amount")
+                                ?: outObj.optJSONObject("pledge")
+                            coinAtoms = parseAtoms(pledgeObj, dataObj?.opt("pledge"))
+                        }
+                    }
+                    outType.contains("Htlc", ignoreCase = true) -> {
+                        hasHtlc = true
+                    }
+                    outType.contains("DataDeposit", ignoreCase = true) -> {
+                        val hexData = outObj.optString("data", "")
+                        if (hexData.contains("627269646765", ignoreCase = true) ||
+                            hexData.contains("65766d", ignoreCase = true)
+                        ) {
+                            hasBridgeIntent = true
+                        }
+                    }
+                }
+
+                totalOutputCoins += coinAtoms
+                if (isOwn) {
+                    ownOutputCoins += coinAtoms
+                } else if (firstExternalAddr.isBlank() && dest.startsWith("mtc1", ignoreCase = true)) {
+                    firstExternalAddr = dest
+                }
+
+                decodedOutputs.add(
+                    DecodedTxOutputItem(
+                        index = i,
+                        outputType = outType,
+                        address = dest,
+                        isOwnDerivedAddress = isOwn,
+                        derivedPathLabel = ownPath,
+                        coinAtoms = coinAtoms,
+                        tokenId = tokenId,
+                        tokenSymbol = tokenId?.let { tokenHoldingsById[it.lowercase()]?.symbol },
+                        tokenAtoms = tokenAtoms,
+                        poolId = poolId,
+                        delegationId = dlgId,
+                        orderId = ordId,
+                        lockSummary = lockSummary
+                    )
+                )
+            }
+
+            // Explicit fee field if provided by API v2, otherwise Mintlayer UTXO invariant sum(in) - sum(out)
+            val explicitFeeAtoms = parseAtoms(json.optJSONObject("fee"), json.opt("fee"))
+            val computedFeeAtoms = if (explicitFeeAtoms > BigInteger.ZERO) {
+                explicitFeeAtoms
+            } else if (totalInputCoins >= totalOutputCoins && totalInputCoins > BigInteger.ZERO) {
+                totalInputCoins - totalOutputCoins
+            } else {
+                BigInteger.ZERO
+            }
+
+            val netMlDeltaAtoms = if (ownAddressToPathMap.isNotEmpty()) {
+                ownOutputCoins - ownInputCoins
+            } else {
+                totalOutputCoins
+            }
+
+            val tokenDeltas = tokenNetAtoms.entries
+                .filter { it.value != BigInteger.ZERO }
+                .map { (tid, delta) ->
+                    val meta = tokenHoldingsById[tid.lowercase()]
+                    WalletTxTokenDelta(
+                        tokenId = tid,
+                        symbol = meta?.symbol ?: tid.take(10),
+                        decimals = meta?.decimals ?: 11,
+                        netAtoms = delta
+                    )
+                }
+
+            val actionType = when {
+                hasBridgeIntent -> WalletTxActionType.EVM_BRIDGE
+                hasHtlc -> WalletTxActionType.HTLC_ATOMIC_SWAP
+                hasCreateOrder -> WalletTxActionType.DEX_ORDER_CREATE
+                hasFillOrder -> WalletTxActionType.DEX_ORDER_FILL
+                hasConcludeOrder -> WalletTxActionType.DEX_ORDER_CONCLUDE
+                hasWithdrawDelegation -> WalletTxActionType.WITHDRAWN_DELEGATION
+                hasCreateDelegation || hasDelegateStaking -> WalletTxActionType.STAKED_DELEGATION
+                tokenDeltas.isNotEmpty() && ownOutputCoins <= ownInputCoins && (ownInputCoins - ownOutputCoins) <= computedFeeAtoms + BigInteger("1000000000") ->
+                    WalletTxActionType.TOKEN_TRANSFER
+                ownAddressToPathMap.isNotEmpty() && ownInputCoins > BigInteger.ZERO && ownOutputCoins > BigInteger.ZERO &&
+                    decodedOutputs.all { it.isOwnDerivedAddress || it.address.isBlank() } ->
+                    WalletTxActionType.SELF_TRANSFER
+                ownAddressToPathMap.isNotEmpty() && netMlDeltaAtoms < BigInteger.ZERO -> WalletTxActionType.SENT
+                ownAddressToPathMap.isNotEmpty() && netMlDeltaAtoms > BigInteger.ZERO -> WalletTxActionType.RECEIVED
+                else -> WalletTxActionType.ON_CHAIN_CONTRACT
+            }
+
+            val stakingMeta = if (hasCreateDelegation || hasDelegateStaking || hasWithdrawDelegation) {
+                DecodedStakingTxMeta(
+                    poolId = stakingPoolId,
+                    delegationId = stakingDelegationId,
+                    actionSummary = when {
+                        hasWithdrawDelegation -> "Withdraw From Delegation (LockThenTransfer Maturity Lock)"
+                        hasCreateDelegation && hasDelegateStaking -> "Create Delegation & Delegate Stake"
+                        hasCreateDelegation -> "Create Delegation ID (mdelg1)"
+                        else -> "Delegate ML Stake to Pool"
+                    },
+                    maturityLockNote = if (hasWithdrawDelegation) {
+                        "~7,200 blocks (~10 days) consensus maturity cooldown before funds become spendable"
+                    } else ""
+                )
+            } else null
+
+            val dexMeta = if (hasCreateOrder || hasFillOrder || hasConcludeOrder) {
+                DecodedDexTxMeta(
+                    orderId = dexOrderId,
+                    actionSummary = when {
+                        hasCreateOrder -> "Create Native DEX Limit Order"
+                        hasFillOrder -> "Fill Native DEX Order"
+                        else -> "Conclude / Cancel Native DEX Order"
+                    },
+                    giveAssetLabel = dexGiveLabel,
+                    askAssetLabel = dexAskLabel
+                )
+            } else null
+
+            val counterparty = when {
+                stakingPoolId.isNotBlank() -> stakingPoolId
+                stakingDelegationId.isNotBlank() -> stakingDelegationId
+                dexOrderId.isNotBlank() -> dexOrderId
+                firstExternalAddr.isNotBlank() -> firstExternalAddr
+                else -> decodedOutputs.firstOrNull { it.address.isNotBlank() }?.address.orEmpty()
+            }
+
+            val userPaidFeeAtoms = if (ownAddressToPathMap.isNotEmpty() &&
+                ownInputCoins == BigInteger.ZERO &&
+                decodedInputs.none { it.isOwnDerivedAddress } &&
+                !hasWithdrawDelegation &&
+                !hasConcludeOrder
+            ) {
+                BigInteger.ZERO
+            } else {
+                computedFeeAtoms
+            }
+
+            return TransactionDetailRecord(
+                txId = cleanTxId,
+                status = status,
+                confirmations = confirmations,
+                blockHeight = blockHeight,
+                blockId = blockId,
+                timestampMs = timestampMs,
+                actionType = actionType,
+                netMlDeltaAtoms = netMlDeltaAtoms,
+                feeAtoms = userPaidFeeAtoms,
+                counterpartyPrimary = counterparty,
+                tokenDeltas = tokenDeltas,
+                inputs = decodedInputs,
+                outputs = decodedOutputs,
+                stakingMeta = stakingMeta,
+                dexMeta = dexMeta
+            )
+        }
+
+        /**
+         * Builds a live `MEMPOOL` transaction record when `/api/v2/stream` emits a `tx_seen`
+         * event involving one of the user's derived HD `0/i` or `1/i` addresses.
+         */
+        fun fromMempoolTxIfRelevant(
+            txId: String,
+            involvedAddresses: List<String>,
+            totalOutputMl: Double,
+            hasHtlc: Boolean = false,
+            hasDexOrder: Boolean = false,
+            hasStaking: Boolean = false,
+            receivedAtMs: Long = System.currentTimeMillis(),
+            ownAddressToPathMap: Map<String, String>
+        ): TransactionDetailRecord? {
+            if (ownAddressToPathMap.isEmpty()) return null
+            val matchedAddrs = involvedAddresses.filter { it.lowercase() in ownAddressToPathMap }
+            if (matchedAddrs.isEmpty()) return null
+            val amountAtoms = BigDecimal.valueOf(totalOutputMl.coerceAtLeast(0.0))
+                .multiply(ATOMS_PER_ML)
+                .toBigInteger()
+            val actionType = when {
+                hasHtlc -> WalletTxActionType.HTLC_ATOMIC_SWAP
+                hasDexOrder -> WalletTxActionType.DEX_ORDER_FILL
+                hasStaking -> WalletTxActionType.STAKED_DELEGATION
+                else -> WalletTxActionType.RECEIVED
+            }
+            val counterparty = involvedAddresses
+                .firstOrNull { it.lowercase() !in ownAddressToPathMap }
+                ?: matchedAddrs.first()
+            return TransactionDetailRecord(
+                txId = txId.lowercase(),
+                status = WalletTxConfirmationStatus.MEMPOOL,
+                confirmations = 0L,
+                blockHeight = null,
+                blockId = null,
+                timestampMs = receivedAtMs,
+                actionType = actionType,
+                netMlDeltaAtoms = amountAtoms,
+                feeAtoms = BigInteger.ZERO,
+                counterpartyPrimary = counterparty,
+                memoOrNote = "Detected live in Mintlayer Mempool SSE — awaiting block confirmation"
+            )
+        }
+
+        /**
+         * Merges confirmed & pending records deduplicating by `txId` (confirmed always wins over
+         * `MEMPOOL` with the same `txId`), sorting `MEMPOOL` entries at the top followed by newest confirmed.
+         */
+        fun mergeAndSortRecords(
+            primary: List<TransactionDetailRecord>,
+            secondary: List<TransactionDetailRecord>
+        ): List<TransactionDetailRecord> {
+            val byId = LinkedHashMap<String, TransactionDetailRecord>()
+            for (item in secondary + primary) {
+                val key = item.txId.trim().lowercase()
+                if (key.isBlank()) continue
+                val existing = byId[key]
+                if (existing == null ||
+                    (existing.status == WalletTxConfirmationStatus.MEMPOOL && item.status == WalletTxConfirmationStatus.CONFIRMED) ||
+                    (existing.inputs.isEmpty() && item.inputs.isNotEmpty())
+                ) {
+                    byId[key] = item
+                }
+            }
+            return byId.values.sortedWith(
+                compareBy<TransactionDetailRecord> { it.status != WalletTxConfirmationStatus.MEMPOOL }
+                    .thenByDescending { it.timestampMs }
+                    .thenByDescending { it.blockHeight ?: 0L }
+            )
+        }
+
+        private fun parseAtoms(obj: JSONObject?, raw: Any?, decimals: Int = 11): BigInteger {
+            val scale = BigDecimal.TEN.pow(decimals.coerceIn(0, 18))
+            if (obj != null) {
+                obj.optCleanString("atoms").toBigIntegerOrNull()?.let { return it.max(BigInteger.ZERO) }
+                obj.optCleanString("decimal").toBigDecimalOrNull()?.let { dec ->
+                    if (dec < BigDecimal.ZERO) return BigInteger.ZERO
+                    return dec.multiply(scale).setScale(0, RoundingMode.DOWN).toBigInteger().max(BigInteger.ZERO)
+                }
+            }
+            val s = raw?.toString()?.trim().orEmpty()
+            s.toBigIntegerOrNull()?.let { return it.max(BigInteger.ZERO) }
+            s.toBigDecimalOrNull()?.let { dec ->
+                if (dec < BigDecimal.ZERO) return BigInteger.ZERO
+                return dec.multiply(scale).setScale(0, RoundingMode.DOWN).toBigInteger().max(BigInteger.ZERO)
+            }
+            return BigInteger.ZERO
+        }
+
+        private fun extractLockSummary(lockObj: JSONObject?): String? {
+            if (lockObj == null) return null
+            val type = lockObj.optString("type", "").trim()
+            val content = lockObj.opt("content")?.toString()?.trim().orEmpty()
+            if (type.isBlank()) return null
+            return when {
+                type.contains("ForBlockCount", ignoreCase = true) -> "Locked for $content blocks"
+                type.contains("UntilHeight", ignoreCase = true) -> "Locked until block #$content"
+                type.contains("ForSeconds", ignoreCase = true) -> "Locked for ${content}s"
+                type.contains("UntilTime", ignoreCase = true) -> {
+                    val epochSec = lockObj.optJSONObject("content")?.optLong("timestamp", -1L)?.takeIf { it > 0L }
+                        ?: content.toLongOrNull()?.takeIf { it > 0L }
+                    if (epochSec != null) {
+                        "Timelocked until ${MintlayerHtlcSwapEngine.formatRfc3339UtcTimestamp(epochSec)}"
+                    } else {
+                        "Timelocked ($content)"
+                    }
+                }
+                else -> type
+            }
+        }
+
+        private fun summarizeOrderSide(
+            sideObj: JSONObject?,
+            tokenHoldingsById: Map<String, WalletAssetHolding> = emptyMap()
+        ): String {
+            if (sideObj == null) return ""
+            val type = sideObj.optString("type", "Coin")
+            val amtObj = sideObj.optJSONObject("amount")
+            val isCoin = type.equals("Coin", ignoreCase = true)
+            val tid = sideObj.optCleanString("token_id")
+            val meta = if (!isCoin && tid.isNotBlank()) tokenHoldingsById[tid.lowercase()] else null
+            val decs = if (isCoin) 11 else (meta?.decimals ?: 11)
+            val amt = amtObj?.optCleanString("decimal")?.takeIf { it.isNotBlank() }
+                ?: amtObj?.optCleanString("atoms")?.toBigIntegerOrNull()?.let {
+                    WalletAssetHolding.formatAtomsWithDecimals(it.max(BigInteger.ZERO), decs)
+                }.orEmpty()
+            return if (isCoin) {
+                "$amt ML".trim()
+            } else {
+                val sym = meta?.symbol?.takeIf { it.isNotBlank() } ?: tid.take(10)
+                "$amt $sym".trim()
+            }
+        }
+    }
+}
