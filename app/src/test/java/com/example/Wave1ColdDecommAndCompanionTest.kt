@@ -373,7 +373,8 @@ class Wave1ColdDecommAndCompanionTest {
         val cfg = PoolOpsPairingConfig(
             nodeId = "desktop-1",
             label = "Home Staker",
-            baseUrl = "https://staker.tail1234.ts.net:3001"
+            baseUrl = "https://staker.tail1234.ts.net:3001",
+            certFingerprintSha256 = "b".repeat(64)
         )
         val res = client.broadcastSignedColdDecommission(
             config = cfg,

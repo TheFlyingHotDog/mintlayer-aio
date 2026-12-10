@@ -689,12 +689,16 @@ fun PoolOpsMonitorHost(
     }
 
     if (showPairingDialog) {
+        var isManualPairBusy by remember { mutableStateOf(false) }
         PoolOpsPairingDialog(
             initialPairingUri = "",
+            isPairingBusy = isManualPairBusy,
             onDismiss = {
                 showPairingDialog = false
             },
             onConfirmPair = { baseUrl, token, nodeId, label, fp, allowPrivateHttp ->
+                if (isManualPairBusy) return@PoolOpsPairingDialog
+                isManualPairBusy = true
                 viewModel.pairPoolOpsManual(
                     baseUrl = baseUrl,
                     bearerToken = token,
@@ -703,6 +707,7 @@ fun PoolOpsMonitorHost(
                     certFingerprintSha256 = fp,
                     allowPrivateHttp = allowPrivateHttp
                 ) { res ->
+                    isManualPairBusy = false
                     res.onSuccess { paired ->
                         showPairingDialog = false
                         Toast.makeText(context, "Paired with ${paired.label}", Toast.LENGTH_SHORT).show()
@@ -869,13 +874,17 @@ fun PoolOpsGlobalDialogsHost(
     val pendingColdDecommFromExternal by viewModel.pendingColdDecommFromExternalOrigin.collectAsState()
 
     if (!pendingUri.isNullOrBlank()) {
+        var isManualPairBusy by remember(pendingUri) { mutableStateOf(false) }
         PoolOpsPairingDialog(
             initialPairingUri = pendingUri.orEmpty(),
             isExternalUntrustedOrigin = pendingPairFromExternal,
+            isPairingBusy = isManualPairBusy,
             onDismiss = {
                 viewModel.clearPendingPoolOpsPairUri()
             },
             onConfirmPair = { baseUrl, token, nodeId, label, fp, allowPrivateHttp ->
+                if (isManualPairBusy) return@PoolOpsPairingDialog
+                isManualPairBusy = true
                 viewModel.pairPoolOpsManual(
                     baseUrl = baseUrl,
                     bearerToken = token,
@@ -884,6 +893,7 @@ fun PoolOpsGlobalDialogsHost(
                     certFingerprintSha256 = fp,
                     allowPrivateHttp = allowPrivateHttp
                 ) { res ->
+                    isManualPairBusy = false
                     res.onSuccess { paired ->
                         viewModel.clearPendingPoolOpsPairUri()
                         Toast.makeText(context, "Paired with ${paired.label}", Toast.LENGTH_SHORT).show()
@@ -2009,6 +2019,7 @@ private enum class PoolOpsPairMode(val label: String) {
 internal fun PoolOpsPairingDialog(
     initialPairingUri: String,
     isExternalUntrustedOrigin: Boolean = false,
+    isPairingBusy: Boolean = false,
     onDismiss: () -> Unit,
     onConfirmPair: (
         baseUrl: String,
@@ -2168,12 +2179,13 @@ internal fun PoolOpsPairingDialog(
         }
     }
 
+    val pairingBusy = isExchangingCode || isPairingBusy
     AlertDialog(
-        onDismissRequest = { if (!isExchangingCode) onDismiss() },
+        onDismissRequest = { if (!pairingBusy) onDismiss() },
         properties = DialogProperties(
             securePolicy = SecureFlagPolicy.SecureOn,
-            dismissOnBackPress = !isExchangingCode,
-            dismissOnClickOutside = !isExchangingCode
+            dismissOnBackPress = !pairingBusy,
+            dismissOnClickOutside = !pairingBusy
         ),
         containerColor = SurfaceDark,
         title = {
@@ -2560,13 +2572,14 @@ internal fun PoolOpsPairingDialog(
         },
         confirmButton = {
             val originApproved = !isExternalUntrustedOrigin || externalOriginConfirmed
-            val canPair = originApproved && when (mode) {
+            val canPair = !pairingBusy && originApproved && when (mode) {
                 PoolOpsPairMode.QR_OR_URI -> parsedUriResult?.isSuccess == true && pairingPolicyResult?.isSuccess == true
-                PoolOpsPairMode.WIFI_CODE -> !isExchangingCode && sixDigitCode.length == 6 && pairingPolicyResult?.isSuccess == true
+                PoolOpsPairMode.WIFI_CODE -> sixDigitCode.length == 6 && pairingPolicyResult?.isSuccess == true
                 PoolOpsPairMode.MANUAL -> pairingPolicyResult?.isSuccess == true && token.trim().isNotEmpty() && nodeId.trim().isNotEmpty()
             }
             Button(
                 onClick = {
+                    if (pairingBusy) return@Button
                     when (mode) {
                         PoolOpsPairMode.QR_OR_URI -> {
                             val p = parsedUriResult?.getOrNull() ?: return@Button
@@ -2588,13 +2601,13 @@ internal fun PoolOpsPairingDialog(
                 modifier = Modifier.testTag("poolops_confirm_pair_btn")
             ) {
                 Text(
-                    text = if (isExchangingCode) "Pairing…" else "Pair Node",
+                    text = if (pairingBusy) "Pairing…" else "Pair Node",
                     fontWeight = FontWeight.Bold
                 )
             }
         },
         dismissButton = {
-            TextButton(onClick = { if (!isExchangingCode) onDismiss() }, enabled = !isExchangingCode) {
+            TextButton(onClick = { if (!pairingBusy) onDismiss() }, enabled = !pairingBusy) {
                 Text("Cancel", color = TextMuted)
             }
         }

@@ -35,7 +35,7 @@ android {
       val signingPropsFile = File(System.getProperty("user.home"), ".mintlayer-aio/signing.properties")
       if (signingPropsFile.isFile) {
         signingPropsFile.readLines(Charsets.UTF_8).forEach { rawLine ->
-          val line = rawLine.trim()
+          val line = rawLine.removePrefix("\uFEFF").trim()
           if (line.isNotEmpty() && !line.startsWith("#")) {
             val eqIdx = line.indexOf('=')
             if (eqIdx > 0) {
@@ -77,7 +77,10 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
-      signingConfig = signingConfigs.getByName("debugConfig")
+      val localDebugKeystore = file("${rootDir}/debug.keystore")
+      if (localDebugKeystore.isFile) {
+        signingConfig = signingConfigs.getByName("debugConfig")
+      }
     }
   }
   compileOptions {

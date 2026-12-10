@@ -458,17 +458,25 @@ object PoolOpsTransportGuard {
         )
     }
 
+    private val TAILSCALE_MAGIC_DNS_REGEX = Regex("^[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.ts\\.net$")
+
     /**
-     * Returns true when [baseUrl] targets a LAN/private/Tailscale/loopback IP literal or `.local`/`.lan`
-     * host that serves a self-signed TLS certificate and therefore MUST be pinned by SHA-256 leaf fingerprint.
-     * Tailscale MagicDNS (`https://<host>.ts.net`) uses CA-signed TLS certificates and does not require a pin
-     * (though an explicit `fp` is still enforced when provided).
+     * Returns true when [baseUrl] targets a LAN/private/Tailscale/loopback IP literal, `.local`/`.lan`,
+     * or custom-port Tailscale host (e.g. `https://<host>.ts.net:3001`) that serves a self-signed TLS
+     * certificate and therefore MUST be pinned by SHA-256 leaf fingerprint.
+     * Only CA-signed Tailscale Serve endpoints (`https://<host>.ts.net` on default port `443`) bypass
+     * mandatory pinning (though an explicit `fp` is still enforced when provided).
      */
     fun requiresCertPin(baseUrl: String): Boolean {
         val parsed = runCatching { URI(baseUrl.trim()) }.getOrNull() ?: return true
+        val scheme = parsed.scheme?.lowercase(Locale.US).orEmpty()
         val host = parsed.host?.trim()?.removeSurrounding("[", "]")?.lowercase(Locale.US).orEmpty()
         if (host.isEmpty()) return true
-        if (host.endsWith(".ts.net")) return false
+        val isTailscaleCaServe = scheme == "https" &&
+            TAILSCALE_MAGIC_DNS_REGEX.matches(host) &&
+            (parsed.port == -1 || parsed.port == 443)
+        if (isTailscaleCaServe) return false
+        if (host.endsWith(".ts.net")) return true
         if (isIpv4Literal(host) || host.contains(':')) return true
         return isPrivateOrTailscaleHost(host)
     }

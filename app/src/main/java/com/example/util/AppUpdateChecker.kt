@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import com.example.BuildConfig
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -232,7 +233,7 @@ object AppUpdateChecker {
         supportedAbis: Array<String> = Build.SUPPORTED_ABIS ?: emptyArray()
     ): String? {
         for (rawAbi in supportedAbis) {
-            val normalized = rawAbi.trim().lowercase()
+            val normalized = rawAbi.trim().lowercase(Locale.ROOT)
             val match = SUPPORTED_RELEASE_APK_ABIS.firstOrNull { it == normalized }
             if (match != null) return match
         }

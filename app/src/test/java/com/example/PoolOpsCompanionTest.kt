@@ -89,12 +89,16 @@ class PoolOpsCompanionTest {
             assertFalse("Cleartext HTTP must be blocked: $blockedHttp", res.isValid)
         }
 
-        // LAN / private-IP HTTPS requires a 64-hex SHA-256 cert fingerprint; Tailscale MagicDNS (*.ts.net) allows optional pin
+        // LAN / private-IP & custom-port *.ts.net:3001 HTTPS require a 64-hex SHA-256 cert fingerprint;
+        // only CA-signed Tailscale Serve (https://*.ts.net on default port 443) allows an optional pin.
         assertTrue(PoolOpsTransportGuard.validatePairingConfig("https://192.168.1.42:3001", "").isFailure)
         assertTrue(PoolOpsTransportGuard.validatePairingConfig("https://192.168.1.42:3001", validPin).isSuccess)
         assertTrue(PoolOpsTransportGuard.validatePairingConfig("https://100.92.14.8:3001", "").isFailure)
         assertTrue(PoolOpsTransportGuard.validatePairingConfig("https://100.92.14.8:3001", validPin).isSuccess)
-        assertTrue(PoolOpsTransportGuard.validatePairingConfig("https://staker.tail1234.ts.net:3001", "").isSuccess)
+        assertTrue(PoolOpsTransportGuard.validatePairingConfig("https://staker.tail1234.ts.net:3001", "").isFailure)
+        assertTrue(PoolOpsTransportGuard.validatePairingConfig("https://staker.tail1234.ts.net:3001", validPin).isSuccess)
+        assertTrue(PoolOpsTransportGuard.validatePairingConfig("https://staker.tail1234.ts.net", "").isSuccess)
+        assertTrue(PoolOpsTransportGuard.validatePairingConfig("https://staker.tail1234.ts.net:443", "").isSuccess)
     }
 
     @Test

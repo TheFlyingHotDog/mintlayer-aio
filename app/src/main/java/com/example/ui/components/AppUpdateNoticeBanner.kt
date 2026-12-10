@@ -78,11 +78,6 @@ fun AppUpdateNoticeBanner(
 ) {
     val safeUrl = AppUpdateChecker.sanitizeReleaseUrl(notice.releaseUrl)
     val cleanAbi = deviceAbi?.trim()?.takeIf { it.isNotEmpty() }
-    val installedSubtitle = if (cleanAbi != null) {
-        "Installed: ${notice.installedVersion} · Device ABI: $cleanAbi"
-    } else {
-        "Installed: ${notice.installedVersion}"
-    }
 
     Surface(
         modifier = modifier
@@ -131,7 +126,7 @@ fun AppUpdateNoticeBanner(
                         modifier = Modifier.testTag("app_update_banner_title")
                     )
                     Text(
-                        text = installedSubtitle,
+                        text = "Installed: ${notice.installedVersion}",
                         color = TextSecondary,
                         fontFamily = RobotoMonoFontFamily,
                         fontWeight = FontWeight.Medium,
@@ -140,6 +135,18 @@ fun AppUpdateNoticeBanner(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.testTag("app_update_banner_installed")
                     )
+                    if (cleanAbi != null) {
+                        Text(
+                            text = "Device ABI: $cleanAbi",
+                            color = NeonCyan,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 10.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("app_update_banner_abi")
+                        )
+                    }
                 }
 
                 Box(

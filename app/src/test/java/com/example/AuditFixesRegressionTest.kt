@@ -257,6 +257,7 @@ class AuditFixesRegressionTest {
     @Test
     fun appUpdateChecker_resolvesRecommendedApkAbiAndBannerDisplaysIt() {
         assertEquals("arm64-v8a", AppUpdateChecker.resolveRecommendedApkAbi(arrayOf("arm64-v8a", "armeabi-v7a")))
+        assertEquals("arm64-v8a", AppUpdateChecker.resolveRecommendedApkAbi(arrayOf(" ARM64-V8A ")))
         assertEquals("armeabi-v7a", AppUpdateChecker.resolveRecommendedApkAbi(arrayOf("armeabi-v7a", "armeabi")))
         assertEquals("arm64-v8a", AppUpdateChecker.resolveRecommendedApkAbi(arrayOf("x86_64", "arm64-v8a")))
         assertEquals("armeabi-v7a", AppUpdateChecker.resolveRecommendedApkAbi(arrayOf("x86", "armeabi-v7a")))
@@ -280,7 +281,31 @@ class AuditFixesRegressionTest {
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("app_update_banner_installed").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Installed: v2.1.5 · Device ABI: arm64-v8a").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Installed: v2.1.5").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("app_update_banner_abi").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Device ABI: arm64-v8a").assertIsDisplayed()
+    }
+
+    @Test
+    fun appUpdateNoticeBanner_hidesAbiRowWhenDeviceAbiIsNull() {
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                AppUpdateNoticeBanner(
+                    notice = AppUpdateNotice(
+                        latestVersionTag = "v2.2.0",
+                        installedVersion = "v2.1.5",
+                        summary = "Smaller per-ABI APKs",
+                        releaseUrl = "https://github.com/TheFlyingHotDog/mintlayer-aio/releases/tag/v2.2.0"
+                    ),
+                    onOpenRelease = {},
+                    onDismiss = {},
+                    deviceAbi = null
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Installed: v2.1.5").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("app_update_banner_abi").assertDoesNotExist()
     }
 
     // ───────────────────────────────────────────────────────────────────────────
