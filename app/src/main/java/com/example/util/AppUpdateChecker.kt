@@ -345,7 +345,7 @@ object AppUpdateChecker {
                 val request = Request.Builder()
                     .url(RELEASES_API_URL)
                     .header("Accept", "application/vnd.github+json")
-                    .header("User-Agent", "Mintlayer-AIO-Android/${installedVersion.ifEmpty { "2.1.5" }}")
+                    .header("User-Agent", "Mintlayer-AIO-Android/${installedVersion.ifEmpty { "2.1.6" }}")
                     .get()
                     .build()
 

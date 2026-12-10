@@ -483,7 +483,7 @@ class PoolOpsCompanionClient(
 
     companion object {
         const val API_PREFIX = "/api/poolops/v1"
-        const val CLIENT_HEADER_VALUE = "mintlayer-aio-android/2.1.5"
+        const val CLIENT_HEADER_VALUE = "mintlayer-aio-android/2.1.6"
         const val DECOMMISSION_NONCE_HEADER = "X-PoolOps-Decommission-Nonce"
         const val MAX_REST_BODY_BYTES = 2 * 1024 * 1024
         const val MAX_SSE_EVENT_BYTES = 256 * 1024

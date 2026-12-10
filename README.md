@@ -11,7 +11,7 @@
 Ready-to-install signed APKs are published on the [**Releases**](https://github.com/TheFlyingHotDog/mintlayer-aio/releases) page — never trust APKs forwarded without matching checksums.
 
 1. Open the latest release under [**Releases**](https://github.com/TheFlyingHotDog/mintlayer-aio/releases).
-2. Download the `.apk` file matching your device ABI (e.g. `Mintlayer-AIO-v2.1.5-arm64-v8a-Mainnet.apk` for modern 64-bit Android devices, or `armeabi-v7a` for legacy 32-bit devices) and `SHA256SUMS.txt`.
+2. Download the `.apk` file matching your device ABI (e.g. `Mintlayer-AIO-v2.1.6-arm64-v8a-Mainnet.apk` for modern 64-bit Android devices, or `armeabi-v7a` for legacy 32-bit devices) and `SHA256SUMS.txt`.
 3. Verify the SHA-256 checksum matches `SHA256SUMS.txt` before installing on Android (Android 7.0 / API 24+ required; 16 KB page-size compliant for Android 15/16).
 
 ---

@@ -1,6 +1,6 @@
 # Mintlayer AIO ↔ ML-PoolOps Interoperability Contract (`v1`)
 
-> **Purpose**: Define the versioned interoperability contract between **`ML-PoolOps`** (v1.4.7+ Windows desktop node & staking-pool operations console) and **`Mintlayer AIO`** (`com.aistudio.mlsurveillance.qwnxkr`, v2.1.5+ Android mobile app) so operators can monitor their Mintlayer Core nodes, staking pools, delegations, Core 1.5 upgrade readiness, and cold-decommission workflows while away from home — while keeping Mintlayer AIO 100% self-sufficient for standalone users who do not run `ML-PoolOps`.
+> **Purpose**: Define the versioned interoperability contract between **`ML-PoolOps`** (v1.4.8+ Windows desktop node & staking-pool operations console) and **`Mintlayer AIO`** (`com.aistudio.mlsurveillance.qwnxkr`, v2.1.6+ Android mobile app) so operators can monitor their Mintlayer Core nodes, staking pools, delegations, Core 1.5 upgrade readiness, and cold-decommission workflows while away from home — while keeping Mintlayer AIO 100% self-sufficient for standalone users who do not run `ML-PoolOps`.
 
 ---
 
@@ -72,7 +72,7 @@ Mintlayer AIO exchanges either the QR bootstrap token (`{"bootstrap_token": "mlp
 Every authenticated request from Mintlayer AIO sends:
 ```http
 Authorization: Bearer <mlpo_live_token>
-X-PoolOps-Client: mintlayer-aio-android/2.1.5
+X-PoolOps-Client: mintlayer-aio-android/2.1.6
 Accept: application/json
 ```
 *(No `Origin` header is sent.)*
@@ -93,7 +93,7 @@ Polled every 15–30s (and surfaced in the mobile API Heartbeat Dashboard, Pool 
   "node_id": "home-staker-01",
   "network": "mainnet",
   "node_version": "mintlayer-core v1.5.0 (RBB Lab Official)",
-  "poolops_version": "v1.4.7",
+  "poolops_version": "v1.4.8",
   "sync": {
     "is_synced": true,
     "sync_progress_pct": 100.0,
@@ -310,7 +310,7 @@ mintlayeraio://sign-cold-decommission?v=1&pool_id=mpool1q...&output_address=mtc1
 *(Legacy alias `mlsurveillance://sign-cold-decommission?...` is also registered in `AndroidManifest.xml` without `CATEGORY_BROWSABLE`.)*
 
 - Mintlayer AIO opens the **Cold Decommission Sign & Broadcast** dialog, decodes `unsigned_hex` on-device via `mintlayer-wallet-bindings`, verifies single pool input, single `LockThenTransfer` Coin output anchored to the isolated **Cold Decommission Vault** HD addresses, `7,200`-block unbonding lock, and bounded fee, authenticates with hardware-backed `BiometricPrompt`, signs on-device, and POSTs to `POST /api/poolops/v1/cold-decommission/broadcast`:
-  - **Headers:** `Authorization: Bearer <mlpo_live_token>`, `X-PoolOps-Client: mintlayer-aio-android/2.1.5`, `X-PoolOps-Decommission-Nonce: <nonce>`, `Content-Type: application/json; charset=utf-8`
+  - **Headers:** `Authorization: Bearer <mlpo_live_token>`, `X-PoolOps-Client: mintlayer-aio-android/2.1.6`, `X-PoolOps-Decommission-Nonce: <nonce>`, `Content-Type: application/json; charset=utf-8`
   - **Request Body:** `{ "signed_tx_hex": "<hex>", "signedTxHex": "<hex>", "pool_id": "mpool1q...", "expectedPoolId": "mpool1q...", "broadcast_nonce": "<nonce>" }`
   - **Response (`200 OK`):** `{ "schema_version": 1, "ok": true, "txId": "<tx_hash>", "result": <rpc_result> }`
   - **Direct Fallback:** If `ML-PoolOps` is offline or unpaired, the operator can broadcast the signed transaction directly to Mintlayer Mainnet API v2 (`POST /api/v2/transaction`).
@@ -344,7 +344,7 @@ When Mintlayer AIO is paired with `ML-PoolOps` AND running its standalone Mintla
 
 ---
 
-## 6. Implementation Status (`ML-PoolOps` v1.4.7 & `Mintlayer AIO` v2.1.5+)
+## 6. Implementation Status (`ML-PoolOps` v1.4.8 & `Mintlayer AIO` v2.1.6+)
 
 - **Shipped in `ML-PoolOps` (`src/server/companionInterop.ts`, `build/installer.nsh`)**:
   - Dedicated TLS 1.3 companion HTTPS listener (`TCP 3001`), UDP LAN discovery responder (`UDP 41235`), scoped NSIS firewall rules (`TCP 3031`, `TCP 3001`, `UDP 41235` on `private,domain`).
