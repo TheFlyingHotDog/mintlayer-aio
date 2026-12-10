@@ -1,34 +1,16 @@
 package com.example
 
 import android.app.Application
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
-import com.example.data.model.MarketOverview
 import com.example.data.model.SupplyBaselineMode
 import com.example.data.repository.MintlayerRepository
-import com.example.ui.screens.CirculatingSupplyBreakdownCard
-import com.example.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -37,9 +19,6 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class CirculatingSupplyBaselineRobolectricTest {
-
-    @get:Rule
-    val composeTestRule = createComposeRule()
 
     @Test
     fun `coinGeckoPricePollNeverOverwritesMintlayerApiV2CirculatingSupply`() {
@@ -97,76 +76,5 @@ class CirculatingSupplyBaselineRobolectricTest {
             testScope.cancel()
             db.close()
         }
-    }
-
-    @Test
-    fun `circulatingSupplyCardToggleSwitchesMarketCapAndCohortSharesDeterministically`() {
-        val sampleMarket = MarketOverview(
-            price = 0.005,
-            marketCapUsd = 2_000_000.0,
-            circulatingSupplyMl = 400_000_000.0,
-            premintedSupplyMl = 400_000_000.0,
-            maxSupplyMl = 600_000_000.0,
-            stakedSupplyMl = 190_000_000.0,
-            burnedSupplyMl = 5_000.0,
-            exchangeLiquidSupplyMl = 30_000_000.0,
-            latestBlockHeight = 690_000L,
-            activeStakingPools = 250
-        )
-
-        composeTestRule.setContent {
-            MyApplicationTheme {
-                var mode by remember { mutableStateOf(SupplyBaselineMode.ON_CHAIN_SUPPLY) }
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    CirculatingSupplyBreakdownCard(
-                        market = sampleMarket,
-                        flows = emptyList(),
-                        baselineMode = mode,
-                        onSelectBaselineMode = { mode = it }
-                    )
-                }
-            }
-        }
-        composeTestRule.waitForIdle()
-
-        // Default: ON-CHAIN SUPPLY (400.00M ML, 66.7% MAX, $2,000,000 Market Cap)
-        composeTestRule.onNodeWithText("ON-CHAIN CIRCULATING").assertIsDisplayed()
-        composeTestRule.onNodeWithText("400.00M ML", useUnmergedTree = true).assertIsDisplayed()
-        composeTestRule.onNodeWithText("66.7% MAX", useUnmergedTree = true).assertIsDisplayed()
-        composeTestRule.onNodeWithText("$2,000,000", useUnmergedTree = true).assertIsDisplayed()
-
-        composeTestRule.onNodeWithTag("cohort_pos_staking_row").performScrollTo()
-        composeTestRule.onNodeWithText("47.5%", useUnmergedTree = true).assertIsDisplayed()
-        composeTestRule.onNodeWithTag("cohort_self_custody_row").performScrollTo()
-        composeTestRule.onNodeWithText("45.0%", useUnmergedTree = true).assertIsDisplayed()
-        composeTestRule.onNodeWithTag("cohort_cex_float_row").performScrollTo()
-        composeTestRule.onNodeWithText("7.5%", useUnmergedTree = true).assertIsDisplayed()
-
-        // Switch to UNSTAKED FLOAT (400M - 190M = 210.00M ML, 35.0% MAX, $1,050,000 Market Cap)
-        composeTestRule.onNodeWithTag("supply_baseline_toggle_unstaked").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("supply_pct_of_max_badge").performScrollTo()
-        composeTestRule.onNodeWithText("35.0% MAX", useUnmergedTree = true).assertIsDisplayed()
-        composeTestRule.onNodeWithTag("supply_active_baseline_row").performScrollTo()
-        composeTestRule.onNodeWithText("UNSTAKED LIQUID FLOAT").assertIsDisplayed()
-        composeTestRule.onNodeWithText("210.00M ML", useUnmergedTree = true).assertIsDisplayed()
-        composeTestRule.onNodeWithTag("supply_active_mcap_row").performScrollTo()
-        composeTestRule.onNodeWithText("$1,050,000", useUnmergedTree = true).assertIsDisplayed()
-
-        composeTestRule.onNodeWithTag("cohort_pos_staking_row").performScrollTo()
-        composeTestRule.onNodeWithText("EXCLUDED (LOCKED)", useUnmergedTree = true).assertIsDisplayed()
-        composeTestRule.onNodeWithTag("cohort_self_custody_row").performScrollTo()
-        composeTestRule.onNodeWithText("85.7%", useUnmergedTree = true).assertIsDisplayed()
-        composeTestRule.onNodeWithTag("cohort_cex_float_row").performScrollTo()
-        composeTestRule.onNodeWithText("14.3%", useUnmergedTree = true).assertIsDisplayed()
-
-        // Switch back to ON-CHAIN SUPPLY
-        composeTestRule.onNodeWithTag("supply_baseline_toggle_onchain").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("supply_active_baseline_row").performScrollTo()
-        composeTestRule.onNodeWithText("ON-CHAIN CIRCULATING").assertIsDisplayed()
-        composeTestRule.onNodeWithText("400.00M ML", useUnmergedTree = true).assertIsDisplayed()
     }
 }

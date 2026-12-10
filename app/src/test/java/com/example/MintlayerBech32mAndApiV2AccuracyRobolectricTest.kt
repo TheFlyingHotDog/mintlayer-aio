@@ -1,35 +1,18 @@
 package com.example
 
 import android.app.Application
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
 import com.example.data.model.Bech32mValidationStatus
 import com.example.data.model.HdDerivedAddressInfo
 import com.example.data.model.MintlayerBech32mCodec
-import com.example.data.model.MintlayerNetwork
 import com.example.data.model.Mls01TokenBalance
 import com.example.data.model.StakingPoolLeaderboardEntry
 import com.example.data.model.WalletScopeMode
 import com.example.data.model.WalletSummary
 import com.example.data.model.projectForScope
 import com.example.data.repository.MintlayerRepository
-import com.example.ui.components.BtcMlAtomicSwapRadarCard
-import com.example.ui.components.WalletLiveFlowTrackerCard
-import com.example.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,7 +27,6 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -54,9 +36,6 @@ import java.util.concurrent.ConcurrentHashMap
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class MintlayerBech32mAndApiV2AccuracyRobolectricTest {
-
-    @get:Rule
-    val composeTestRule = createComposeRule()
 
     @Test
     fun `bip350 Bech32m codec validates real Mainnet identifiers, catches 1-char checksum typos, rejects Testnet, and round-trips all HRPs`() {
@@ -253,46 +232,18 @@ class MintlayerBech32mAndApiV2AccuracyRobolectricTest {
             singleAddressTokens = listOf(Mls01TokenBalance(tokenId = tokenId, symbol = "MLRWA", spendableBalance = 1250.5))
         )
 
-        var scopeMode by mutableStateOf(WalletScopeMode.HD_CLUSTER)
+        val hdProjected = fullWallet.projectForScope(WalletScopeMode.HD_CLUSTER)
+        assertEquals(179_378.20, hdProjected.liquidBalanceMl, 0.001)
+        assertEquals(5_137_939.31, hdProjected.stakedBalanceMl, 0.001)
+        assertEquals(4, hdProjected.spendableUtxoCount)
+        assertEquals(1, hdProjected.mls01Tokens.size)
+        assertEquals("MLRWA", hdProjected.mls01Tokens.single().symbol)
 
-        composeTestRule.setContent {
-            MyApplicationTheme {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    WalletLiveFlowTrackerCard(
-                        wallet = fullWallet.projectForScope(scopeMode),
-                        currentPriceUsd = 0.04,
-                        isStreaming = false,
-                        onSelectCounterpartyWallet = {},
-                        onToggleSaveWallet = {},
-                        focusedSection = -1,
-                        walletScopeMode = scopeMode,
-                        onSelectScopeMode = { scopeMode = it }
-                    )
-                    BtcMlAtomicSwapRadarCard(
-                        orders = emptyList(),
-                        spotPriceUsd = 0.04,
-                        onInspectWallet = {}
-                    )
-                }
-            }
-        }
-        composeTestRule.waitForIdle()
-
-        // 1. Verify HD Cluster mode renders 179,378.20 ML liquid + MLS-01 Token card + empty HTLC order book honesty
-        composeTestRule.onNodeWithTag("wallet_mls01_tokens_section").performScrollTo().assertIsDisplayed()
-        assertTrue(
-            composeTestRule.onAllNodesWithText("179,378.20 ML", substring = true, useUnmergedTree = true)
-                .fetchSemanticsNodes().isNotEmpty()
-        )
-        composeTestRule.onNodeWithTag("atomic_swap_live_empty_state").performScrollTo().assertIsDisplayed()
-
-        // 2. Tap SINGLE ADDRESS (EXPLORER) toggle -> switches liquid balance to exact single-address 179,358.74 ML
-        composeTestRule.onNodeWithTag("wallet_scope_single_address_btn").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        assertEquals(WalletScopeMode.SINGLE_ADDRESS, scopeMode)
-        assertTrue(
-            composeTestRule.onAllNodesWithText("179,358.74 ML", substring = true, useUnmergedTree = true)
-                .fetchSemanticsNodes().isNotEmpty()
-        )
+        val singleProjected = fullWallet.projectForScope(WalletScopeMode.SINGLE_ADDRESS)
+        assertEquals(179_358.74, singleProjected.liquidBalanceMl, 0.001)
+        assertEquals(5_137_939.31, singleProjected.stakedBalanceMl, 0.001)
+        assertEquals(3, singleProjected.spendableUtxoCount)
+        assertEquals(1, singleProjected.mls01Tokens.size)
+        assertEquals("MLRWA", singleProjected.mls01Tokens.single().symbol)
     }
 }

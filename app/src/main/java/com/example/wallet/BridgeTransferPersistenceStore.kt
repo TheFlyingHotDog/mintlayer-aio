@@ -30,21 +30,27 @@ class BridgeTransferPersistenceStore(
     private val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
     private val storeLock = Any()
 
-    fun listAll(): List<TrackedBridgeTransfer> = synchronized(storeLock) {
-        loadUnlocked().sortedByDescending { it.updatedAtMs }
+    fun hasEncryptedData(): Boolean = synchronized(storeLock) {
+        prefs.contains(KEY_BLOB_IV) || prefs.contains(KEY_BLOB_CT)
     }
+
+    fun listAllResult(): Result<List<TrackedBridgeTransfer>> = synchronized(storeLock) {
+        runCatching { loadUnlockedStrict().sortedByDescending { it.updatedAtMs } }
+    }
+
+    fun listAll(): List<TrackedBridgeTransfer> = listAllResult().getOrDefault(emptyList())
 
     fun getByUuid(requestUuid: String): TrackedBridgeTransfer? = synchronized(storeLock) {
         val clean = requestUuid.trim()
         if (clean.isEmpty()) return null
-        loadUnlocked().firstOrNull { it.requestUuid == clean }
+        runCatching { loadUnlockedStrict().firstOrNull { it.requestUuid == clean } }.getOrNull()
     }
 
     fun upsert(transfer: TrackedBridgeTransfer): Result<List<TrackedBridgeTransfer>> = synchronized(storeLock) {
         runCatching {
             val cleanUuid = transfer.requestUuid.trim()
             require(cleanUuid.isNotEmpty()) { "Bridge requestUuid cannot be blank." }
-            val current = loadUnlocked().toMutableList()
+            val current = loadUnlockedStrict().toMutableList()
             val idx = current.indexOfFirst { it.requestUuid == cleanUuid }
             val existing = if (idx >= 0) current[idx] else null
             val merged = transfer.copy(
@@ -69,7 +75,7 @@ class BridgeTransferPersistenceStore(
     fun updateFromStatus(updated: TrackedBridgeTransfer): Result<List<TrackedBridgeTransfer>> = synchronized(storeLock) {
         runCatching {
             val cleanUuid = updated.requestUuid.trim()
-            val current = loadUnlocked().toMutableList()
+            val current = loadUnlockedStrict().toMutableList()
             val idx = current.indexOfFirst { it.requestUuid == cleanUuid }
             if (idx >= 0) {
                 val existing = current[idx]
@@ -100,7 +106,7 @@ class BridgeTransferPersistenceStore(
     fun updateFromLiveEvent(event: BridgeLiveEvent): Result<List<TrackedBridgeTransfer>> = synchronized(storeLock) {
         runCatching {
             val cleanUuid = event.uuid.trim()
-            val current = loadUnlocked().toMutableList()
+            val current = loadUnlockedStrict().toMutableList()
             val idx = current.indexOfFirst { it.requestUuid == cleanUuid }
             if (idx < 0) return@runCatching current.sortedByDescending { it.updatedAtMs }
             val existing = current[idx]
@@ -118,12 +124,17 @@ class BridgeTransferPersistenceStore(
         }
     }
 
-    fun remove(requestUuid: String): List<TrackedBridgeTransfer> = synchronized(storeLock) {
-        val clean = requestUuid.trim()
-        val current = loadUnlocked().filterNot { it.requestUuid == clean }
-        runCatching { saveUnlocked(current) }
-        current.sortedByDescending { it.updatedAtMs }
+    fun removeResult(requestUuid: String): Result<List<TrackedBridgeTransfer>> = synchronized(storeLock) {
+        runCatching {
+            val clean = requestUuid.trim()
+            val current = loadUnlockedStrict().filterNot { it.requestUuid == clean }
+            saveUnlocked(current)
+            current.sortedByDescending { it.updatedAtMs }
+        }
     }
+
+    fun remove(requestUuid: String): List<TrackedBridgeTransfer> =
+        removeResult(requestUuid).getOrDefault(emptyList())
 
     fun clearAll() = synchronized(storeLock) {
         prefs.edit()
@@ -148,16 +159,38 @@ class BridgeTransferPersistenceStore(
         return inFlight + completed.take(slots)
     }
 
-    private fun loadUnlocked(): List<TrackedBridgeTransfer> {
-        val ivB64 = prefs.getString(KEY_BLOB_IV, null) ?: return emptyList()
-        val ctB64 = prefs.getString(KEY_BLOB_CT, null) ?: return emptyList()
-        val plain = runCatching {
+    /**
+     * Fail-closed decryption of persisted bridge records: returns [emptyList] ONLY when no
+     * encrypted blob exists on disk. If stored ciphertext exists and decryption or JSON parsing
+     * fails, throws [SecurityException] so callers NEVER overwrite existing recovery records.
+     */
+    private fun loadUnlockedStrict(): List<TrackedBridgeTransfer> {
+        val hasIv = prefs.contains(KEY_BLOB_IV)
+        val hasCt = prefs.contains(KEY_BLOB_CT)
+        if (!hasIv && !hasCt) return emptyList()
+
+        val ivB64 = prefs.getString(KEY_BLOB_IV, null)?.takeIf { it.isNotBlank() }
+        val ctB64 = prefs.getString(KEY_BLOB_CT, null)?.takeIf { it.isNotBlank() }
+        if (ivB64 == null || ctB64 == null) {
+            throw SecurityException(
+                "Encrypted bridge transfer store is incomplete; refusing to overwrite existing records."
+            )
+        }
+
+        val plain = try {
             decrypt(
                 Base64.decode(ivB64, Base64.NO_WRAP),
                 Base64.decode(ctB64, Base64.NO_WRAP),
                 buildAad()
             )
-        }.getOrNull() ?: return emptyList()
+        } catch (se: SecurityException) {
+            throw se
+        } catch (err: Exception) {
+            throw SecurityException(
+                "Unable to decrypt persisted bridge transfer records; preserving stored ciphertext untouched.",
+                err
+            )
+        }
 
         return try {
             val arr = JSONArray(String(plain, Charsets.UTF_8))
@@ -200,8 +233,11 @@ class BridgeTransferPersistenceStore(
                 )
             }
             out
-        } catch (_: Exception) {
-            emptyList()
+        } catch (err: Exception) {
+            throw SecurityException(
+                "Unable to parse decrypted bridge transfer records; preserving stored ciphertext untouched.",
+                err
+            )
         } finally {
             plain.fill(0)
         }
@@ -247,7 +283,10 @@ class BridgeTransferPersistenceStore(
 
     private fun buildAad(): ByteArray = "bridge_transfer_store_v1:$prefsName".toByteArray(Charsets.UTF_8)
 
-    private fun generateKeystoreAesKey(preferStrongBox: Boolean): SecretKey {
+    private fun generateKeystoreAesKey(
+        preferStrongBox: Boolean,
+        requireUnlockedDevice: Boolean = true
+    ): SecretKey {
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         val builder = KeyGenParameterSpec.Builder(
             keyStoreAlias,
@@ -257,8 +296,13 @@ class BridgeTransferPersistenceStore(
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256)
             .setRandomizedEncryptionRequired(true)
-        if (preferStrongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            builder.setIsStrongBoxBacked(true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            if (requireUnlockedDevice) {
+                builder.setUnlockedDeviceRequired(true)
+            }
+            if (preferStrongBox) {
+                builder.setIsStrongBoxBacked(true)
+            }
         }
         gen.init(builder.build())
         return gen.generateKey()
@@ -271,10 +315,11 @@ class BridgeTransferPersistenceStore(
             val existing = ks.getKey(keyStoreAlias, null) as? SecretKey
             if (existing != null) return existing
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                runCatching { generateKeystoreAesKey(preferStrongBox = true) }
-                    .getOrElse { generateKeystoreAesKey(preferStrongBox = false) }
+                runCatching { generateKeystoreAesKey(preferStrongBox = true, requireUnlockedDevice = true) }
+                    .recoverCatching { generateKeystoreAesKey(preferStrongBox = false, requireUnlockedDevice = true) }
+                    .getOrElse { generateKeystoreAesKey(preferStrongBox = false, requireUnlockedDevice = false) }
             } else {
-                generateKeystoreAesKey(preferStrongBox = false)
+                generateKeystoreAesKey(preferStrongBox = false, requireUnlockedDevice = false)
             }
         }
         ksResult.getOrNull()?.let { key ->

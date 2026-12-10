@@ -724,40 +724,62 @@ class Wave2DexAndStakingAuditTest {
 
     @Test
     fun `P1-10 MintlayerStakingMath reflects sequential cost_per_block deduction and blocks predatory labels`() {
-        // Baseline: 0 cost, 0% margin -> 20.2% APY, OPTIMAL YIELD
-        assertEquals(20.2, MintlayerStakingMath.computePoolEffectiveApyPercent(0.0, 0.0), 0.001)
+        // Year 3 default era (113 ML/block, 200M ML fallback stake): 0 cost, 0% margin -> 14.8482% APY, OPTIMAL YIELD
+        val expectedYear3GrossApy = ((113.0 * 262_800.0) / 200_000_000.0) * 100.0
+        assertEquals(expectedYear3GrossApy, MintlayerStakingMath.computePoolEffectiveApyPercent(0.0, 0.0), 0.001)
         assertEquals(
             "OPTIMAL YIELD",
             MintlayerStakingMath.resolvePoolStatusLabel(40_000.0, 0.0, 10.0, false, costPerBlockMl = 0.0)
         )
 
-        // Normal pool: 10 ML cost, 5% margin -> 20.2 * (192/202) * 0.95 = 18.24%
-        assertEquals(18.24, MintlayerStakingMath.computePoolEffectiveApyPercent(5.0, 10.0), 0.001)
+        // Normal pool in Year 3: 10 ML cost, 5% margin -> gross * (103/113) * 0.95
+        val expectedNormalYear3 = expectedYear3GrossApy * ((113.0 - 10.0) / 113.0) * 0.95
+        assertEquals(expectedNormalYear3, MintlayerStakingMath.computePoolEffectiveApyPercent(5.0, 10.0), 0.001)
 
-        // Predatory 200 ML/block cost, 0% margin -> 20.2 * (2/202) = 0.20% APY, HIGH COST (NEVER OPTIMAL YIELD)
-        val predatory200Apy = MintlayerStakingMath.computePoolEffectiveApyPercent(0.0, 200.0)
-        assertEquals(0.20, predatory200Apy, 0.001)
+        // Explicit Year-1 subsidy (202 ML/block) with 200M fallback -> 200 ML/block predatory cost leaves 2/202, HIGH COST
+        val year1GrossApy = MintlayerStakingMath.computeGrossNetworkApyPercent(blockSubsidyMl = 202.0)
+        val predatory200Year1Apy = MintlayerStakingMath.computePoolEffectiveApyPercent(
+            marginPercent = 0.0,
+            costPerBlockMl = 200.0,
+            blockSubsidyMl = 202.0
+        )
+        assertEquals(year1GrossApy * (2.0 / 202.0), predatory200Year1Apy, 0.001)
         assertEquals(
             "HIGH COST",
-            MintlayerStakingMath.resolvePoolStatusLabel(1_000_000.0, 0.0, 10.0, false, costPerBlockMl = 200.0)
+            MintlayerStakingMath.resolvePoolStatusLabel(
+                1_000_000.0,
+                0.0,
+                10.0,
+                false,
+                costPerBlockMl = 200.0,
+                blockSubsidyMl = 202.0
+            )
         )
 
-        // Full-extraction 202 ML/block or 500 ML/block cost -> 0.0% APY, ZERO YIELD
-        assertEquals(0.0, MintlayerStakingMath.computePoolEffectiveApyPercent(0.0, 202.0), 0.0001)
+        // Year 3 predatory high-cost pool: 100 ML/block cost (> 50% of 113 ML) -> HIGH COST (never OPTIMAL YIELD)
+        assertEquals(
+            "HIGH COST",
+            MintlayerStakingMath.resolvePoolStatusLabel(1_000_000.0, 0.0, 10.0, false, costPerBlockMl = 100.0)
+        )
+
+        // Full-extraction 113 ML/block (Year 3) or 500 ML/block cost -> 0.0% APY, ZERO YIELD
+        assertEquals(0.0, MintlayerStakingMath.computePoolEffectiveApyPercent(0.0, 113.0), 0.0001)
         assertEquals(0.0, MintlayerStakingMath.computePoolEffectiveApyPercent(0.0, 500.0), 0.0001)
         assertEquals(
             "ZERO YIELD",
-            MintlayerStakingMath.resolvePoolStatusLabel(40_000.0, 0.0, 5.0, false, costPerBlockMl = 202.0)
+            MintlayerStakingMath.resolvePoolStatusLabel(40_000.0, 0.0, 5.0, false, costPerBlockMl = 113.0)
         )
         assertEquals(
             "ZERO YIELD",
             MintlayerStakingMath.resolvePoolStatusLabel(40_000.0, 100.0, 5.0, false, costPerBlockMl = 0.0)
         )
 
-        // Era subsidy schedule helper
+        // Era subsidy schedule helper (Year 1 = 202, Year 2 = 151, Year 3 = 113, Year 4 = 85)
         assertEquals(202.0, MintlayerStakingMath.blockSubsidyMlForHeight(0L), 0.001)
         assertEquals(202.0, MintlayerStakingMath.blockSubsidyMlForHeight(100_000L), 0.001)
         assertEquals(151.0, MintlayerStakingMath.blockSubsidyMlForHeight(262_800L), 0.001)
+        assertEquals(113.0, MintlayerStakingMath.blockSubsidyMlForHeight(525_600L), 0.001)
+        assertEquals(85.0, MintlayerStakingMath.blockSubsidyMlForHeight(788_400L), 0.001)
     }
 
     @Test

@@ -100,29 +100,30 @@ class OriginProofTierRobolectricTest {
     }
 
     @Test
-    fun cexSpotFill_usesAggregateMarketFeedOriginProofTier() {
-        val cexSpotFill = Trade(
-            id = "cex_spot_fill_1",
+    fun aggregateMarketFeedTrade_preservesOriginProofTierAndLegacyEnumFallback() {
+        assertEquals(ExchangeType.MINTLAYER_DEX, ExchangeType.fromString("MEXC"))
+        val marketFeedTrade = Trade(
+            id = "market_feed_fill_1",
             timestamp = 1765000900L,
-            exchange = ExchangeType.MEXC,
+            exchange = ExchangeType.DYNAMIC_LISTING,
             type = TradeType.BUY,
             price = 0.052,
             amount = 5000.0,
             totalUsd = 260.0,
-            makerTakerWallet = "MEXC Spot Book",
+            makerTakerWallet = "Listed Venue Book",
             walletLabel = WalletLabelType.EXCHANGE_WALLET,
-            behaviorSubTag = "CEX Spot Fill",
-            txHash = "mexc_spot_1",
+            behaviorSubTag = "Market Feed Fill",
+            txHash = "listed_spot_1",
             isWhale = false,
             network = NetworkType.MAINNET,
             dexOrBridgeVenue = null,
-            venueId = "mexc_spot",
-            venueDisplayName = "MEXC Spot",
+            venueId = "listed_spot",
+            venueDisplayName = "Listed Venue",
             originProofTier = "AGGREGATE_MARKET_FEED"
         )
 
-        assertEquals("AGGREGATE_MARKET_FEED", cexSpotFill.originProofTier)
-        assertTrue(cexSpotFill.originProofTier != "ON_CHAIN_CONFIRMED")
+        assertEquals("AGGREGATE_MARKET_FEED", marketFeedTrade.originProofTier)
+        assertTrue(marketFeedTrade.originProofTier != "ON_CHAIN_CONFIRMED")
     }
 
     @Test

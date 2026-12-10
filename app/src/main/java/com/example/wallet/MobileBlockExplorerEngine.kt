@@ -203,16 +203,24 @@ class MobileBlockExplorerEngine(
             ExplorerQueryKind.BLOCK_HEIGHT -> {
                 val height = q.toLongOrNull()
                     ?: return@withContext Result.failure(IllegalArgumentException("Invalid block height."))
-                val blockId = apiClient.fetchBlockIdAtHeight(height)
-                    ?: return@withContext Result.failure(IllegalStateException("Block #$height not found on Mainnet."))
-                val blockJson = apiClient.fetchBlockDetailJson(blockId)
-                    ?: return@withContext Result.failure(IllegalStateException("Unable to load block #$height details."))
+                val (idStatus, blockId) = apiClient.fetchBlockIdAtHeightWithStatus(height)
+                if (blockId == null) {
+                    return@withContext Result.failure(
+                        IllegalStateException(formatApiFailure(idStatus, "Block #$height not found on Mainnet."))
+                    )
+                }
+                val (blockStatus, blockJson) = apiClient.fetchBlockDetailWithStatus(blockId)
+                if (blockJson == null) {
+                    return@withContext Result.failure(
+                        IllegalStateException(formatApiFailure(blockStatus, "Unable to load block #$height details."))
+                    )
+                }
                 Result.success(ExplorerEntityResult.Block(parseBlockJson(blockId, blockJson, tipHeight)))
             }
 
             ExplorerQueryKind.HEX_HASH -> {
-                // Try Transaction lookup first, then Block lookup
-                val txJson = apiClient.fetchTransactionDetailJson(q)
+                // Try Transaction lookup first, then Block lookup; surface HTTP 503/429 cleanly instead of "not found"
+                val (txStatus, txJson) = apiClient.fetchTransactionDetailWithStatus(q)
                 if (txJson != null) {
                     val rec = parseStandaloneTransactionJson(
                         txId = q,
@@ -222,23 +230,32 @@ class MobileBlockExplorerEngine(
                     )
                     return@withContext Result.success(ExplorerEntityResult.Transaction(rec))
                 }
-                val blockJson = apiClient.fetchBlockDetailJson(q)
+                if (isTransientApiStatus(txStatus)) {
+                    return@withContext Result.failure(
+                        IllegalStateException(
+                            formatApiFailure(txStatus, "No Mainnet transaction or block found for ${q.take(16)}….")
+                        )
+                    )
+                }
+                val (blockStatus, blockJson) = apiClient.fetchBlockDetailWithStatus(q)
                 if (blockJson != null) {
                     return@withContext Result.success(ExplorerEntityResult.Block(parseBlockJson(q, blockJson, tipHeight)))
                 }
-                Result.failure(IllegalStateException("No Mainnet transaction or block found for ${q.take(16)}…."))
+                Result.failure(
+                    IllegalStateException(
+                        formatApiFailure(blockStatus, "No Mainnet transaction or block found for ${q.take(16)}….")
+                    )
+                )
             }
 
             ExplorerQueryKind.ADDRESS -> {
                 val (httpStatus, addrJson) = apiClient.fetchAddressDetailWithStatus(q)
                 if (addrJson == null) {
-                    val errMsg = when (httpStatus) {
-                        503 -> "Mintlayer API v2 is currently catching up / rescanning (HTTP 503). Retry shortly."
-                        429 -> "Mintlayer API v2 rate limit reached (HTTP 429). Retry in a few seconds."
-                        in 500..599, 0 -> "Mintlayer API v2 temporarily unreachable (HTTP $httpStatus). Retry shortly."
-                        else -> "Address not found or has zero on-chain history."
-                    }
-                    return@withContext Result.failure(IllegalStateException(errMsg))
+                    return@withContext Result.failure(
+                        IllegalStateException(
+                            formatApiFailure(httpStatus, "Address not found or has zero on-chain history.")
+                        )
+                    )
                 }
                 val spendable = parseDecimalObj(addrJson.optJSONObject("coin_balance"))
                 val locked = parseDecimalObj(addrJson.optJSONObject("locked_coin_balance"))
@@ -265,8 +282,12 @@ class MobileBlockExplorerEngine(
             }
 
             ExplorerQueryKind.STAKING_POOL -> {
-                val obj = apiClient.fetchPoolDetailJson(q)
-                    ?: return@withContext Result.failure(IllegalStateException("Staking pool $q not found on Mainnet."))
+                val (poolStatus, obj) = apiClient.fetchPoolDetailWithStatus(q)
+                if (obj == null) {
+                    return@withContext Result.failure(
+                        IllegalStateException(formatApiFailure(poolStatus, "Staking pool $q not found on Mainnet."))
+                    )
+                }
                 val hasStakerBalanceField = obj.has("staker_balance") && !obj.isNull("staker_balance")
                 val hasPledgeField = obj.has("pledge") && !obj.isNull("pledge")
                 val hasDelegationsField = obj.has("delegations_balance") && !obj.isNull("delegations_balance")
@@ -324,8 +345,12 @@ class MobileBlockExplorerEngine(
             }
 
             ExplorerQueryKind.DELEGATION -> {
-                val obj = apiClient.fetchDelegationDetailJson(q)
-                    ?: return@withContext Result.failure(IllegalStateException("Delegation $q not found on Mainnet."))
+                val (dlgStatus, obj) = apiClient.fetchDelegationDetailWithStatus(q)
+                if (obj == null) {
+                    return@withContext Result.failure(
+                        IllegalStateException(formatApiFailure(dlgStatus, "Delegation $q not found on Mainnet."))
+                    )
+                }
                 val bal = parseDecimalObj(obj.optJSONObject("balance"))
                 val nonce = obj.optString("next_nonce", "").toLongOrNull() ?: obj.optLong("next_nonce", 0L)
                 Result.success(
@@ -341,18 +366,21 @@ class MobileBlockExplorerEngine(
             }
 
             ExplorerQueryKind.TOKEN -> {
-                val obj = apiClient.fetchTokenDetailJson(q)
-                    ?: return@withContext Result.failure(IllegalStateException("Token $q not found on Mainnet."))
-                val tickerObj = obj.optJSONObject("token_ticker")
-                val symbol = tickerObj?.optString("string", "").orEmpty()
-                    .ifBlank { obj.optString("token_ticker", "").ifBlank { obj.optString("symbol", "MLS-01") } }
+                val (tokStatus, obj) = apiClient.fetchTokenDetailWithStatus(q)
+                if (obj == null) {
+                    return@withContext Result.failure(
+                        IllegalStateException(formatApiFailure(tokStatus, "Token $q not found on Mainnet."))
+                    )
+                }
+                val symbol = extractTextOrDecodedHex(obj, "token_ticker")
+                    .ifBlank { extractTextOrDecodedHex(obj, "symbol") }
+                    .ifBlank { "MLS-01" }
                 val decimals = obj.optInt("number_of_decimals", 11)
                 val circ = obj.optJSONObject("circulating_supply")?.optString("decimal", "0").orEmpty()
                     .ifBlank { obj.optString("circulating_supply", "0") }
                 val supplyType = obj.optJSONObject("total_supply")?.optString("type", "Unknown").orEmpty()
                     .ifBlank { obj.optString("total_supply", "Unknown") }
-                val metaObj = obj.optJSONObject("metadata_uri")
-                val metaUri = metaObj?.optString("string", "").orEmpty().ifBlank { obj.optString("metadata_uri", "") }
+                val metaUri = extractTextOrDecodedHex(obj, "metadata_uri")
                 Result.success(
                     ExplorerEntityResult.Token(
                         tokenId = q,
@@ -368,8 +396,12 @@ class MobileBlockExplorerEngine(
             }
 
             ExplorerQueryKind.DEX_ORDER -> {
-                val obj = apiClient.fetchOrderDetailJson(q)
-                    ?: return@withContext Result.failure(IllegalStateException("DEX order $q not found on Mainnet."))
+                val (ordStatus, obj) = apiClient.fetchOrderDetailWithStatus(q)
+                if (obj == null) {
+                    return@withContext Result.failure(
+                        IllegalStateException(formatApiFailure(ordStatus, "DEX order $q not found on Mainnet."))
+                    )
+                }
                 val giveCurr = obj.optJSONObject("give_currency")
                 val askCurr = obj.optJSONObject("ask_currency")
                 val giveLabel = if (giveCurr?.optString("type", "").equals("Coin", ignoreCase = true)) "ML"
@@ -487,6 +519,53 @@ class MobileBlockExplorerEngine(
             chainTipHeight = chainTipHeight,
             tokenHoldingsById = ownSnapshot?.tokenHoldings?.associateBy { it.tokenId.lowercase(Locale.US) } ?: emptyMap()
         )
+    }
+
+    private fun isTransientApiStatus(httpStatus: Int): Boolean =
+        httpStatus == 503 || httpStatus == 429 || httpStatus in 500..599 || httpStatus == 0
+
+    private fun formatApiFailure(httpStatus: Int, notFoundMessage: String): String = when (httpStatus) {
+        503 -> "Mintlayer API v2 is currently catching up / rescanning (HTTP 503). Retry shortly."
+        429 -> "Mintlayer API v2 rate limit reached (HTTP 429). Retry in a few seconds."
+        in 500..599, 0 -> "Mintlayer API v2 temporarily unreachable (HTTP $httpStatus). Retry shortly."
+        else -> notFoundMessage
+    }
+
+    private fun extractTextOrDecodedHex(parent: JSONObject, key: String): String {
+        val nested = parent.optJSONObject(key)
+        if (nested != null) {
+            val direct = nested.optString("string", "").trim()
+            if (direct.isNotEmpty() && !direct.equals("null", ignoreCase = true)) return direct
+            val hexVal = nested.optString("hex", "").trim()
+            if (hexVal.isNotEmpty()) {
+                decodeHexUtf8OrNull(hexVal)?.let { return it }
+            }
+        }
+        val raw = parent.opt(key)
+        if (raw is String) {
+            val clean = raw.trim()
+            if (clean.isNotEmpty() && !clean.equals("null", ignoreCase = true)) {
+                return clean
+            }
+        }
+        return ""
+    }
+
+    private fun decodeHexUtf8OrNull(rawHex: String): String? {
+        val clean = rawHex.trim().removePrefix("0x").removePrefix("0X")
+        if (clean.isEmpty() || clean.length % 2 != 0 || !clean.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+            return null
+        }
+        return runCatching {
+            val bytes = ByteArray(clean.length / 2)
+            for (i in bytes.indices) {
+                val hi = Character.digit(clean[i * 2], 16)
+                val lo = Character.digit(clean[i * 2 + 1], 16)
+                bytes[i] = ((hi shl 4) or lo).toByte()
+            }
+            val decoded = String(bytes, Charsets.UTF_8).trim()
+            decoded.takeIf { it.isNotEmpty() && it.none { ch -> ch == '\uFFFD' || (ch.code < 0x20 && ch != '\t') } }
+        }.getOrNull()
     }
 
     private fun parseDecimalObj(obj: JSONObject?): Double {

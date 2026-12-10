@@ -81,6 +81,7 @@ import com.example.wallet.BiometricAuthHelper
 import com.example.wallet.MintlayerTransactionBuilder
 import com.example.wallet.NonCustodialWalletSnapshot
 import com.example.wallet.PreparedStakingTransactionPlan
+import com.example.wallet.PreparedVaultDecryptCipher
 import com.example.wallet.StakingActionKind
 import com.example.wallet.TransactionDetailRecord
 import com.example.wallet.WalletDelegationPosition
@@ -88,6 +89,7 @@ import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.RoundingMode
 import java.util.Locale
+import javax.crypto.Cipher
 
 private val DEFAULT_ML_FEE_RATE_ATOMS_PER_KB = BigInteger("100000000000")
 private val ML_ATOMS_SCALE_BD = BigDecimal.TEN.pow(11)
@@ -175,7 +177,16 @@ fun StakingActionBottomSheet(
         plan: PreparedStakingTransactionPlan,
         onResult: (Result<TransactionDetailRecord>) -> Unit
     ) -> Unit,
-    onInspectBroadcastTx: (TransactionDetailRecord) -> Unit
+    onInspectBroadcastTx: (TransactionDetailRecord) -> Unit,
+    requiresHardwareCryptoObject: Boolean = false,
+    onPrepareDecryptCipher: (() -> Result<PreparedVaultDecryptCipher>)? = null,
+    onSignAndBroadcastWithCipher: (
+        (
+            plan: PreparedStakingTransactionPlan,
+            unlockedCipher: Cipher?,
+            onResult: (Result<TransactionDetailRecord>) -> Unit
+        ) -> Unit
+    )? = null
 ) {
     val context = LocalContext.current
 
@@ -400,15 +411,25 @@ fun StakingActionBottomSheet(
                                 // P1-20: Lock button BEFORE launching biometric/PIN prompt to prevent double-tap race.
                                 isWorking = true
                                 errorMsg = null
-                                InAppAuthPromptGuard.authenticateGuarded(
+                                InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
                                     context = context,
                                     title = "Authorize ${plan.actionKind.shortBadge}",
                                     subtitle = "Sign Mintlayer staking tx (Fee ${String.format(Locale.US, "%.5f", plan.feeMl)} ML)",
-                                    onSuccess = {
-                                        onSignAndBroadcast(plan) { res ->
+                                    requiresHardwareCryptoObject = requiresHardwareCryptoObject,
+                                    prepareDecryptCipher = {
+                                        onPrepareDecryptCipher?.invoke()
+                                            ?: Result.failure(IllegalStateException("Hardware decryption cipher provider is not configured."))
+                                    },
+                                    onSuccess = { unlockedCipher ->
+                                        val handleResult: (Result<TransactionDetailRecord>) -> Unit = { res ->
                                             isWorking = false
                                             res.onSuccess { rec -> broadcastRecord = rec }
                                                 .onFailure { e -> errorMsg = e.message ?: "Staking broadcast failed." }
+                                        }
+                                        if (onSignAndBroadcastWithCipher != null) {
+                                            onSignAndBroadcastWithCipher(plan, unlockedCipher, handleResult)
+                                        } else {
+                                            onSignAndBroadcast(plan, handleResult)
                                         }
                                     },
                                     onError = { err ->

@@ -105,6 +105,7 @@ import com.example.wallet.NonCustodialWalletSnapshot
 import com.example.wallet.PreparedBridgeTransferPlan
 import com.example.wallet.PreparedDexTransactionPlan
 import com.example.wallet.PreparedHtlcTransactionPlan
+import com.example.wallet.PreparedVaultDecryptCipher
 import com.example.wallet.TransactionDetailRecord
 import com.example.wallet.WalletAssetHolding
 import com.example.wallet.WalletDexLockedOrder
@@ -113,6 +114,7 @@ import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.RoundingMode
 import java.util.Locale
+import javax.crypto.Cipher
 
 /**
  * Formats EVM Bridge BigDecimal values cleanly with full precision up to [maxDecimals] (never
@@ -251,6 +253,29 @@ fun TradeActionBottomSheet(
             depositAddressOverride: String,
             evmTxHash: String,
             onResult: (Result<PreparedBridgeTransferPlan>) -> Unit
+        ) -> Unit
+    )? = null,
+    requiresHardwareCryptoObject: Boolean = false,
+    onPrepareDecryptCipher: (() -> Result<PreparedVaultDecryptCipher>)? = null,
+    onSignAndBroadcastDexWithCipher: (
+        (
+            plan: PreparedDexTransactionPlan,
+            unlockedCipher: Cipher?,
+            onResult: (Result<TransactionDetailRecord>) -> Unit
+        ) -> Unit
+    )? = null,
+    onSignAndBroadcastHtlcWithCipher: (
+        (
+            plan: PreparedHtlcTransactionPlan,
+            unlockedCipher: Cipher?,
+            onResult: (Result<TransactionDetailRecord>) -> Unit
+        ) -> Unit
+    )? = null,
+    onExecuteBridgeWithCipher: (
+        (
+            plan: PreparedBridgeTransferPlan,
+            unlockedCipher: Cipher?,
+            onResult: (Result<BridgeSubmissionOutcome>) -> Unit
         ) -> Unit
     )? = null
 ) {
@@ -663,36 +688,62 @@ fun TradeActionBottomSheet(
                                 is PreparedTradeUnion.Bridge -> activePlan.plan.direction == BridgeDirection.MINTLAYER_TO_EVM
                                 else -> true
                             }
-                            val executeAction: () -> Unit = {
+                            val executeAction: (Cipher?) -> Unit = { unlockedCipher ->
                                 when (activePlan) {
-                                    is PreparedTradeUnion.Dex -> onSignAndBroadcastDex(activePlan.plan) { res ->
-                                        isWorking = false
-                                        res.onSuccess { broadcastRecord = it }
-                                            .onFailure { errorMsg = it.message ?: "DEX broadcast failed." }
+                                    is PreparedTradeUnion.Dex -> {
+                                        val handleDex: (Result<TransactionDetailRecord>) -> Unit = { res ->
+                                            isWorking = false
+                                            res.onSuccess { broadcastRecord = it }
+                                                .onFailure { errorMsg = it.message ?: "DEX broadcast failed." }
+                                        }
+                                        if (onSignAndBroadcastDexWithCipher != null) {
+                                            onSignAndBroadcastDexWithCipher(activePlan.plan, unlockedCipher, handleDex)
+                                        } else {
+                                            onSignAndBroadcastDex(activePlan.plan, handleDex)
+                                        }
                                     }
-                                    is PreparedTradeUnion.Htlc -> onSignAndBroadcastHtlc(activePlan.plan) { res ->
-                                        isWorking = false
-                                        res.onSuccess { broadcastRecord = it }
-                                            .onFailure { errorMsg = it.message ?: "HTLC broadcast failed." }
+                                    is PreparedTradeUnion.Htlc -> {
+                                        val handleHtlc: (Result<TransactionDetailRecord>) -> Unit = { res ->
+                                            isWorking = false
+                                            res.onSuccess { broadcastRecord = it }
+                                                .onFailure { errorMsg = it.message ?: "HTLC broadcast failed." }
+                                        }
+                                        if (onSignAndBroadcastHtlcWithCipher != null) {
+                                            onSignAndBroadcastHtlcWithCipher(activePlan.plan, unlockedCipher, handleHtlc)
+                                        } else {
+                                            onSignAndBroadcastHtlc(activePlan.plan, handleHtlc)
+                                        }
                                     }
-                                    is PreparedTradeUnion.Bridge -> onExecuteBridge(activePlan.plan) { res ->
-                                        isWorking = false
-                                        res.onSuccess { outcome ->
-                                            submittedBridgeOutcome = outcome
-                                            broadcastRecord = outcome.optimisticWalletRecord
-                                        }.onFailure { errorMsg = it.message ?: "Bridge submission failed." }
+                                    is PreparedTradeUnion.Bridge -> {
+                                        val handleBridge: (Result<BridgeSubmissionOutcome>) -> Unit = { res ->
+                                            isWorking = false
+                                            res.onSuccess { outcome ->
+                                                submittedBridgeOutcome = outcome
+                                                broadcastRecord = outcome.optimisticWalletRecord
+                                            }.onFailure { errorMsg = it.message ?: "Bridge submission failed." }
+                                        }
+                                        if (onExecuteBridgeWithCipher != null) {
+                                            onExecuteBridgeWithCipher(activePlan.plan, unlockedCipher, handleBridge)
+                                        } else {
+                                            onExecuteBridge(activePlan.plan, handleBridge)
+                                        }
                                     }
                                 }
                             }
 
                             if (!needsBiometric) {
-                                executeAction()
+                                executeAction(null)
                             } else {
-                                InAppAuthPromptGuard.authenticateGuarded(
+                                InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
                                     context = context,
                                     title = "Authorize Mintlayer Signature",
                                     subtitle = headerTitle,
-                                    onSuccess = executeAction,
+                                    requiresHardwareCryptoObject = requiresHardwareCryptoObject,
+                                    prepareDecryptCipher = {
+                                        onPrepareDecryptCipher?.invoke()
+                                            ?: Result.failure(IllegalStateException("Hardware decryption cipher provider is not configured."))
+                                    },
+                                    onSuccess = { unlockedCipher -> executeAction(unlockedCipher) },
                                     onError = { msg ->
                                         isWorking = false
                                         errorMsg = msg

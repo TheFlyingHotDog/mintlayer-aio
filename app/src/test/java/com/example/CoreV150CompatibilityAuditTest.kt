@@ -1164,8 +1164,11 @@ class CoreV150CompatibilityAuditTest {
         assertTrue(untilLabel.contains("UTC"))
 
         // PoolOps forward-compatible Core v1.5.0 / block 806,500 readiness + root is_initial_block_download
+        // ML-PoolOps v1.4.6 enforces stable-only Core >=1.5.0 <1.6.0 (rejects prereleases & >=1.6.0)
         assertEquals(true, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("1.5.0"))
-        assertEquals(true, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("v1.5.1-rc1"))
+        assertEquals(true, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("mintlayer-core v1.5.1 (RBB Lab Official)"))
+        assertEquals(false, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("v1.5.1-rc1"))
+        assertEquals(false, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("1.6.0"))
         assertEquals(false, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("1.4.2"))
 
         val v14HealthJson = """

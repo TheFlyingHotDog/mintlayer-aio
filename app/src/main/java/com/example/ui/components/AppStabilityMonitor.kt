@@ -1,6 +1,9 @@
 package com.example.ui.components
 
+import android.app.Activity
+import android.app.Application
 import android.content.Context
+import android.os.Bundle
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -82,6 +85,7 @@ import com.example.ui.theme.appThemeTactileSurface
 import com.example.util.MemoryGuardRegistry
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -89,6 +93,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -111,6 +116,8 @@ object AppStabilityMonitor {
     private const val KEY_LAST_CRASH_MSG = "last_crash_message"
 
     private val isInstalled = AtomicBoolean(false)
+    private val startedActivitiesCount = AtomicInteger(0)
+    private val isForegroundActive = MutableStateFlow(true)
     private val startElapsedRealtimeMs = SystemClock.elapsedRealtime()
     private val monitorScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -124,10 +131,41 @@ object AppStabilityMonitor {
     private val _isUiLatencyElevated = MutableStateFlow(false)
     val isUiLatencyElevated: StateFlow<Boolean> = _isUiLatencyElevated.asStateFlow()
 
+    /**
+     * Explicitly pauses or resumes the periodic Main-thread responsiveness ping when the host
+     * activity transitions between foreground (`ON_START`) and background (`ON_STOP`).
+     */
+    fun setForegroundActive(active: Boolean) {
+        isForegroundActive.value = active
+    }
+
     fun install(context: Context) {
         if (!isInstalled.compareAndSet(false, true)) return
         val appContext = context.applicationContext
         MemoryGuardRegistry.installComponentCallbacks(appContext)
+        (appContext as? Application)?.registerActivityLifecycleCallbacks(
+            object : Application.ActivityLifecycleCallbacks {
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+                override fun onActivityStarted(activity: Activity) {
+                    if (startedActivitiesCount.incrementAndGet() > 0) {
+                        isForegroundActive.value = true
+                    }
+                }
+                override fun onActivityResumed(activity: Activity) {
+                    isForegroundActive.value = true
+                }
+                override fun onActivityPaused(activity: Activity) = Unit
+                override fun onActivityStopped(activity: Activity) {
+                    val remaining = startedActivitiesCount.decrementAndGet().coerceAtLeast(0)
+                    if (remaining == 0) {
+                        startedActivitiesCount.set(0)
+                        isForegroundActive.value = false
+                    }
+                }
+                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+                override fun onActivityDestroyed(activity: Activity) = Unit
+            }
+        )
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
         val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
@@ -153,6 +191,9 @@ object AppStabilityMonitor {
 
         monitorScope.launch {
             while (isActive) {
+                if (!isForegroundActive.value) {
+                    isForegroundActive.first { it }
+                }
                 MemoryGuardRegistry.checkHeapAndAutoTrimIfNeeded()
                 val pingStartNs = System.nanoTime()
                 withContext(Dispatchers.Main) {

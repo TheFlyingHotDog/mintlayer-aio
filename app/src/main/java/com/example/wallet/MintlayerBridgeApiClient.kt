@@ -9,6 +9,7 @@ import java.math.BigInteger
 import java.math.RoundingMode
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -633,7 +634,8 @@ class MintlayerBridgeApiClient(
 class MintlayerBridgeOrchestrator(
     private val bridgeApiClient: MintlayerBridgeApiClient = MintlayerBridgeApiClient(),
     private val cryptoEngine: MintlayerCryptoEngine = NativeMintlayerCryptoEngine,
-    private val apiV2Client: MintlayerApiV2Client? = null
+    private val apiV2Client: MintlayerApiV2Client? = null,
+    val pendingSpentTracker: PendingSpentUtxoTracker? = null
 ) {
 
     suspend fun prepareBridgeTransfer(
@@ -752,7 +754,7 @@ class MintlayerBridgeOrchestrator(
                     ?: BigInteger("100000000000")
                 val inclusionHeight = (snap.chainTipHeight.takeIf { it > 0L }
                     ?: apiV2Client?.fetchChainTipHeight()
-                    ?: 700_000L) + 1L
+                    ?: 810_000L) + 1L
                 val changeAddr = snap.nextUnusedChangeAddress.ifBlank { snap.primaryReceiveAddress }
                 val isNativeMl = asset.assetSymbol.trim().equals("ML", ignoreCase = true)
                 val cleanTokenId = asset.mintlayerTokenId?.trim().orEmpty()
@@ -774,10 +776,12 @@ class MintlayerBridgeOrchestrator(
                     )
                 }
 
+                val availableBridgeUtxos = pendingSpentTracker?.filterUnspentMl(accountId, snap.spendableUtxos)
+                    ?: snap.spendableUtxos
                 val selectedTokens = ArrayList<SpendableUtxoInputSpec>()
                 var tokenSum = BigInteger.ZERO
                 if (!isNativeMl) {
-                    val tokenUtxos = snap.spendableUtxos
+                    val tokenUtxos = availableBridgeUtxos
                         .filter {
                             !it.isUntransferredIssueNft &&
                                 it.tokenId.equals(cleanTokenId, ignoreCase = true) &&
@@ -795,7 +799,7 @@ class MintlayerBridgeOrchestrator(
                 }
                 val tokenChange = if (!isNativeMl) (tokenSum - amountAtoms).max(BigInteger.ZERO) else BigInteger.ZERO
 
-                val coinUtxos = snap.spendableUtxos
+                val coinUtxos = availableBridgeUtxos
                     .filter { it.tokenId.isNullOrBlank() && it.coinAtoms > BigInteger.ZERO }
                     .sortedByDescending { it.coinAtoms }
                 val mlForDeposit = if (isNativeMl) amountAtoms else BigInteger.ZERO
@@ -918,7 +922,8 @@ class MintlayerBridgeOrchestrator(
     suspend fun executeBridgeTransfer(
         vaultManager: WalletVaultManager?,
         plan: PreparedBridgeTransferPlan,
-        persistenceStore: BridgeTransferPersistenceStore? = null
+        persistenceStore: BridgeTransferPersistenceStore? = null,
+        unlockedCipher: Cipher? = null
     ): Result<BridgeSubmissionOutcome> = withContext(Dispatchers.IO) {
         val amountStr = plan.amountBigDecimal.stripTrailingZeros().toPlainString()
         when (plan.direction) {
@@ -927,8 +932,20 @@ class MintlayerBridgeOrchestrator(
                     ?: return@withContext Result.failure(IllegalStateException("Wallet vault required to sign Mintlayer → EVM deposit + intent."))
                 runCatching { NativeMintlayerCryptoEngine.validateOutputsForConsensusV150(plan.outputs) }
                     .onFailure { return@withContext Result.failure(it) }
+                // Fail closed before signing/submitting if durable encrypted bridge storage cannot be unlocked
+                if (persistenceStore != null) {
+                    persistenceStore.listAllResult().getOrElse { persistErr ->
+                        return@withContext Result.failure(
+                            IllegalStateException(
+                                "Refused to submit Mintlayer → EVM bridge deposit because encrypted bridge storage is locked or unreadable: ${persistErr.message}",
+                                persistErr
+                            )
+                        )
+                    }
+                }
                 val signedDeposit = vm.withDecryptedSecret(
-                    expectedAccountId = plan.accountId.takeIf { it.isNotBlank() }
+                    expectedAccountId = plan.accountId.takeIf { it.isNotBlank() },
+                    unlockedCipher = unlockedCipher
                 ) { mnemonic, passphrase ->
                     cryptoEngine.buildAndSignBridgeDepositWithIntent(
                         mnemonic = mnemonic,
@@ -942,6 +959,35 @@ class MintlayerBridgeOrchestrator(
                     return@withContext Result.failure(err)
                 }
 
+                // Persist a durable pre-submit recovery record BEFORE network submission so a crash
+                // or connection drop after the Bridge API accepts the deposit never loses txId/intent.
+                val preSubmitKey = "pre_submit_${signedDeposit.txId.take(24)}"
+                if (persistenceStore != null) {
+                    val preRecord = TrackedBridgeTransfer(
+                        requestUuid = preSubmitKey,
+                        direction = plan.direction,
+                        assetSymbol = plan.asset.assetSymbol,
+                        amountDecimal = plan.amountBigDecimal.toDouble(),
+                        amountAfterFeesDecimal = plan.netReceivedBigDecimal.toDouble(),
+                        receiverAddress = plan.receiverAddress,
+                        depositAddress = plan.depositAddress,
+                        sourceTxId = signedDeposit.txId,
+                        signedIntentHex = signedDeposit.signedIntentHex,
+                        stage = BridgeSettlementStage.PENDING_DEPOSIT,
+                        rawApiState = "PreSubmitLocal",
+                        amountBigDecimal = plan.amountBigDecimal,
+                        amountAfterFeesBigDecimal = plan.netReceivedBigDecimal
+                    )
+                    persistenceStore.upsert(preRecord).getOrElse { persistErr ->
+                        return@withContext Result.failure(
+                            IllegalStateException(
+                                "Refused to submit Mintlayer → EVM bridge deposit because recovery metadata could not be durably persisted: ${persistErr.message}",
+                                persistErr
+                            )
+                        )
+                    }
+                }
+
                 // Submit signed raw tx + cryptographic intent to Mintlayer Bridge API /api/v1/bridge-request
                 val bridgeRes = bridgeApiClient.submitBridgeRequest(
                     direction = plan.direction,
@@ -952,8 +998,34 @@ class MintlayerBridgeOrchestrator(
                     signedIntentHex = signedDeposit.signedIntentHex
                 )
                 val parsedTracked = bridgeRes.getOrElse { err ->
+                    // Preserve pre-submit record on ambiguous I/O failure for recovery; mark rejected on clear non-I/O errors
+                    if (persistenceStore != null) {
+                        val failedState = if (err is IOException) "SubmitStatusAmbiguous" else "SubmitRejected"
+                        persistenceStore.upsert(
+                            TrackedBridgeTransfer(
+                                requestUuid = preSubmitKey,
+                                direction = plan.direction,
+                                assetSymbol = plan.asset.assetSymbol,
+                                amountDecimal = plan.amountBigDecimal.toDouble(),
+                                amountAfterFeesDecimal = plan.netReceivedBigDecimal.toDouble(),
+                                receiverAddress = plan.receiverAddress,
+                                depositAddress = plan.depositAddress,
+                                sourceTxId = signedDeposit.txId,
+                                signedIntentHex = signedDeposit.signedIntentHex,
+                                stage = BridgeSettlementStage.FAILED,
+                                rawApiState = failedState,
+                                amountBigDecimal = plan.amountBigDecimal,
+                                amountAfterFeesBigDecimal = plan.netReceivedBigDecimal
+                            )
+                        )
+                    }
                     return@withContext Result.failure(err)
                 }
+                pendingSpentTracker?.markMlSpent(
+                    accountId = plan.accountId,
+                    inputs = plan.selectedInputs,
+                    spendingTxId = signedDeposit.txId
+                )
                 val resolvedStage = when (parsedTracked.stage) {
                     BridgeSettlementStage.COMPLETED -> BridgeSettlementStage.COMPLETED
                     BridgeSettlementStage.FAILED -> BridgeSettlementStage.FAILED
@@ -965,7 +1037,17 @@ class MintlayerBridgeOrchestrator(
                     depositAddress = plan.depositAddress,
                     stage = resolvedStage
                 )
-                persistenceStore?.upsert(tracked)
+                if (persistenceStore != null) {
+                    val savedReal = persistenceStore.upsert(tracked)
+                    if (savedReal.isSuccess) {
+                        persistenceStore.removeResult(preSubmitKey)
+                    } else {
+                        // Retry once before keeping preSubmitKey intact as recovery fallback
+                        if (persistenceStore.upsert(tracked).isSuccess) {
+                            persistenceStore.removeResult(preSubmitKey)
+                        }
+                    }
+                }
 
                 val isNativeMl = plan.asset.mintlayerTokenId.isNullOrBlank()
                 val bridgeTokenDeltas = if (!isNativeMl && !plan.asset.mintlayerTokenId.isNullOrBlank()) {
@@ -1011,7 +1093,11 @@ class MintlayerBridgeOrchestrator(
                 ).getOrElse { err ->
                     return@withContext Result.failure(err)
                 }
-                persistenceStore?.upsert(tracked)
+                if (persistenceStore != null) {
+                    persistenceStore.upsert(tracked).onFailure {
+                        persistenceStore.upsert(tracked)
+                    }
+                }
                 Result.success(BridgeSubmissionOutcome(transfer = tracked, optimisticWalletRecord = null))
             }
         }

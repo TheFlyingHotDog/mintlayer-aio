@@ -1,9 +1,7 @@
-﻿package com.example.ui.screens
-import androidx.compose.ui.text.style.TextOverflow
+package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,10 +26,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -41,15 +37,12 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Commit
-import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.material.icons.filled.NewReleases
-import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Timeline
@@ -86,15 +79,12 @@ import com.example.data.model.CoreGitCommitItem
 import com.example.data.model.CoreNodeReleaseInfo
 import com.example.data.model.CoreReleaseHistoryItem
 import com.example.data.model.CoreSubsystemProgress
-import com.example.data.model.FoundingTeamMemberProfile
 import com.example.data.model.RoadmapMilestone
 import com.example.data.model.RoadmapMilestoneStatus
-import com.example.data.model.TeamSocialPost
 import com.example.ui.components.DropdownMenu
 import com.example.ui.components.DropdownMenuItem
 import com.example.ui.components.TapToCopyIdentifier
 import com.example.ui.components.currentCardSpacing
-import com.example.ui.components.fitToSingleLine
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
@@ -113,6 +103,71 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private data class OfficialEcosystemChannel(
+    val id: String,
+    val title: String,
+    val handleOrTag: String,
+    val description: String,
+    val httpsUrl: String
+)
+
+private val OFFICIAL_ECOSYSTEM_CHANNELS: List<OfficialEcosystemChannel> = listOf(
+    OfficialEcosystemChannel(
+        id = "x_mintlayer",
+        title = "Mintlayer Official",
+        handleOrTag = "@mintlayer • X",
+        description = "Official protocol announcements, Core releases, and Mainnet updates.",
+        httpsUrl = "https://x.com/mintlayer"
+    ),
+    OfficialEcosystemChannel(
+        id = "x_rbblab",
+        title = "RBB Lab",
+        handleOrTag = "@rbblab • X",
+        description = "Core engineering studio maintaining mintlayer-core, SDKs, and Explorer v2.",
+        httpsUrl = "https://x.com/rbblab"
+    ),
+    OfficialEcosystemChannel(
+        id = "x_enrico",
+        title = "Enrico Rubboli",
+        handleOrTag = "@enricorubboli • X",
+        description = "Founder & CEO of Mintlayer and RBB Lab.",
+        httpsUrl = "https://x.com/enricorubboli"
+    ),
+    OfficialEcosystemChannel(
+        id = "x_anna",
+        title = "Anna A. MacMillan",
+        handleOrTag = "@AnnaMacMillan • X",
+        description = "Co-Founder & COO of Mintlayer and RBB Lab.",
+        httpsUrl = "https://x.com/AnnaMacMillan"
+    ),
+    OfficialEcosystemChannel(
+        id = "gh_mintlayer",
+        title = "Mintlayer GitHub Organization",
+        handleOrTag = "github.com/mintlayer",
+        description = "Source code, releases, and engineering issue trackers.",
+        httpsUrl = "https://github.com/mintlayer"
+    ),
+    OfficialEcosystemChannel(
+        id = "docs_mintlayer",
+        title = "Mintlayer Developer Docs",
+        handleOrTag = "docs.mintlayer.org",
+        description = "Protocol documentation, SDKs, and API specifications.",
+        httpsUrl = "https://docs.mintlayer.org"
+    )
+)
+
+internal fun isSafeExternalHttpsUrl(rawUrl: String?): Boolean {
+    val trimmed = rawUrl?.trim().orEmpty()
+    if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }) {
+        return false
+    }
+    val parsed = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return false
+    if (!parsed.scheme.equals("https", ignoreCase = true)) return false
+    val host = parsed.host?.trim().orEmpty()
+    if (host.isEmpty() || !parsed.userInfo.isNullOrEmpty()) return false
+    return true
+}
+
 @Composable
 fun RoadmapAndTeamScreen(
     viewModel: MintlayerSurveillanceViewModel,
@@ -123,31 +178,31 @@ fun RoadmapAndTeamScreen(
     val selectedFilter by viewModel.selectedRoadmapFilter.collectAsStateWithLifecycle()
     val coreReleaseInfo by viewModel.coreNodeReleaseInfo.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncingRoadmap.collectAsStateWithLifecycle()
-    val foundingTeam by viewModel.foundingTeamProfiles.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
 
     var inAppWebModalTitle by rememberSaveable { mutableStateOf<String?>(null) }
     var inAppWebModalUrl by rememberSaveable { mutableStateOf<String?>(null) }
-    var inAppWebModalIsXFeed by rememberSaveable { mutableStateOf(false) }
+    var inAppWebModalIsChannels by rememberSaveable { mutableStateOf(false) }
 
-    var selectedTeamMemberIndex by rememberSaveable { mutableIntStateOf(0) }
-
-    val openInAppViewer: (String, String, Boolean) -> Unit = { title, url, isX ->
+    val openInAppViewer: (String, String, Boolean) -> Unit = { title, url, isChannels ->
         inAppWebModalTitle = title
         inAppWebModalUrl = url
-        inAppWebModalIsXFeed = isX
+        inAppWebModalIsChannels = isChannels
     }
 
     val openExternalUrl: (String) -> Unit = { url ->
-        runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val safeUrl = url.trim()
+        if (isSafeExternalHttpsUrl(safeUrl)) {
+            runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            }.onFailure {
+                runCatching { uriHandler.openUri(safeUrl) }
             }
-            context.startActivity(intent)
-        }.onFailure {
-            runCatching { uriHandler.openUri(url) }
         }
     }
 
@@ -193,11 +248,10 @@ fun RoadmapAndTeamScreen(
                             false
                         )
                     },
-                    onOpenInAppXHub = {
-                        val firstProfile = foundingTeam.firstOrNull()
+                    onOpenOfficialChannels = {
                         openInAppViewer(
-                            "LIVE X HUB • ${firstProfile?.xHandle ?: "@mintlayer"}",
-                            firstProfile?.xProfileUrl ?: "https://x.com/mintlayer",
+                            "OFFICIAL X & ECOSYSTEM CHANNELS",
+                            "https://x.com/mintlayer",
                             true
                         )
                     }
@@ -257,22 +311,19 @@ fun RoadmapAndTeamScreen(
         InAppWebPreviewDialog(
             title = inAppWebModalTitle!!,
             url = inAppWebModalUrl!!,
-            isXFeedMode = inAppWebModalIsXFeed,
-            teamProfiles = foundingTeam,
+            isOfficialChannelsMode = inAppWebModalIsChannels,
             coreReleaseInfo = coreReleaseInfo,
-            milestones = milestones,
-            onSyncMemberFeed = { profileId -> viewModel.syncTeamMemberXFeed(profileId) },
-            onLoadMorePosts = { profileId -> viewModel.loadMoreTeamMemberPosts(profileId) },
-            onSwitchUrl = { newTitle, newUrl, isX ->
+            onSyncReleases = { viewModel.syncRoadmapAndCoreReleases() },
+            onSwitchUrl = { newTitle, newUrl, isChannels ->
                 inAppWebModalTitle = newTitle
                 inAppWebModalUrl = newUrl
-                inAppWebModalIsXFeed = isX
+                inAppWebModalIsChannels = isChannels
             },
-            onOpenExternal = { openExternalUrl(inAppWebModalUrl!!) },
+            onOpenExternalUrl = { targetUrl -> openExternalUrl(targetUrl) },
             onDismiss = {
                 inAppWebModalTitle = null
                 inAppWebModalUrl = null
-                inAppWebModalIsXFeed = false
+                inAppWebModalIsChannels = false
             }
         )
     }
@@ -284,7 +335,7 @@ private fun RoadmapLiveSyncHeaderCard(
     isSyncing: Boolean,
     onSyncNow: () -> Unit,
     onPreviewOfficialRoadmapInApp: () -> Unit,
-    onOpenInAppXHub: () -> Unit
+    onOpenOfficialChannels: () -> Unit
 ) {
     val formattedSyncTime = remember(coreReleaseInfo.lastSyncedTimestamp) {
         SimpleDateFormat("MMM dd, HH:mm:ss", Locale.US).format(Date(coreReleaseInfo.lastSyncedTimestamp))
@@ -518,7 +569,7 @@ private fun RoadmapLiveSyncHeaderCard(
                     DropdownMenuItem(
                         text = {
                             Text(
-                                text = "OPEN IN-APP RBB LAB & TEAM X HUB",
+                                text = "OFFICIAL X & ECOSYSTEM LINKS",
                                 color = PurpleAccent,
                                 fontFamily = RobotoMonoFontFamily,
                                 fontWeight = FontWeight.Bold,
@@ -536,7 +587,7 @@ private fun RoadmapLiveSyncHeaderCard(
                         },
                         onClick = {
                             showActionsDropdown = false
-                            onOpenInAppXHub()
+                            onOpenOfficialChannels()
                         },
                         modifier = Modifier.testTag("roadmap_in_app_x_hub_btn")
                     )
@@ -1937,915 +1988,6 @@ private fun UniformReleaseMetricPill(
     }
 }
 
-@Composable
-private fun FoundingTeamSectionHeader(
-    profiles: List<FoundingTeamMemberProfile>,
-    selectedIndex: Int,
-    onSelectMemberIndex: (Int) -> Unit,
-    onOpenOfficialXInApp: () -> Unit
-) {
-    var showMemberDropdown by remember { mutableStateOf(false) }
-    val selectedProfile = profiles.getOrNull(selectedIndex) ?: profiles.firstOrNull()
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(SurfaceDark)
-            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
-            .border(1.dp, PurpleAccent.copy(alpha = 0.50f), AppThemeFlushCardShape)
-            .padding(horizontal = 12.dp, vertical = 10.dp)
-            .testTag("founding_team_x_directory_card"),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f).padding(end = 8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.People,
-                    contentDescription = null,
-                    tint = PurpleAccent,
-                    modifier = Modifier.size(19.dp)
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "FOUNDING TEAM & X HUB (${profiles.size})",
-                        color = PurpleAccent,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.5.sp,
-                        softWrap = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text(
-                        text = "Select account below to inspect live X feed",
-                        color = TextSecondary,
-                        fontSize = 14.sp,
-                        softWrap = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(PurpleAccent.copy(alpha = 0.18f))
-                    .border(1.dp, PurpleAccent, RoundedCornerShape(6.dp))
-                    .clickable { onOpenOfficialXInApp() }
-                    .padding(horizontal = 9.dp, vertical = 6.dp)
-                    .testTag("open_mintlayer_x_header_btn")
-            ) {
-                Text(
-                    text = "@MINTLAYER",
-                    color = PurpleAccent,
-                    fontFamily = RobotoMonoFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    softWrap = true
-                )
-            }
-        }
-
-        // Founding Team Member Dropdown Selector
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 42.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(SurfaceElevated)
-                    .border(1.dp, NeonCyan.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
-                    .clickable { showMemberDropdown = true }
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                    .testTag("founding_team_member_dropdown_btn"),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = if (selectedProfile != null) {
-                        "ACCOUNT: ${selectedProfile.name.uppercase()} (${selectedProfile.xHandle})"
-                    } else {
-                        "SELECT X ACCOUNT"
-                    },
-                    color = NeonCyan,
-                    fontFamily = RobotoMonoFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    softWrap = true,
-                    modifier = Modifier.weight(1f).padding(end = 8.dp)
-                )
-                Icon(
-                    imageVector = Icons.Default.ExpandMore,
-                    contentDescription = "Expand Account Selector",
-                    tint = NeonCyan,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            DropdownMenu(
-                expanded = showMemberDropdown,
-                onDismissRequest = { showMemberDropdown = false },
-                modifier = Modifier
-                    .widthIn(min = 288.dp, max = 364.dp)
-                    .background(SurfaceElevated)
-                    .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
-            ) {
-                profiles.forEachIndexed { idx, member ->
-                    val isSelected = selectedIndex == idx
-                    DropdownMenuItem(
-                        text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "${member.name} (${member.xHandle})",
-                                    color = if (isSelected) NeonCyan else TextPrimary,
-                                    fontFamily = RobotoMonoFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                    softWrap = true
-                                )
-                                Text(
-                                    text = "${member.badgeTag} • ${member.roleTitle}",
-                                    color = TextSecondary,
-                                    fontSize = 14.sp,
-                                    softWrap = true
-                                )
-                            }
-                        },
-                        trailingIcon = if (isSelected) {
-                            {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = null,
-                                    tint = NeonCyan,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        } else null,
-                        onClick = {
-                            onSelectMemberIndex(idx)
-                            showMemberDropdown = false
-                        },
-                        modifier = Modifier.testTag("select_team_member_${member.id}")
-                    )
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun FoundingTeamMemberCard(
-    profile: FoundingTeamMemberProfile,
-    onSyncMemberFeed: () -> Unit,
-    onLoadMorePosts: () -> Unit,
-    onOpenInAppX: (String, String) -> Unit,
-    onOpenInAppWeb: (String, String) -> Unit
-) {
-    var selectedTagFilter by rememberSaveable(profile.id) { mutableStateOf<String?>(null) }
-    var selectedThreadPostId by rememberSaveable(profile.id) {
-        mutableStateOf(profile.recentPosts.firstOrNull()?.id)
-    }
-    var isBioExpanded by rememberSaveable(profile.id) { mutableStateOf(false) }
-    val feedScrollState = rememberScrollState()
-
-    val badgeColor = when (profile.badgeTag) {
-        "FOUNDER", "CO-FOUNDER" -> WhaleGold
-        "OFFICIAL X" -> NeonCyan
-        "CORE LAB" -> PurpleAccent
-        else -> MintlayerGreen
-    }
-
-    val cleanHandle = profile.xHandle.removePrefix("@").ifBlank { "mintlayer" }
-
-    val distinctTags = remember(profile.recentPosts) {
-        profile.recentPosts.map { it.tagLabel }.distinct()
-    }
-
-    val filteredPosts = remember(profile.recentPosts, selectedTagFilter) {
-        if (selectedTagFilter == null) {
-            profile.recentPosts
-        } else {
-            profile.recentPosts.filter { it.tagLabel.equals(selectedTagFilter, ignoreCase = true) }
-        }
-    }
-
-    val spacing = currentCardSpacing()
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
-            .testTag("team_profile_card_${profile.id}"),
-        shape = AppThemeFlushCardShape,
-        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-        border = CardDefaults.outlinedCardBorder().copy(
-            brush = SolidColor(badgeColor.copy(alpha = 0.45f))
-        )
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(spacing.cardInternalPadding),
-            verticalArrangement = Arrangement.spacedBy(spacing.sectionSpacing)
-        ) {
-            // Top Header: Name + Verified Icon + Role Title + Stacked Badge
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                @OptIn(ExperimentalLayoutApi::class)
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(end = 8.dp)
-                    ) {
-                        Text(
-                            text = profile.name,
-                            color = TextPrimary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp,
-                            softWrap = true
-                        )
-                        Icon(
-                            imageVector = Icons.Default.Verified,
-                            contentDescription = "Verified",
-                            tint = badgeColor,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(badgeColor.copy(alpha = 0.16f))
-                            .border(1.dp, badgeColor.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = profile.badgeTag,
-                            color = badgeColor,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            softWrap = true
-                        )
-                    }
-                }
-
-                Text(
-                    text = "${profile.xHandle} • ${profile.roleTitle}",
-                    color = badgeColor,
-                    fontFamily = RobotoMonoFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
-                    lineHeight = 18.sp
-                )
-            }
-
-            // Bio Summary
-            Text(
-                text = profile.bioSummary,
-                color = TextSecondary,
-                fontSize = 14.sp,
-                lineHeight = 19.sp
-            )
-
-            // Focus Areas Stacked Full-Width (Label Stacked Above Focus Value — Zero Collision)
-            if (profile.focusAreas.isNotEmpty()) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    profile.focusAreas.take(3).forEachIndexed { idx, area ->
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(SurfaceElevated)
-                                .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = "FOCUS AREA #${idx + 1}",
-                                color = TextSecondary,
-                                fontFamily = RobotoMonoFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp
-                            )
-                            Text(
-                                text = area,
-                                color = TextPrimary,
-                                fontFamily = RobotoMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                lineHeight = 19.sp
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Always-Visible Seamless In-App Vertical Scrolling X Feed Container
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(SurfaceElevated)
-                    .border(1.dp, badgeColor.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-                    .padding(spacing.subCardPadding)
-                    .testTag("in_app_x_feed_container_${profile.id}"),
-                verticalArrangement = Arrangement.spacedBy(spacing.sectionSpacing)
-            ) {
-                // Stacked Feed Header + Sync Status Badge
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Forum,
-                            contentDescription = null,
-                            tint = NeonCyan,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "IN-APP VERTICAL X FEED • ${profile.xHandle}",
-                            color = NeonCyan,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            softWrap = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "SHOWING ${filteredPosts.size} OF ${profile.recentPosts.size} RECENT POSTS",
-                            color = MintlayerGreen,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            softWrap = true,
-                            modifier = Modifier.padding(end = 6.dp)
-                        )
-                        Text(
-                            text = profile.lastSyncedLabel,
-                            color = WhaleGold,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            softWrap = true
-                        )
-                    }
-                }
-
-                // Compact Topic Tag Filter Dropdown (Replaces multi-row tag filter chips)
-                var showTopicDropdown by remember(profile.id) { mutableStateOf(false) }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("x_topic_filters_${profile.id}")
-                ) {
-                    val activeTopicLabel = if (selectedTagFilter == null) {
-                        "TOPIC FILTER: ALL RECENT POSTS (${profile.recentPosts.size})"
-                    } else {
-                        val cnt = profile.recentPosts.count { it.tagLabel.equals(selectedTagFilter, ignoreCase = true) }
-                        "TOPIC FILTER: $selectedTagFilter ($cnt)"
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 42.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(ObsidianBackground)
-                            .border(
-                                width = 1.dp,
-                                color = if (selectedTagFilter == null) NeonCyan else PurpleAccent,
-                                shape = RoundedCornerShape(8.dp)
-                            )
-                            .clickable { showTopicDropdown = true }
-                            .padding(horizontal = 10.dp, vertical = 9.dp)
-                            .testTag("x_filter_all_${profile.id}"),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = activeTopicLabel,
-                            color = if (selectedTagFilter == null) NeonCyan else PurpleAccent,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            softWrap = true,
-                            modifier = Modifier.weight(1f).padding(end = 8.dp)
-                        )
-                        Icon(
-                            imageVector = Icons.Default.ExpandMore,
-                            contentDescription = "Expand Topic Filter",
-                            tint = if (selectedTagFilter == null) NeonCyan else PurpleAccent,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
-
-                    DropdownMenu(
-                        expanded = showTopicDropdown,
-                        onDismissRequest = { showTopicDropdown = false },
-                        modifier = Modifier
-                            .widthIn(min = 288.dp, max = 364.dp)
-                            .background(SurfaceElevated)
-                            .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
-                    ) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "ALL RECENT POSTS (${profile.recentPosts.size})",
-                                    color = if (selectedTagFilter == null) NeonCyan else TextPrimary,
-                                    fontFamily = RobotoMonoFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                    softWrap = true
-                                )
-                            },
-                            trailingIcon = if (selectedTagFilter == null) {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Default.Check,
-                                        contentDescription = null,
-                                        tint = NeonCyan,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            } else null,
-                            onClick = {
-                                selectedTagFilter = null
-                                showTopicDropdown = false
-                            }
-                        )
-                        distinctTags.forEach { tag ->
-                            val isTagSelected = selectedTagFilter.equals(tag, ignoreCase = true)
-                            val countForTag = profile.recentPosts.count {
-                                it.tagLabel.equals(tag, ignoreCase = true)
-                            }
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "TOPIC: $tag ($countForTag)",
-                                        color = if (isTagSelected) PurpleAccent else TextPrimary,
-                                        fontFamily = RobotoMonoFontFamily,
-                                        fontWeight = if (isTagSelected) FontWeight.Bold else FontWeight.Normal,
-                                        fontSize = 14.sp,
-                                        softWrap = true
-                                    )
-                                },
-                                trailingIcon = if (isTagSelected) {
-                                    {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = null,
-                                            tint = PurpleAccent,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                } else null,
-                                onClick = {
-                                    selectedTagFilter = if (isTagSelected) null else tag
-                                    showTopicDropdown = false
-                                }
-                            )
-                        }
-                    }
-                }
-
-                // Seamless Bounded Vertical Scrolling Feed Viewport
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 240.dp, max = 380.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(ObsidianBackground)
-                        .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
-                        .verticalScroll(feedScrollState)
-                        .padding(10.dp)
-                        .testTag("vertical_x_feed_${profile.id}"),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    filteredPosts.forEach { post ->
-                        val isThreadExpanded = selectedThreadPostId == post.id
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(SurfaceDark)
-                                .border(
-                                    width = 1.dp,
-                                    color = if (isThreadExpanded) NeonCyan.copy(alpha = 0.75f)
-                                    else if (post.isPinned) WhaleGold.copy(alpha = 0.65f)
-                                    else BorderSubtle,
-                                    shape = RoundedCornerShape(8.dp)
-                                )
-                                .clickable {
-                                    selectedThreadPostId = if (isThreadExpanded) null else post.id
-                                }
-                                .padding(12.dp)
-                                .testTag("x_post_card_${post.id}"),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            // Stacked Post Author/Date Header + Topic/Pinned Badges (Zero Horizontal Collision)
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Text(
-                                    text = "@$cleanHandle • ${post.dateLabel}",
-                                    color = if (post.isPinned) WhaleGold else badgeColor,
-                                    fontFamily = RobotoMonoFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                    softWrap = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-
-                                FlowRow(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(5.dp))
-                                            .background(NeonCyan.copy(alpha = 0.16f))
-                                            .border(1.dp, NeonCyan.copy(alpha = 0.65f), RoundedCornerShape(5.dp))
-                                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                                    ) {
-                                        Text(
-                                            text = post.tagLabel,
-                                            color = NeonCyan,
-                                            fontFamily = RobotoMonoFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 14.sp,
-                                            softWrap = true
-                                        )
-                                    }
-
-                                    if (post.threadReplies.isNotEmpty()) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(5.dp))
-                                                .background(PurpleAccent.copy(alpha = 0.16f))
-                                                .border(1.dp, PurpleAccent.copy(alpha = 0.65f), RoundedCornerShape(5.dp))
-                                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                                        ) {
-                                            Text(
-                                                text = if (isThreadExpanded) "HIDE THREAD" else "THREAD (${post.threadReplies.size})",
-                                                color = PurpleAccent,
-                                                fontFamily = RobotoMonoFontFamily,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 14.sp,
-                                                softWrap = true
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Full Post Content (Natural Multi-Line Wrap, Zero Truncation)
-                            Text(
-                                text = post.content,
-                                color = TextPrimary,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp
-                            )
-
-                            // Post Verification / Dispatch Summary
-                            Text(
-                                text = post.metricsSummary,
-                                color = MintlayerGreen,
-                                fontFamily = RobotoMonoFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp,
-                                lineHeight = 18.sp
-                            )
-
-                            // In-Card Post Thread Detail View on Tap
-                            AnimatedVisibility(visible = isThreadExpanded) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 4.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(ObsidianBackground)
-                                        .border(1.dp, PurpleAccent.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
-                                        .padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        text = "IN-APP POST THREAD DETAIL (${profile.xHandle})",
-                                        color = PurpleAccent,
-                                        fontFamily = RobotoMonoFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 14.sp
-                                    )
-
-                                    post.threadReplies.forEach { replyText ->
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(SurfaceElevated)
-                                                .border(1.dp, BorderSubtle, RoundedCornerShape(6.dp))
-                                                .padding(10.dp),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Text(
-                                                text = replyText,
-                                                color = TextPrimary,
-                                                fontSize = 14.sp,
-                                                lineHeight = 19.sp
-                                            )
-                                        }
-                                    }
-
-                                    // 1-Tap Full-Screen In-App Thread Reader Button
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(NeonCyan.copy(alpha = 0.16f))
-                                            .border(1.dp, NeonCyan, RoundedCornerShape(6.dp))
-                                            .clickable {
-                                                onOpenInAppX(
-                                                    "${profile.name} • ${post.tagLabel}",
-                                                    post.postUrl
-                                                )
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Fullscreen,
-                                            contentDescription = "Open Full-Screen In-App Thread Reader",
-                                            tint = NeonCyan,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Text(
-                                            text = "OPEN FULL-SCREEN THREAD READER",
-                                            color = NeonCyan,
-                                            fontFamily = RobotoMonoFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 14.sp,
-                                            softWrap = true,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Per-Card "Load More Posts" and "Sync Latest X Feed" Full-Width Stacked Buttons
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(
-                                if (profile.hasMoreArchivePosts) WhaleGold.copy(alpha = 0.16f)
-                                else SurfaceDark
-                            )
-                            .border(
-                                width = 1.dp,
-                                color = if (profile.hasMoreArchivePosts) WhaleGold else BorderSubtle,
-                                shape = RoundedCornerShape(8.dp)
-                            )
-                            .clickable { onLoadMorePosts() }
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                            .testTag("load_more_x_${profile.id}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ExpandMore,
-                            contentDescription = "Load More Posts",
-                            tint = if (profile.hasMoreArchivePosts) WhaleGold else TextSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = if (profile.hasMoreArchivePosts) {
-                                "LOAD MORE RECENT POSTS (${profile.xHandle})"
-                            } else {
-                                "ALL RECENT POSTS LOADED (${profile.recentPosts.size})"
-                            },
-                            color = if (profile.hasMoreArchivePosts) WhaleGold else TextSecondary,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            softWrap = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(MintlayerGreen.copy(alpha = 0.16f))
-                            .border(1.dp, MintlayerGreen, RoundedCornerShape(8.dp))
-                            .clickable { onSyncMemberFeed() }
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                            .testTag("sync_x_${profile.id}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Sync Latest X Feed",
-                            tint = MintlayerGreen,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "SYNC LATEST POSTS IN-APP (${profile.xHandle})",
-                            color = MintlayerGreen,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            softWrap = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-
-            // Full-Width Stacked Navigation & Inspector Buttons (Preserves all testTags)
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                // Button 1: Open Full-Screen In-App Live X Feed with Account Switcher
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(NeonCyan.copy(alpha = 0.16f))
-                        .border(1.dp, NeonCyan, RoundedCornerShape(8.dp))
-                        .clickable {
-                            onOpenInAppX("${profile.name} (${profile.xHandle})", profile.xProfileUrl)
-                        }
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                        .testTag("open_x_${profile.id}"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Fullscreen,
-                        contentDescription = "Open In-App X Feed",
-                        tint = NeonCyan,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = "OPEN FULL-SCREEN X FEED (${profile.xHandle})",
-                        color = NeonCyan,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        softWrap = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                // Button 2: Toggle Extended Profile Dossier Summary inside card
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(
-                            if (isBioExpanded) PurpleAccent.copy(alpha = 0.26f)
-                            else PurpleAccent.copy(alpha = 0.14f)
-                        )
-                        .border(1.dp, PurpleAccent, RoundedCornerShape(8.dp))
-                        .clickable { isBioExpanded = !isBioExpanded }
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                        .testTag("preview_x_${profile.id}"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.People,
-                        contentDescription = "Toggle Profile Bio Details",
-                        tint = PurpleAccent,
-                        modifier = Modifier.size(17.dp)
-                    )
-                    Text(
-                        text = if (isBioExpanded) "HIDE PROFILE DOSSIER" else "SHOW PROFILE DOSSIER & LINKS",
-                        color = PurpleAccent,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        softWrap = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                AnimatedVisibility(visible = isBioExpanded) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(ObsidianBackground)
-                            .border(1.dp, PurpleAccent.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "${profile.name} (${profile.xHandle})",
-                            color = NeonCyan,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
-                        )
-                        Text(
-                            text = profile.roleTitle,
-                            color = WhaleGold,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
-                            lineHeight = 18.sp
-                        )
-                        Text(
-                            text = profile.bioSummary,
-                            color = TextPrimary,
-                            fontSize = 14.sp,
-                            lineHeight = 19.sp
-                        )
-                    }
-                }
-
-                // Button 3: Open Website or GitHub In-App
-                val thirdUrl = profile.websiteUrl ?: profile.githubUrl
-                val thirdLabel = if (profile.websiteUrl != null) "OFFICIAL WEBSITE" else "GITHUB PROFILE"
-                if (thirdUrl != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(SurfaceElevated)
-                            .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
-                            .clickable {
-                                onOpenInAppWeb("${profile.name} • Official Site", thirdUrl)
-                            }
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                            .testTag("open_gh_${profile.id}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Language,
-                            contentDescription = "Open In-App Web",
-                            tint = MintlayerGreen,
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Text(
-                            text = "OPEN $thirdLabel IN-APP",
-                            color = MintlayerGreen,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            softWrap = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
 
 @Composable
 private fun RoadmapTimelineFilterBar(
@@ -3213,32 +2355,18 @@ private fun RoadmapMilestoneCard(
     }
 }
 
+
 @Composable
 private fun InAppWebPreviewDialog(
     title: String,
     url: String,
-    isXFeedMode: Boolean,
-    teamProfiles: List<FoundingTeamMemberProfile>,
+    isOfficialChannelsMode: Boolean,
     coreReleaseInfo: CoreNodeReleaseInfo,
-    milestones: List<RoadmapMilestone>,
-    onSyncMemberFeed: (String) -> Unit,
-    onLoadMorePosts: (String) -> Unit,
+    onSyncReleases: () -> Unit,
     onSwitchUrl: (String, String, Boolean) -> Unit,
-    onOpenExternal: () -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var refreshNonce by rememberSaveable(url) { mutableIntStateOf(0) }
-    var useExpandedViewMode by rememberSaveable(url) { mutableStateOf(false) }
-
-    val matchedProfile = remember(url, teamProfiles, refreshNonce) {
-        teamProfiles.firstOrNull { profile ->
-            url.contains(profile.xHandle.removePrefix("@"), ignoreCase = true) ||
-                profile.recentPosts.any { it.postUrl.equals(url, ignoreCase = true) } ||
-                (profile.websiteUrl != null && url.equals(profile.websiteUrl, ignoreCase = true)) ||
-                (profile.githubUrl != null && url.equals(profile.githubUrl, ignoreCase = true))
-        } ?: teamProfiles.firstOrNull()
-    }
-
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -3255,7 +2383,7 @@ private fun InAppWebPreviewDialog(
             color = ObsidianBackground
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Top Bar with Back, Title, Reload, and Close
+                // Top Bar with Back, Title, Reload, External Open, and Close
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3301,10 +2429,10 @@ private fun InAppWebPreviewDialog(
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Text(
-                                    text = "IN-APP LIVE VIEW",
+                                    text = if (isOfficialChannelsMode) "DIRECT OFFICIAL HTTPS LINKS" else "LIVE GITHUB INSPECTOR",
                                     color = TextSecondary,
                                     fontFamily = RobotoMonoFontFamily,
-                                    fontSize = 14.sp
+                                    fontSize = 12.sp
                                 )
                             }
                         }
@@ -3313,60 +2441,42 @@ private fun InAppWebPreviewDialog(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(PurpleAccent.copy(alpha = 0.18f))
-                                    .border(1.dp, PurpleAccent, RoundedCornerShape(8.dp))
-                                    .clickable { useExpandedViewMode = !useExpandedViewMode }
-                                    .padding(horizontal = 9.dp, vertical = 9.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = if (useExpandedViewMode) "NATIVE" else "LIVE",
-                                    color = PurpleAccent,
-                                    fontFamily = RobotoMonoFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                    softWrap = true
-                                )
+                            if (!isOfficialChannelsMode) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(SurfaceElevated)
+                                        .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
+                                        .clickable { onSyncReleases() },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = "Reload",
+                                        tint = MintlayerGreen,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
                             }
 
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(SurfaceElevated)
-                                    .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        refreshNonce++
-                                        matchedProfile?.let { onSyncMemberFeed(it.id) }
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Refresh,
-                                    contentDescription = "Reload",
-                                    tint = MintlayerGreen,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(SurfaceElevated)
-                                    .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
-                                    .clickable { onOpenExternal() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                    contentDescription = "Optional External Open",
-                                    tint = TextSecondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                            if (isSafeExternalHttpsUrl(url)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(SurfaceElevated)
+                                        .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
+                                        .clickable { onOpenExternalUrl(url) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                        contentDescription = "Open External HTTPS Link",
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
 
                             Box(
@@ -3390,84 +2500,16 @@ private fun InAppWebPreviewDialog(
                     }
                 }
 
-                // Full-Width Stacked In-App Account Switcher Rows
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(SurfaceElevated)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    teamProfiles.forEach { member ->
-                        val isActiveAccount = matchedProfile?.id == member.id
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(
-                                    if (isActiveAccount) NeonCyan.copy(alpha = 0.22f)
-                                    else SurfaceDark
-                                )
-                                .border(
-                                    width = 1.dp,
-                                    color = if (isActiveAccount) NeonCyan else BorderSubtle,
-                                    shape = RoundedCornerShape(6.dp)
-                                )
-                                .clickable {
-                                    onSwitchUrl(
-                                        "${member.name} (${member.xHandle})",
-                                        member.xProfileUrl,
-                                        true
-                                    )
-                                }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "${member.name} • ${member.xHandle}",
-                                color = if (isActiveAccount) NeonCyan else TextPrimary,
-                                fontFamily = RobotoMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                softWrap = true,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 8.dp)
-                            )
-                            Text(
-                                text = if (isActiveAccount) "ACTIVE" else "VIEW",
-                                color = if (isActiveAccount) MintlayerGreen else TextSecondary,
-                                fontFamily = RobotoMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                softWrap = true
-                            )
-                        }
-                    }
-                }
-
                 HorizontalDivider(color = BorderSubtle)
 
                 InAppNativeLiveContentInspector(
                     url = url,
-                    isXFeedMode = isXFeedMode,
-                    matchedProfile = matchedProfile,
-                    allProfiles = teamProfiles,
+                    isOfficialChannelsMode = isOfficialChannelsMode,
                     coreReleaseInfo = coreReleaseInfo,
-                    milestones = milestones,
-                    onSyncMemberFeed = onSyncMemberFeed,
-                    onLoadMorePosts = onLoadMorePosts,
-                    onSelectAccount = { member ->
-                        onSwitchUrl(
-                            "${member.name} (${member.xHandle})",
-                            member.xProfileUrl,
-                            true
-                        )
+                    onSelectUrl = { newTitle, newUrl, isChannels ->
+                        onSwitchUrl(newTitle, newUrl, isChannels)
                     },
-                    onSelectUrl = { newTitle, newUrl, isX ->
-                        onSwitchUrl(newTitle, newUrl, isX)
-                    },
+                    onOpenExternalUrl = onOpenExternalUrl,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -3480,26 +2522,15 @@ private fun InAppWebPreviewDialog(
 @Composable
 private fun InAppNativeLiveContentInspector(
     url: String,
-    isXFeedMode: Boolean,
-    matchedProfile: FoundingTeamMemberProfile?,
-    allProfiles: List<FoundingTeamMemberProfile>,
+    isOfficialChannelsMode: Boolean,
     coreReleaseInfo: CoreNodeReleaseInfo,
-    milestones: List<RoadmapMilestone>,
-    onSyncMemberFeed: (String) -> Unit,
-    onLoadMorePosts: (String) -> Unit,
-    onSelectAccount: (FoundingTeamMemberProfile) -> Unit,
     onSelectUrl: (String, String, Boolean) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isXContext = isXFeedMode ||
+    val isXContext = isOfficialChannelsMode ||
         url.contains("x.com/", ignoreCase = true) ||
         url.contains("twitter.com/", ignoreCase = true)
-
-    val focusedPost: TeamSocialPost? = remember(url, matchedProfile) {
-        matchedProfile?.recentPosts?.firstOrNull {
-            it.postUrl.equals(url, ignoreCase = true)
-        }
-    }
 
     LazyColumn(
         modifier = modifier
@@ -3507,70 +2538,8 @@ private fun InAppNativeLiveContentInspector(
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        if (isXContext && matchedProfile != null) {
-            if (focusedPost != null) {
-                item(key = "focused_thread_detail_${focusedPost.id}") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(SurfaceDark)
-                            .border(1.dp, PurpleAccent, RoundedCornerShape(12.dp))
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "IN-APP POST THREAD READER • ${matchedProfile.xHandle}",
-                            color = PurpleAccent,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
-                        )
-                        Text(
-                            text = "${matchedProfile.name} • ${focusedPost.dateLabel} • ${focusedPost.tagLabel}",
-                            color = WhaleGold,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
-                        )
-                        Text(
-                            text = focusedPost.content,
-                            color = TextPrimary,
-                            fontSize = 14.5.sp,
-                            lineHeight = 20.5.sp
-                        )
-                        Text(
-                            text = focusedPost.metricsSummary,
-                            color = MintlayerGreen,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp
-                        )
-                        if (focusedPost.threadReplies.isNotEmpty()) {
-                            HorizontalDivider(color = BorderSubtle)
-                            focusedPost.threadReplies.forEach { reply ->
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(SurfaceElevated)
-                                        .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
-                                        .padding(10.dp)
-                                ) {
-                                    Text(
-                                        text = reply,
-                                        color = TextPrimary,
-                                        fontSize = 14.sp,
-                                        lineHeight = 19.sp
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            item(key = "native_x_profile_banner_${matchedProfile.id}") {
+        if (isXContext) {
+            item(key = "official_channels_header") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3578,293 +2547,95 @@ private fun InAppNativeLiveContentInspector(
                         .background(SurfaceDark)
                         .border(1.dp, NeonCyan.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
                         .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(end = 8.dp)
-                        ) {
-                            Text(
-                                text = matchedProfile.name,
-                                color = TextPrimary,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp,
-                                softWrap = true
-                            )
-                            Icon(
-                                imageVector = Icons.Default.Verified,
-                                contentDescription = "Verified",
-                                tint = NeonCyan,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(WhaleGold.copy(alpha = 0.18f))
-                                .border(1.dp, WhaleGold, RoundedCornerShape(6.dp))
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = matchedProfile.badgeTag,
-                                color = WhaleGold,
-                                fontFamily = RobotoMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                softWrap = true
-                            )
-                        }
-                    }
-
                     Text(
-                        text = "${matchedProfile.xHandle} • ${matchedProfile.roleTitle}",
+                        text = "OFFICIAL MINTLAYER & RBB LAB CHANNELS",
                         color = NeonCyan,
                         fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
-                        lineHeight = 18.sp
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
                     )
-
                     Text(
-                        text = matchedProfile.bioSummary,
-                        color = TextPrimary,
-                        fontSize = 14.sp,
+                        text = "Open verified official X profiles, GitHub repositories, and documentation directly in your browser over HTTPS.",
+                        color = TextSecondary,
+                        fontSize = 13.5.sp,
                         lineHeight = 19.sp
                     )
-
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "LIVE X FEED (${matchedProfile.recentPosts.size} DISPATCHES • ${matchedProfile.lastSyncedLabel})",
-                            color = MintlayerGreen,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
-                        )
-                        if (matchedProfile.websiteUrl != null) {
-                            Text(
-                                text = matchedProfile.websiteUrl,
-                                color = PurpleAccent,
-                                fontFamily = RobotoMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
-                            )
-                        }
-                    }
                 }
             }
 
-            items(matchedProfile.recentPosts, key = { it.id }) { post ->
-                val isSelectedPost = focusedPost?.id == post.id
+            items(OFFICIAL_ECOSYSTEM_CHANNELS, key = { it.id }) { channel ->
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .background(SurfaceDark)
-                        .border(
-                            width = 1.dp,
-                            color = if (isSelectedPost) PurpleAccent else BorderSubtle,
-                            shape = RoundedCornerShape(10.dp)
-                        )
-                        .clickable {
-                            onSelectUrl(
-                                "${matchedProfile.name} • ${post.tagLabel}",
-                                post.postUrl,
-                                true
-                            )
-                        }
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "${matchedProfile.xHandle} • ${post.dateLabel}",
-                            color = WhaleGold,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            softWrap = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Text(
-                            text = "TOPIC: ${post.tagLabel} • ${post.metricsSummary}",
-                            color = NeonCyan,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
-                        )
-                    }
-                    Text(
-                        text = post.content,
-                        color = TextPrimary,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp
-                    )
-                    if (post.threadReplies.isNotEmpty()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            post.threadReplies.forEach { reply ->
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(SurfaceElevated)
-                                        .border(1.dp, BorderSubtle, RoundedCornerShape(6.dp))
-                                        .padding(10.dp)
-                                ) {
-                                    Text(
-                                        text = reply,
-                                        color = TextPrimary,
-                                        fontSize = 14.sp,
-                                        lineHeight = 19.sp
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            item(key = "modal_load_more_and_sync_${matchedProfile.id}") {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(WhaleGold.copy(alpha = 0.16f))
-                            .border(1.dp, WhaleGold, RoundedCornerShape(8.dp))
-                            .clickable { onLoadMorePosts(matchedProfile.id) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ExpandMore,
-                            contentDescription = "Load More Posts",
-                            tint = WhaleGold,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = if (matchedProfile.hasMoreArchivePosts) {
-                                "LOAD MORE RECENT POSTS (${matchedProfile.xHandle})"
-                            } else {
-                                "ALL RECENT POSTS LOADED (${matchedProfile.recentPosts.size})"
-                            },
-                            color = WhaleGold,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            softWrap = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(MintlayerGreen.copy(alpha = 0.16f))
-                            .border(1.dp, MintlayerGreen, RoundedCornerShape(8.dp))
-                            .clickable { onSyncMemberFeed(matchedProfile.id) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Sync Latest Posts",
-                            tint = MintlayerGreen,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "SYNC LATEST POSTS IN-APP (${matchedProfile.xHandle})",
-                            color = MintlayerGreen,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            softWrap = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-
-            item(key = "all_ecosystem_x_stream_header") {
-                Text(
-                    text = "ALL FOUNDING TEAM & ECOSYSTEM X DISPATCHES",
-                    color = PurpleAccent,
-                    fontFamily = RobotoMonoFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp)
-                )
-            }
-
-            val otherProfiles = allProfiles.filter { it.id != matchedProfile.id }
-            items(otherProfiles, key = { "other_${it.id}" }) { member ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(SurfaceElevated)
                         .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
-                        .clickable { onSelectAccount(member) }
-                        .padding(12.dp),
+                        .clickable { onOpenExternalUrl(channel.httpsUrl) }
+                        .padding(12.dp)
+                        .testTag("official_channel_${channel.id}"),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "${member.name} • ${member.xHandle}",
-                            color = NeonCyan,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            softWrap = true,
-                            modifier = Modifier.padding(end = 6.dp)
-                        )
-                        Text(
-                            text = "SWITCH STREAM",
-                            color = MintlayerGreen,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            softWrap = true
-                        )
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = channel.title,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
+                                softWrap = true
+                            )
+                            Text(
+                                text = channel.handleOrTag,
+                                color = NeonCyan,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                softWrap = true
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(MintlayerGreen.copy(alpha = 0.16f))
+                                .border(1.dp, MintlayerGreen.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "OPEN",
+                                color = MintlayerGreen,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = "Open ${channel.title}",
+                                tint = MintlayerGreen,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
                     }
-                    member.recentPosts.firstOrNull()?.let { latest ->
-                        Text(
-                            text = latest.content,
-                            color = TextPrimary,
-                            fontSize = 14.sp,
-                            lineHeight = 19.sp
-                        )
-                    }
+                    Text(
+                        text = channel.description,
+                        color = TextSecondary,
+                        fontSize = 13.5.sp,
+                        lineHeight = 19.sp
+                    )
+                    Text(
+                        text = channel.httpsUrl,
+                        color = PurpleAccent,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 12.sp,
+                        softWrap = true
+                    )
                 }
             }
         } else {

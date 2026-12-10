@@ -7,6 +7,7 @@ import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.RoundingMode
 import java.util.Locale
+import javax.crypto.Cipher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -53,7 +54,8 @@ data class PreparedStakingTransactionPlan(
  */
 class MintlayerStakingTransactionBuilder(
     private val cryptoEngine: MintlayerCryptoEngine = NativeMintlayerCryptoEngine,
-    private val apiClient: MintlayerApiV2Client? = null
+    private val apiClient: MintlayerApiV2Client? = null,
+    val pendingSpentTracker: PendingSpentUtxoTracker? = null
 ) {
 
     suspend fun prepareCreateDelegation(
@@ -79,7 +81,9 @@ class MintlayerStakingTransactionBuilder(
             ?: DEFAULT_FEE_RATE_ATOMS_PER_KB
         val inclusionHeight = resolveInclusionHeight(snapshot)
         val changeAddr = snapshot.nextUnusedChangeAddress.ifBlank { snapshot.primaryReceiveAddress }
-        val coinUtxos = snapshot.spendableUtxos
+        val availableUtxos = pendingSpentTracker?.filterUnspentMl(accountId, snapshot.spendableUtxos)
+            ?: snapshot.spendableUtxos
+        val coinUtxos = availableUtxos
             .filter { it.tokenId.isNullOrBlank() && it.coinAtoms > BigInteger.ZERO }
             .sortedByDescending { it.coinAtoms }
 
@@ -107,9 +111,19 @@ class MintlayerStakingTransactionBuilder(
         }
 
         if (sum < feeAtoms) {
-            return@withContext Result.failure(
-                IllegalStateException("Insufficient spendable ML for CreateDelegation fee. Need ${formatMl(feeAtoms)} ML, available ${formatMl(sum)} ML.")
-            )
+            // Retry exact no-change size when spending all ML toward the CreateDelegation fee near 1 KB boundaries
+            val noChangeOutputs = listOf(TransferOutputSpec.CreateDelegation(cleanPool, cleanOwner))
+            val noChangeBytes = runCatching {
+                cryptoEngine.estimateTransferSizeBytes(selected, noChangeOutputs)
+            }.getOrDefault(200L + selected.size * 115L + 48L)
+            val noChangeFee = MintlayerTransactionBuilder.computeFeeAtoms(noChangeBytes, feeRate)
+            if (sum < noChangeFee) {
+                return@withContext Result.failure(
+                    IllegalStateException("Insufficient spendable ML for CreateDelegation fee. Need ${formatMl(noChangeFee)} ML, available ${formatMl(sum)} ML.")
+                )
+            }
+            estBytes = noChangeBytes
+            feeAtoms = sum
         }
 
         val changeAtoms = sum - feeAtoms
@@ -167,7 +181,9 @@ class MintlayerStakingTransactionBuilder(
             ?: DEFAULT_FEE_RATE_ATOMS_PER_KB
         val inclusionHeight = resolveInclusionHeight(snapshot)
         val changeAddr = snapshot.nextUnusedChangeAddress.ifBlank { snapshot.primaryReceiveAddress }
-        val coinUtxos = snapshot.spendableUtxos
+        val availableUtxos = pendingSpentTracker?.filterUnspentMl(accountId, snapshot.spendableUtxos)
+            ?: snapshot.spendableUtxos
+        val coinUtxos = availableUtxos
             .filter { it.tokenId.isNullOrBlank() && it.coinAtoms > BigInteger.ZERO }
             .sortedByDescending { it.coinAtoms }
 
@@ -196,11 +212,21 @@ class MintlayerStakingTransactionBuilder(
         }
 
         if (sum < stakeAmountAtoms + feeAtoms) {
-            return@withContext Result.failure(
-                IllegalStateException(
-                    "Insufficient spendable ML. Keep enough ML for the network fee: need ${formatMl(stakeAmountAtoms + feeAtoms)} ML (incl. ${formatMl(feeAtoms)} ML fee), available ${formatMl(sum)} ML."
+            // Retry exact no-change size when sweeping max spendable ML into a delegation near 1 KB boundaries
+            val sweepOutputs = listOf(TransferOutputSpec.DelegateStaking(cleanDlg, stakeAmountAtoms))
+            val sweepBytes = runCatching {
+                cryptoEngine.estimateTransferSizeBytes(selected, sweepOutputs)
+            }.getOrDefault(190L + selected.size * 115L + 48L)
+            val sweepFee = MintlayerTransactionBuilder.computeFeeAtoms(sweepBytes, feeRate)
+            if (sum < stakeAmountAtoms + sweepFee) {
+                return@withContext Result.failure(
+                    IllegalStateException(
+                        "Insufficient spendable ML. Keep enough ML for the network fee: need ${formatMl(stakeAmountAtoms + sweepFee)} ML (incl. ${formatMl(sweepFee)} ML fee), available ${formatMl(sum)} ML."
+                    )
                 )
-            )
+            }
+            estBytes = sweepBytes
+            feeAtoms = sum - stakeAmountAtoms
         }
 
         val changeAtoms = sum - stakeAmountAtoms - feeAtoms
@@ -361,13 +387,15 @@ class MintlayerStakingTransactionBuilder(
 
     suspend fun signAndBroadcast(
         vaultManager: WalletVaultManager,
-        plan: PreparedStakingTransactionPlan
+        plan: PreparedStakingTransactionPlan,
+        unlockedCipher: Cipher? = null
     ): Result<BroadcastTransactionOutcome> = withContext(Dispatchers.IO) {
         val client = apiClient
             ?: return@withContext Result.failure(IllegalStateException("Mintlayer API v2 client not configured."))
 
         val signedResult = vaultManager.withDecryptedSecret(
-            expectedAccountId = plan.accountId.takeIf { it.isNotBlank() }
+            expectedAccountId = plan.accountId.takeIf { it.isNotBlank() },
+            unlockedCipher = unlockedCipher
         ) { mnemonic, passphrase ->
             if (plan.actionKind == StakingActionKind.WITHDRAW_FROM_DELEGATION) {
                 val wInput = requireNotNull(plan.withdrawInput) { "Missing WithdrawFromDelegation input" }
@@ -401,6 +429,11 @@ class MintlayerStakingTransactionBuilder(
             }
 
         val effectiveTxId = broadcastTxId.ifBlank { signedResult.txId }.lowercase()
+        pendingSpentTracker?.markMlSpent(
+            accountId = plan.accountId,
+            inputs = plan.selectedCoinInputs,
+            spendingTxId = effectiveTxId
+        )
         val effectiveDelegationId = signedResult.predictedDelegationId?.takeIf { it.isNotBlank() } ?: plan.delegationId
         val nowMs = System.currentTimeMillis()
 
@@ -624,7 +657,7 @@ class MintlayerStakingTransactionBuilder(
     private suspend fun resolveInclusionHeight(snapshot: NonCustodialWalletSnapshot): Long {
         val tip = snapshot.chainTipHeight.takeIf { it > 0L }
             ?: apiClient?.fetchChainTipHeight()
-            ?: 700_000L
+            ?: 810_000L
         return tip + 1L
     }
 

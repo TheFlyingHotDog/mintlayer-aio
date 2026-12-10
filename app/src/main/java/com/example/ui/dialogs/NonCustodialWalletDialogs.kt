@@ -4,8 +4,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.Color as AndroidColor
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -102,18 +100,18 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WhaleGold
+import com.example.util.QrBitmapUtil
 import com.example.wallet.BiometricAuthHelper
 import com.example.wallet.Bip39MnemonicEngine
 import com.example.wallet.MintlayerTransactionBuilder
 import com.example.wallet.NonCustodialWalletSnapshot
 import com.example.wallet.PreparedSendTransactionPlan
+import com.example.wallet.PreparedVaultDecryptCipher
 import com.example.wallet.SendAssetRequest
 import com.example.wallet.TransactionDetailRecord
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.EncodeHintType
-import com.google.zxing.qrcode.QRCodeWriter
 import java.math.BigInteger
 import java.util.Locale
+import javax.crypto.Cipher
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -560,7 +558,7 @@ fun ReceiveAddressBottomSheet(
     BackHandler { onDismiss() }
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val qrBitmap = remember(address) { generateQrBitmap(address, sizePx = 560) }
+    val qrBitmap = remember(address) { QrBitmapUtil.generateQrBitmap(address, sizePx = 560) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -694,7 +692,16 @@ fun SendAssetBottomSheet(
         plan: PreparedSendTransactionPlan,
         onResult: (Result<TransactionDetailRecord>) -> Unit
     ) -> Unit,
-    onInspectBroadcastTx: (TransactionDetailRecord) -> Unit
+    onInspectBroadcastTx: (TransactionDetailRecord) -> Unit,
+    requiresHardwareCryptoObject: Boolean = false,
+    onPrepareDecryptCipher: (() -> Result<PreparedVaultDecryptCipher>)? = null,
+    onSignAndBroadcastWithCipher: (
+        (
+            plan: PreparedSendTransactionPlan,
+            unlockedCipher: Cipher?,
+            onResult: (Result<TransactionDetailRecord>) -> Unit
+        ) -> Unit
+    )? = null
 ) {
     val context = LocalContext.current
 
@@ -850,15 +857,25 @@ fun SendAssetBottomSheet(
                                 // P1-20: Lock button BEFORE launching biometric/PIN prompt to block double-tap race.
                                 isWorking = true
                                 errorMsg = null
-                                InAppAuthPromptGuard.authenticateGuarded(
+                                InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
                                     context = context,
                                     title = "Sign Mintlayer Transaction",
                                     subtitle = "Authorize sending $assetLabel (Fee ${String.format(Locale.US, "%.5f", plan.feeMl)} ML)",
-                                    onSuccess = {
-                                        onSignAndBroadcast(plan) { res ->
+                                    requiresHardwareCryptoObject = requiresHardwareCryptoObject,
+                                    prepareDecryptCipher = {
+                                        onPrepareDecryptCipher?.invoke()
+                                            ?: Result.failure(IllegalStateException("Hardware decryption cipher provider is not configured."))
+                                    },
+                                    onSuccess = { unlockedCipher ->
+                                        val handleResult: (Result<TransactionDetailRecord>) -> Unit = { res ->
                                             isWorking = false
                                             res.onSuccess { rec -> broadcastRecord = rec }
                                                 .onFailure { e -> errorMsg = e.message ?: "Signing or broadcast failed." }
+                                        }
+                                        if (onSignAndBroadcastWithCipher != null) {
+                                            onSignAndBroadcastWithCipher(plan, unlockedCipher, handleResult)
+                                        } else {
+                                            onSignAndBroadcast(plan, handleResult)
                                         }
                                     },
                                     onError = { err ->
@@ -1044,7 +1061,10 @@ fun WalletSecurityBottomSheet(
     wordCount: Int,
     onDismiss: () -> Unit,
     onRevealPhrase: (onResult: (Result<String>) -> Unit) -> Unit,
-    onWipeWallet: () -> Unit
+    onWipeWallet: () -> Unit,
+    requiresHardwareCryptoObject: Boolean = false,
+    onPrepareDecryptCipher: (() -> Result<PreparedVaultDecryptCipher>)? = null,
+    onRevealPhraseWithCipher: ((unlockedCipher: Cipher?, onResult: (Result<String>) -> Unit) -> Unit)? = null
 ) {
     BackHandler { onDismiss() }
     SecureScreenEffect(enabled = true)
@@ -1107,14 +1127,24 @@ fun WalletSecurityBottomSheet(
                 Button(
                     onClick = {
                         revealError = null
-                        InAppAuthPromptGuard.authenticateGuarded(
+                        InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
                             context = context,
                             title = "Reveal Recovery Phrase",
                             subtitle = "Authenticate to view your encrypted BIP-39 seed words",
-                            onSuccess = {
-                                onRevealPhrase { res ->
+                            requiresHardwareCryptoObject = requiresHardwareCryptoObject,
+                            prepareDecryptCipher = {
+                                onPrepareDecryptCipher?.invoke()
+                                    ?: Result.failure(IllegalStateException("Hardware decryption cipher provider is not configured."))
+                            },
+                            onSuccess = { unlockedCipher ->
+                                val handleResult: (Result<String>) -> Unit = { res ->
                                     res.onSuccess { phrase -> revealedMnemonic = phrase }
                                         .onFailure { e -> revealError = e.message ?: "Failed to unlock vault." }
+                                }
+                                if (onRevealPhraseWithCipher != null) {
+                                    onRevealPhraseWithCipher(unlockedCipher, handleResult)
+                                } else {
+                                    onRevealPhrase(handleResult)
                                 }
                             },
                             onError = { err -> revealError = err }
@@ -1247,18 +1277,3 @@ private fun walletFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedTextColor = TextPrimary,
     unfocusedTextColor = TextPrimary
 )
-
-private fun generateQrBitmap(content: String, sizePx: Int): Bitmap? {
-    if (content.isBlank()) return null
-    return runCatching {
-        val hints = mapOf(EncodeHintType.MARGIN to 1)
-        val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
-        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-        for (x in 0 until sizePx) {
-            for (y in 0 until sizePx) {
-                bmp.setPixel(x, y, if (matrix[x, y]) AndroidColor.BLACK else AndroidColor.WHITE)
-            }
-        }
-        bmp
-    }.getOrNull()
-}

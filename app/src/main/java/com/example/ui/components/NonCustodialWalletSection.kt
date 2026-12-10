@@ -1170,13 +1170,27 @@ fun NonCustodialWalletHost(
         CreateWalletBottomSheet(
             onDismiss = { showCreateSheet = false },
             onConfirmCreate = { mnemonic, passphrase, walletName, verified ->
-                viewModel.createOrImportNonCustodialWallet(
-                    rawMnemonic = mnemonic,
-                    passphrase = passphrase,
-                    walletName = walletName,
-                    backupVerified = verified
+                InAppAuthPromptGuard.authenticateForVaultEncryptGuarded(
+                    context = hostContext,
+                    title = "Secure New Wallet in Hardware Keystore",
+                    subtitle = "Bind your new Mintlayer wallet to hardware biometric/PIN authentication",
+                    prepareEncryptCipher = { viewModel.prepareVaultEncryptCipher() },
+                    allowUnauthenticatedFallbackWhenNoDeviceLock = true,
+                    onSuccess = { unlockedEncryptCipher, hardwareAuthEnabled ->
+                        viewModel.createOrImportNonCustodialWallet(
+                            rawMnemonic = mnemonic,
+                            passphrase = passphrase,
+                            walletName = walletName,
+                            backupVerified = verified,
+                            requireHardwareUserAuth = hardwareAuthEnabled,
+                            unlockedEncryptCipher = unlockedEncryptCipher
+                        )
+                        showCreateSheet = false
+                    },
+                    onError = { err ->
+                        Toast.makeText(hostContext, err, Toast.LENGTH_LONG).show()
+                    }
                 )
-                showCreateSheet = false
             }
         )
     }
@@ -1185,13 +1199,27 @@ fun NonCustodialWalletHost(
         ImportWalletBottomSheet(
             onDismiss = { showImportSheet = false },
             onConfirmImport = { mnemonic, passphrase, walletName ->
-                viewModel.createOrImportNonCustodialWallet(
-                    rawMnemonic = mnemonic,
-                    passphrase = passphrase,
-                    walletName = walletName,
-                    backupVerified = true
+                InAppAuthPromptGuard.authenticateForVaultEncryptGuarded(
+                    context = hostContext,
+                    title = "Secure Imported Wallet in Hardware Keystore",
+                    subtitle = "Bind your imported Mintlayer wallet to hardware biometric/PIN authentication",
+                    prepareEncryptCipher = { viewModel.prepareVaultEncryptCipher() },
+                    allowUnauthenticatedFallbackWhenNoDeviceLock = true,
+                    onSuccess = { unlockedEncryptCipher, hardwareAuthEnabled ->
+                        viewModel.createOrImportNonCustodialWallet(
+                            rawMnemonic = mnemonic,
+                            passphrase = passphrase,
+                            walletName = walletName,
+                            backupVerified = true,
+                            requireHardwareUserAuth = hardwareAuthEnabled,
+                            unlockedEncryptCipher = unlockedEncryptCipher
+                        )
+                        showImportSheet = false
+                    },
+                    onError = { err ->
+                        Toast.makeText(hostContext, err, Toast.LENGTH_LONG).show()
+                    }
                 )
-                showImportSheet = false
             }
         )
     }
@@ -1219,7 +1247,16 @@ fun NonCustodialWalletHost(
             onSignAndBroadcast = { plan, cb ->
                 viewModel.signAndBroadcastNonCustodialSend(plan, cb)
             },
-            onInspectBroadcastTx = { tx -> viewModel.inspectTransactionDetail(tx) }
+            onInspectBroadcastTx = { tx -> viewModel.inspectTransactionDetail(tx) },
+            requiresHardwareCryptoObject = viewModel.requiresVaultCryptoObjectUnlock(profile?.accountId),
+            onPrepareDecryptCipher = { viewModel.prepareVaultDecryptCipher(profile?.accountId) },
+            onSignAndBroadcastWithCipher = { plan, unlockedCipher, cb ->
+                viewModel.signAndBroadcastNonCustodialSend(
+                    plan = plan,
+                    onResult = cb,
+                    unlockedCipher = unlockedCipher
+                )
+            }
         )
     }
 
@@ -1230,7 +1267,15 @@ fun NonCustodialWalletHost(
             wordCount = profile!!.wordCount,
             onDismiss = { showSecuritySheet = false },
             onRevealPhrase = { cb -> viewModel.revealNonCustodialRecoveryPhrase(cb) },
-            onWipeWallet = { viewModel.wipeNonCustodialWallet() }
+            onWipeWallet = { viewModel.wipeNonCustodialWallet() },
+            requiresHardwareCryptoObject = viewModel.requiresVaultCryptoObjectUnlock(profile!!.accountId),
+            onPrepareDecryptCipher = { viewModel.prepareVaultDecryptCipher(profile!!.accountId) },
+            onRevealPhraseWithCipher = { unlockedCipher, cb ->
+                viewModel.revealNonCustodialRecoveryPhrase(
+                    onResult = cb,
+                    unlockedCipher = unlockedCipher
+                )
+            }
         )
     }
 
@@ -1264,6 +1309,15 @@ fun NonCustodialWalletHost(
             onInspectBroadcastTx = { tx ->
                 showBtcSendSheet = false
                 viewModel.inspectTransactionDetail(tx)
+            },
+            requiresHardwareCryptoObject = viewModel.requiresVaultCryptoObjectUnlock(profile?.accountId),
+            onPrepareDecryptCipher = { viewModel.prepareVaultDecryptCipher(profile?.accountId) },
+            onSignAndBroadcastWithCipher = { plan, unlockedCipher, cb ->
+                viewModel.signAndBroadcastBitcoinSend(
+                    plan = plan,
+                    onResult = cb,
+                    unlockedCipher = unlockedCipher
+                )
             }
         )
     }

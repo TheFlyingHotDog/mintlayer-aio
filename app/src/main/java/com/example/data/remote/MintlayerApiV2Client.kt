@@ -8,6 +8,7 @@ import com.example.util.BoundedLruMap
 import com.example.util.SharedNetworkPool
 import com.example.util.optCleanString
 import com.example.util.readBoundedUtf8
+import java.io.BufferedReader
 import java.io.IOException
 import java.math.BigDecimal
 import java.math.BigInteger
@@ -359,6 +360,8 @@ class MintlayerApiV2Client(
                     resolvedLogoCache[trimmed] = ""
                     return ""
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {
                 // Gateway timeout or error; continue to next candidate gateway
             }
@@ -582,133 +585,6 @@ class MintlayerApiV2Client(
             all = all,
             chainTipHeight = null,
             tipSkewRetried = tipSkewRetried
-        )
-    }
-
-    /**
-     * Reconciles an entire set of Mojito HD cluster addresses in bounded parallel batches,
-     * preserving exact `BigInteger` atom sums across all member addresses.
-     */
-    suspend fun reconcileClusterAccounting(
-        addresses: Collection<String>,
-        concurrencyLimit: Int = 6
-    ): ClusterUtxoReconciliationReport = withContext(Dispatchers.IO) {
-        val uniqueAddresses = addresses
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinctBy { it.lowercase() }
-
-        val reportMap = LinkedHashMap<String, AddressUtxoReconciliationReport>()
-        for (chunk in uniqueAddresses.chunked(concurrencyLimit.coerceAtLeast(1))) {
-            val batch = coroutineScope {
-                chunk.map { addr ->
-                    async { addr.lowercase() to reconcileAddressAccountingInternal(addr, includeChainTip = false) }
-                }.awaitAll()
-            }
-            for ((k, rep) in batch) {
-                reportMap[k] = rep
-            }
-        }
-
-        var totalLiquidAtoms = BigInteger.ZERO
-        var totalLockedAtoms = BigInteger.ZERO
-        var totalLiquidDriftAtoms = BigInteger.ZERO
-        var totalLockedDriftAtoms = BigInteger.ZERO
-        var spendableCount = 0
-        var lockedCount = 0
-        var timelockCount = 0
-        var htlcCount = 0
-        var stakerLockCount = 0
-        var skewRetries = 0
-        var allVerified = reportMap.isNotEmpty()
-        val tokenCanonicalIdByLower = LinkedHashMap<String, String>()
-        val tokenExactSpendAtomsByLower = LinkedHashMap<String, BigInteger>()
-        val tokenFallbackSpendDecByLower = LinkedHashMap<String, BigDecimal>()
-        val tokenLockedDecByLower = LinkedHashMap<String, BigDecimal>()
-
-        for (rep in reportMap.values) {
-            totalLiquidAtoms += rep.liquidAtoms
-            totalLockedAtoms += rep.lockedAtoms
-            totalLiquidDriftAtoms += rep.liquidDriftAtoms
-            totalLockedDriftAtoms += rep.lockedDriftAtoms
-            spendableCount += rep.spendableCoinUtxoCount
-            lockedCount += rep.lockedCoinUtxoCount
-            timelockCount += rep.timelockUtxoCount
-            htlcCount += rep.htlcUtxoCount
-            stakerLockCount += rep.stakerLockUtxoCount
-            if (rep.tipSkewRetried) skewRetries++
-            if (!rep.utxoCrossChecked && rep.httpStatus != 404) {
-                allVerified = false
-            }
-            val exactSpendTokensInRep = HashSet<String>()
-            if (rep.hasEmbeddedSpendableUtxos) {
-                for (u in rep.spendableAllOutpoints) {
-                    if (!u.isTokenV1 || u.tokenId.isBlank() || u.isHtlcContract()) continue
-                    val rawAtoms = u.rawTokenAtoms
-                    if (rawAtoms != null && rawAtoms >= BigInteger.ZERO) {
-                        val tKey = u.tokenId.lowercase()
-                        tokenCanonicalIdByLower.putIfAbsent(tKey, u.tokenId)
-                        tokenExactSpendAtomsByLower[tKey] =
-                            (tokenExactSpendAtomsByLower[tKey] ?: BigInteger.ZERO) + rawAtoms
-                        exactSpendTokensInRep.add(tKey)
-                    }
-                }
-            }
-            for (tk in rep.mls01Tokens) {
-                val tKey = tk.tokenId.lowercase()
-                tokenCanonicalIdByLower.putIfAbsent(tKey, tk.tokenId)
-                if (tKey !in exactSpendTokensInRep &&
-                    tk.spendableBalance.isFinite() &&
-                    tk.spendableBalance > 0.0
-                ) {
-                    val sp = BigDecimal.valueOf(tk.spendableBalance)
-                    tokenFallbackSpendDecByLower[tKey] =
-                        (tokenFallbackSpendDecByLower[tKey] ?: BigDecimal.ZERO).add(sp)
-                }
-                if (tk.lockedBalance.isFinite() && tk.lockedBalance > 0.0) {
-                    val lk = BigDecimal.valueOf(tk.lockedBalance)
-                    tokenLockedDecByLower[tKey] =
-                        (tokenLockedDecByLower[tKey] ?: BigDecimal.ZERO).add(lk)
-                }
-            }
-        }
-
-        val aggregatedTokens = tokenCanonicalIdByLower.entries.mapNotNull { (tKey, tid) ->
-            val meta = resolveTokenMetadataBlocking(tid, fetchLogo = false)
-            val safeDecimals = meta.numberOfDecimals.coerceIn(0, 18)
-            val exactSpendAtoms = tokenExactSpendAtomsByLower[tKey] ?: BigInteger.ZERO
-            val exactSpendDec = atomsToExactDecimal(exactSpendAtoms, safeDecimals)
-            val sp = exactSpendDec.add(tokenFallbackSpendDecByLower[tKey] ?: BigDecimal.ZERO)
-            val lk = tokenLockedDecByLower[tKey] ?: BigDecimal.ZERO
-            val total = sp.add(lk)
-            if (total > BigDecimal.ZERO) {
-                Mls01TokenBalance(
-                    tokenId = tid,
-                    symbol = meta.symbol,
-                    spendableBalance = sp.toDouble(),
-                    lockedBalance = lk.toDouble(),
-                    totalBalance = total.toDouble(),
-                    metadataUri = meta.metadataUri,
-                    iconUrl = meta.iconUrl
-                )
-            } else null
-        }.sortedByDescending { it.totalBalance }
-
-        ClusterUtxoReconciliationReport(
-            addressReports = reportMap,
-            totalLiquidAtoms = totalLiquidAtoms,
-            totalLockedAtoms = totalLockedAtoms,
-            totalLiquidDriftAtoms = totalLiquidDriftAtoms,
-            totalLockedDriftAtoms = totalLockedDriftAtoms,
-            spendableCoinUtxoCount = spendableCount,
-            lockedCoinUtxoCount = lockedCount,
-            timelockUtxoCount = timelockCount,
-            htlcUtxoCount = htlcCount,
-            stakerLockUtxoCount = stakerLockCount,
-            tipSkewRetryCount = skewRetries,
-            allUtxoEndpointsVerified = allVerified,
-            mls01Tokens = aggregatedTokens,
-            hasTruncatedApiListing = reportMap.values.any { it.hasTruncatedApiListing }
         )
     }
 
@@ -1726,16 +1602,54 @@ class MintlayerApiV2Client(
     private fun isNonRetryableClientError(httpStatus: Int): Boolean =
         httpStatus in 400..499 && httpStatus != 408 && httpStatus != 429
 
+    data class ApiRawGetResult(
+        val httpStatus: Int,
+        val body: String?
+    ) {
+        val isSuccess: Boolean get() = httpStatus in 200..299 && body != null
+    }
+
+    /**
+     * Executes a retried HTTPS GET against an API v2 path with HTTP 429 `Retry-After` and
+     * transient HTTP 5xx/503 exponential backoff.
+     */
+    suspend fun fetchRawEndpointWithRetry(
+        vararg pathSegments: String,
+        queryParams: Map<String, String> = emptyMap(),
+        maxBodyBytes: Int = 2 * 1024 * 1024
+    ): ApiRawGetResult = withContext(Dispatchers.IO) {
+        val url = buildApiUrl(*pathSegments, queryParams = queryParams)
+            ?: return@withContext ApiRawGetResult(httpStatus = 400, body = null)
+        val payload = executeGetWithRetry(url, maxBodyBytes = maxBodyBytes)
+        ApiRawGetResult(httpStatus = payload.httpStatus, body = payload.body)
+    }
+
+    /**
+     * Blocking variant of [fetchRawEndpointWithRetry] for background workers and synchronous paths,
+     * honoring HTTP 429 `Retry-After` and bounded retries.
+     */
+    fun fetchRawEndpointBlocking(
+        vararg pathSegments: String,
+        queryParams: Map<String, String> = emptyMap(),
+        maxBodyBytes: Int = 2 * 1024 * 1024
+    ): ApiRawGetResult {
+        val url = buildApiUrl(*pathSegments, queryParams = queryParams)
+            ?: return ApiRawGetResult(httpStatus = 400, body = null)
+        val payload = executeGetBlocking(url, maxBodyBytes = maxBodyBytes)
+        return ApiRawGetResult(httpStatus = payload.httpStatus, body = payload.body)
+    }
+
     private suspend fun executeGetWithRetry(
         url: HttpUrl,
-        fastAbortOn503BodyMatch: ((String?) -> Boolean)? = null
+        fastAbortOn503BodyMatch: ((String?) -> Boolean)? = null,
+        maxBodyBytes: Int = 2 * 1024 * 1024
     ): HttpPayload {
         if (!url.isHttps) return HttpPayload(httpStatus = 0, body = null)
         var lastStatus = 0
         var lastBody: String? = null
         val totalAttempts = (config.maxRetries + 1).coerceAtLeast(1)
         for (attempt in 0 until totalAttempts) {
-            val payload = executeSingleCall(url)
+            val payload = executeSingleCall(url, maxBodyBytes = maxBodyBytes)
             lastStatus = payload.httpStatus
             lastBody = payload.body
             if (payload.httpStatus in 200..299 || isNonRetryableClientError(payload.httpStatus)) {
@@ -1751,13 +1665,16 @@ class MintlayerApiV2Client(
         return HttpPayload(httpStatus = lastStatus, body = lastBody)
     }
 
-    private fun executeGetBlocking(url: HttpUrl): HttpPayload {
+    private fun executeGetBlocking(
+        url: HttpUrl,
+        maxBodyBytes: Int = 2 * 1024 * 1024
+    ): HttpPayload {
         if (!url.isHttps) return HttpPayload(httpStatus = 0, body = null)
         var lastStatus = 0
         var lastBody: String? = null
         val totalAttempts = (config.maxRetries + 1).coerceAtLeast(1)
         for (attempt in 0 until totalAttempts) {
-            val payload = executeSingleCall(url)
+            val payload = executeSingleCall(url, maxBodyBytes = maxBodyBytes)
             lastStatus = payload.httpStatus
             lastBody = payload.body
             if (payload.httpStatus in 200..299 || isNonRetryableClientError(payload.httpStatus)) {
@@ -1775,7 +1692,10 @@ class MintlayerApiV2Client(
         return HttpPayload(httpStatus = lastStatus, body = lastBody)
     }
 
-    private fun executeSingleCall(url: HttpUrl): HttpPayload {
+    private fun executeSingleCall(
+        url: HttpUrl,
+        maxBodyBytes: Int = 2 * 1024 * 1024
+    ): HttpPayload {
         if (!url.isHttps) return HttpPayload(httpStatus = 0, body = null)
         return try {
             val req = Request.Builder()
@@ -1790,7 +1710,7 @@ class MintlayerApiV2Client(
                     ?.let { (it * 1_000L).coerceIn(500L, 12_000L) }
                 HttpPayload(
                     httpStatus = resp.code,
-                    body = resp.body.readBoundedUtf8(maxBytes = 2 * 1024 * 1024),
+                    body = resp.body.readBoundedUtf8(maxBytes = maxBodyBytes),
                     retryAfterMs = retryAfterMs
                 )
             }
@@ -1927,7 +1847,15 @@ class MintlayerApiV2Client(
                 var oversizedEvent = false
 
                 while (currentCoroutineContext().isActive) {
-                    val line = reader.readLine() ?: break
+                    val boundedLine = readBoundedSseLine(reader, MAX_SSE_EVENT_BYTES) ?: break
+                    val line = boundedLine.line
+                    if (boundedLine.truncated) {
+                        if (!line.startsWith(":")) {
+                            oversizedEvent = true
+                            dataBuffer.setLength(0)
+                        }
+                        continue
+                    }
                     when {
                         line.startsWith(":") -> onKeepalive() // SSE keepalive comment refreshes heartbeat liveness
                         line.startsWith("event:") -> {
@@ -2014,8 +1942,10 @@ class MintlayerApiV2Client(
             sanitizeFeeRateAtomsPerKb(raw.toBigIntegerOrNull())?.let { return@withContext it }
             runCatching {
                 val obj = JSONObject(payload.body!!)
-                val nestedObj = obj.optJSONObject("atoms_per_kb")
+                val nestedObj = obj.optJSONObject("amount_per_kb")
                     ?.let { it.optJSONObject("amount") ?: it }
+                    ?: obj.optJSONObject("atoms_per_kb")
+                        ?.let { it.optJSONObject("amount") ?: it }
                     ?: obj.optJSONObject("amount")
                     ?: obj.optJSONObject("feerate")
                 val nestedAtoms = sanitizeFeeRateAtomsPerKb(
@@ -2028,7 +1958,8 @@ class MintlayerApiV2Client(
                         nestedDec.multiply(ATOMS_PER_ML_DECIMAL).toBigInteger()
                     )?.let { return@runCatching it }
                 }
-                val str = obj.optCleanString("atoms_per_kb")
+                val str = obj.optCleanString("amount_per_kb")
+                    .ifBlank { obj.optCleanString("atoms_per_kb") }
                     .ifBlank { obj.optCleanString("atoms") }
                     .ifBlank { obj.optCleanString("feerate") }
                 sanitizeFeeRateAtomsPerKb(str.toBigIntegerOrNull())
@@ -2136,40 +2067,54 @@ class MintlayerApiV2Client(
     }
 
     /**
-     * Fetches full transaction JSON (`GET /api/v2/transaction/{tx_id}`) for either confirmed
-     * or pending mempool transactions. Shared between Wallet History and Phase 5 Block Explorer.
+     * Fetches full transaction JSON (`GET /api/v2/transaction/{tx_id}`) along with its HTTP status
+     * so callers can distinguish HTTP `503 CatchupInProgress` / `429` from genuine HTTP `404`.
      */
-    suspend fun fetchTransactionDetailJson(txId: String): JSONObject? = withContext(Dispatchers.IO) {
+    suspend fun fetchTransactionDetailWithStatus(txId: String): Pair<Int, JSONObject?> = withContext(Dispatchers.IO) {
         val clean = txId.trim().lowercase()
-        if (clean.length < 32) return@withContext null
+        if (clean.length < 32) return@withContext 400 to null
         confirmedTxDetailCache[clean]?.let { cachedBody ->
-            runCatching { JSONObject(cachedBody) }.getOrNull()?.let { return@withContext it }
+            runCatching { JSONObject(cachedBody) }.getOrNull()?.let { return@withContext 200 to it }
         }
-        val url = buildApiUrl("transaction", clean) ?: return@withContext null
+        val url = buildApiUrl("transaction", clean) ?: return@withContext 400 to null
         val payload = executeGetWithRetry(url)
-        if (!payload.isSuccess) return@withContext null
-        val body = payload.body ?: return@withContext null
-        val parsed = runCatching { JSONObject(body) }.getOrNull() ?: return@withContext null
+        if (!payload.isSuccess) return@withContext payload.httpStatus to null
+        val body = payload.body ?: return@withContext payload.httpStatus to null
+        val parsed = runCatching { JSONObject(body) }.getOrNull() ?: return@withContext payload.httpStatus to null
         val hasBlockId = parsed.optCleanString("block_id").isNotBlank()
         val hasBlockHeight = parsed.has("block_height") && !parsed.isNull("block_height") && parsed.optLong("block_height", -1L) >= 0L
         if (hasBlockId || hasBlockHeight) {
             confirmedTxDetailCache[clean] = body
         }
-        parsed
+        payload.httpStatus to parsed
+    }
+
+    /**
+     * Fetches full transaction JSON (`GET /api/v2/transaction/{tx_id}`) for either confirmed
+     * or pending mempool transactions. Shared between Wallet History and Phase 5 Block Explorer.
+     */
+    suspend fun fetchTransactionDetailJson(txId: String): JSONObject? =
+        fetchTransactionDetailWithStatus(txId).second
+
+    /**
+     * Fetches active delegations for a Mainnet address (`GET /api/v2/address/{address}/delegations`)
+     * with HTTP status, handling both legacy `[...]` arrays and Core v1.5.0 `{ "items": [...], "truncated": true }`.
+     */
+    suspend fun fetchAddressDelegationsListingWithStatus(address: String): Pair<Int, ParsedApiListingResult?> = withContext(Dispatchers.IO) {
+        val clean = address.trim()
+        if (!MintlayerBech32mCodec.validate(clean).isValidMainnet) return@withContext 400 to null
+        val url = buildApiUrl("address", clean, "delegations") ?: return@withContext 400 to null
+        val payload = executeGetWithRetry(url)
+        if (!payload.isSuccess) return@withContext payload.httpStatus to null
+        payload.httpStatus to parsePossiblyTruncatedJsonArray(payload.body, "delegations", "data")
     }
 
     /**
      * Fetches active delegations for a Mainnet address (`GET /api/v2/address/{address}/delegations`),
      * handling both legacy `[...]` arrays and Core v1.5.0 `{ "items": [...], "truncated": true }`.
      */
-    suspend fun fetchAddressDelegationsListing(address: String): ParsedApiListingResult? = withContext(Dispatchers.IO) {
-        val clean = address.trim()
-        if (!MintlayerBech32mCodec.validate(clean).isValidMainnet) return@withContext null
-        val url = buildApiUrl("address", clean, "delegations") ?: return@withContext null
-        val payload = executeGetWithRetry(url)
-        if (!payload.isSuccess) return@withContext null
-        parsePossiblyTruncatedJsonArray(payload.body, "delegations", "data")
-    }
+    suspend fun fetchAddressDelegationsListing(address: String): ParsedApiListingResult? =
+        fetchAddressDelegationsListingWithStatus(address).second
 
     /**
      * Fetches active delegations for a Mainnet address (`GET /api/v2/address/{address}/delegations`).
@@ -2178,32 +2123,47 @@ class MintlayerApiV2Client(
         fetchAddressDelegationsListing(address)?.items
 
     /**
+     * Fetches delegators for a staking pool (`GET /api/v2/pool/{pool_id}/delegations`) with HTTP status,
+     * handling both legacy `[...]` arrays and Core v1.5.0 `{ "items": [...], "truncated": true }`.
+     */
+    suspend fun fetchPoolDelegationsListingWithStatus(poolId: String): Pair<Int, ParsedApiListingResult?> = withContext(Dispatchers.IO) {
+        val clean = poolId.trim()
+        if (!clean.startsWith("mpool1", ignoreCase = true) || !MintlayerBech32mCodec.validate(clean).isValidMainnet) {
+            return@withContext 400 to null
+        }
+        val url = buildApiUrl("pool", clean, "delegations") ?: return@withContext 400 to null
+        val payload = executeGetWithRetry(url)
+        if (!payload.isSuccess) return@withContext payload.httpStatus to null
+        payload.httpStatus to parsePossiblyTruncatedJsonArray(payload.body, "delegations", "data")
+    }
+
+    /**
      * Fetches delegators for a staking pool (`GET /api/v2/pool/{pool_id}/delegations`),
      * handling both legacy `[...]` arrays and Core v1.5.0 `{ "items": [...], "truncated": true }`.
      */
-    suspend fun fetchPoolDelegationsListing(poolId: String): ParsedApiListingResult? = withContext(Dispatchers.IO) {
-        val clean = poolId.trim()
-        if (!clean.startsWith("mpool1", ignoreCase = true) || !MintlayerBech32mCodec.validate(clean).isValidMainnet) {
-            return@withContext null
-        }
-        val url = buildApiUrl("pool", clean, "delegations") ?: return@withContext null
+    suspend fun fetchPoolDelegationsListing(poolId: String): ParsedApiListingResult? =
+        fetchPoolDelegationsListingWithStatus(poolId).second
+
+    /**
+     * Fetches authoritative single delegation state (`GET /api/v2/delegation/{delegation_id}`)
+     * along with its HTTP status.
+     */
+    suspend fun fetchDelegationDetailWithStatus(delegationId: String): Pair<Int, JSONObject?> = withContext(Dispatchers.IO) {
+        val clean = delegationId.trim()
+        if (!clean.startsWith("mdelg1", ignoreCase = true)) return@withContext 400 to null
+        val url = buildApiUrl("delegation", clean) ?: return@withContext 400 to null
         val payload = executeGetWithRetry(url)
-        if (!payload.isSuccess) return@withContext null
-        parsePossiblyTruncatedJsonArray(payload.body, "delegations", "data")
+        if (!payload.isSuccess) return@withContext payload.httpStatus to null
+        val json = runCatching { JSONObject(payload.body!!) }.getOrNull()
+        payload.httpStatus to json
     }
 
     /**
      * Fetches authoritative single delegation state (`GET /api/v2/delegation/{delegation_id}`),
      * including `next_nonce`, `pool_id`, `spend_destination`, and live `balance`.
      */
-    suspend fun fetchDelegationDetailJson(delegationId: String): JSONObject? = withContext(Dispatchers.IO) {
-        val clean = delegationId.trim()
-        if (!clean.startsWith("mdelg1", ignoreCase = true)) return@withContext null
-        val url = buildApiUrl("delegation", clean) ?: return@withContext null
-        val payload = executeGetWithRetry(url)
-        if (!payload.isSuccess) return@withContext null
-        runCatching { JSONObject(payload.body!!) }.getOrNull()
-    }
+    suspend fun fetchDelegationDetailJson(delegationId: String): JSONObject? =
+        fetchDelegationDetailWithStatus(delegationId).second
 
     /**
      * Fetches open native DEX (`mordr1`) orders (`GET /api/v2/order?offset=...&items=...`).
@@ -2241,18 +2201,26 @@ class MintlayerApiV2Client(
     }
 
     /**
+     * Fetches authoritative live state for a single native DEX order (`GET /api/v2/order/{order_id}`)
+     * along with its HTTP status.
+     */
+    suspend fun fetchOrderDetailWithStatus(orderId: String): Pair<Int, JSONObject?> = withContext(Dispatchers.IO) {
+        val clean = orderId.trim()
+        if (!clean.startsWith("mordr1", ignoreCase = true)) return@withContext 400 to null
+        val url = buildApiUrl("order", clean) ?: return@withContext 400 to null
+        val payload = executeGetWithRetry(url)
+        if (!payload.isSuccess) return@withContext payload.httpStatus to null
+        val json = runCatching { JSONObject(payload.body!!) }.getOrNull()
+        payload.httpStatus to json
+    }
+
+    /**
      * Fetches authoritative live state for a single native DEX order (`GET /api/v2/order/{order_id}`),
      * including `initially_asked`, `initially_given`, `ask_balance`, `give_balance`, `next_nonce`,
      * and `conclude_destination`.
      */
-    suspend fun fetchOrderDetailJson(orderId: String): JSONObject? = withContext(Dispatchers.IO) {
-        val clean = orderId.trim()
-        if (!clean.startsWith("mordr1", ignoreCase = true)) return@withContext null
-        val url = buildApiUrl("order", clean) ?: return@withContext null
-        val payload = executeGetWithRetry(url)
-        if (!payload.isSuccess) return@withContext null
-        runCatching { JSONObject(payload.body!!) }.getOrNull()
-    }
+    suspend fun fetchOrderDetailJson(orderId: String): JSONObject? =
+        fetchOrderDetailWithStatus(orderId).second
 
     /**
      * Fetches MLS-01 NFT metadata (`GET /api/v2/nft/{token_id}`) when checking NFT holdings.
@@ -2281,29 +2249,43 @@ class MintlayerApiV2Client(
     }
 
     /**
+     * Resolves the canonical Mainnet block ID at [height] (`GET /api/v2/chain/{height}`)
+     * along with its HTTP status.
+     */
+    suspend fun fetchBlockIdAtHeightWithStatus(height: Long): Pair<Int, String?> = withContext(Dispatchers.IO) {
+        if (height < 0L) return@withContext 400 to null
+        val url = buildApiUrl("chain", height.toString()) ?: return@withContext 400 to null
+        val payload = executeGetWithRetry(url)
+        if (!payload.isSuccess) return@withContext payload.httpStatus to null
+        val raw = payload.body.orEmpty().trim().trim('"').trim()
+        payload.httpStatus to raw.takeIf { it.length == 64 }
+    }
+
+    /**
      * Resolves the canonical Mainnet block ID at [height] (`GET /api/v2/chain/{height}`).
      */
-    suspend fun fetchBlockIdAtHeight(height: Long): String? = withContext(Dispatchers.IO) {
-        if (height < 0L) return@withContext null
-        val url = buildApiUrl("chain", height.toString()) ?: return@withContext null
+    suspend fun fetchBlockIdAtHeight(height: Long): String? =
+        fetchBlockIdAtHeightWithStatus(height).second
+
+    /**
+     * Fetches a full Mainnet block (`GET /api/v2/block/{block_id}`) along with its HTTP status.
+     */
+    suspend fun fetchBlockDetailWithStatus(blockId: String): Pair<Int, JSONObject?> = withContext(Dispatchers.IO) {
+        val clean = blockId.trim().lowercase()
+        if (clean.length != 64) return@withContext 400 to null
+        val url = buildApiUrl("block", clean) ?: return@withContext 400 to null
         val payload = executeGetWithRetry(url)
-        if (!payload.isSuccess) return@withContext null
-        val raw = payload.body.orEmpty().trim().trim('"').trim()
-        raw.takeIf { it.length == 64 }
+        if (!payload.isSuccess) return@withContext payload.httpStatus to null
+        val json = runCatching { JSONObject(payload.body!!) }.getOrNull()
+        payload.httpStatus to json
     }
 
     /**
      * Fetches a full Mainnet block (`GET /api/v2/block/{block_id}`) including header, miner pool,
      * reward outputs, and included transactions.
      */
-    suspend fun fetchBlockDetailJson(blockId: String): JSONObject? = withContext(Dispatchers.IO) {
-        val clean = blockId.trim().lowercase()
-        if (clean.length != 64) return@withContext null
-        val url = buildApiUrl("block", clean) ?: return@withContext null
-        val payload = executeGetWithRetry(url)
-        if (!payload.isSuccess) return@withContext null
-        runCatching { JSONObject(payload.body!!) }.getOrNull()
-    }
+    suspend fun fetchBlockDetailJson(blockId: String): JSONObject? =
+        fetchBlockDetailWithStatus(blockId).second
 
     /**
      * Fetches live Mainnet native ML coin supply & staking statistics (`GET /api/v2/statistics/coin`).
@@ -2316,28 +2298,42 @@ class MintlayerApiV2Client(
     }
 
     /**
+     * Fetches live Mainnet staking pool details (`GET /api/v2/pool/{pool_id}`) along with its HTTP status.
+     */
+    suspend fun fetchPoolDetailWithStatus(poolId: String): Pair<Int, JSONObject?> = withContext(Dispatchers.IO) {
+        val clean = poolId.trim()
+        if (!clean.startsWith("mpool1", ignoreCase = true)) return@withContext 400 to null
+        val url = buildApiUrl("pool", clean) ?: return@withContext 400 to null
+        val payload = executeGetWithRetry(url)
+        if (!payload.isSuccess) return@withContext payload.httpStatus to null
+        val json = runCatching { JSONObject(payload.body!!) }.getOrNull()
+        payload.httpStatus to json
+    }
+
+    /**
      * Fetches live Mainnet staking pool details (`GET /api/v2/pool/{pool_id}`).
      */
-    suspend fun fetchPoolDetailJson(poolId: String): JSONObject? = withContext(Dispatchers.IO) {
-        val clean = poolId.trim()
-        if (!clean.startsWith("mpool1", ignoreCase = true)) return@withContext null
-        val url = buildApiUrl("pool", clean) ?: return@withContext null
+    suspend fun fetchPoolDetailJson(poolId: String): JSONObject? =
+        fetchPoolDetailWithStatus(poolId).second
+
+    /**
+     * Fetches live MLS-01 token metadata & supply (`GET /api/v2/token/{token_id}`) along with its HTTP status.
+     */
+    suspend fun fetchTokenDetailWithStatus(tokenId: String): Pair<Int, JSONObject?> = withContext(Dispatchers.IO) {
+        val clean = tokenId.trim()
+        if (!clean.startsWith("mmltk1", ignoreCase = true)) return@withContext 400 to null
+        val url = buildApiUrl("token", clean) ?: return@withContext 400 to null
         val payload = executeGetWithRetry(url)
-        if (!payload.isSuccess) return@withContext null
-        runCatching { JSONObject(payload.body!!) }.getOrNull()
+        if (!payload.isSuccess) return@withContext payload.httpStatus to null
+        val json = runCatching { JSONObject(payload.body!!) }.getOrNull()
+        payload.httpStatus to json
     }
 
     /**
      * Fetches live MLS-01 token metadata & supply (`GET /api/v2/token/{token_id}`).
      */
-    suspend fun fetchTokenDetailJson(tokenId: String): JSONObject? = withContext(Dispatchers.IO) {
-        val clean = tokenId.trim()
-        if (!clean.startsWith("mmltk1", ignoreCase = true)) return@withContext null
-        val url = buildApiUrl("token", clean) ?: return@withContext null
-        val payload = executeGetWithRetry(url)
-        if (!payload.isSuccess) return@withContext null
-        runCatching { JSONObject(payload.body!!) }.getOrNull()
-    }
+    suspend fun fetchTokenDetailJson(tokenId: String): JSONObject? =
+        fetchTokenDetailWithStatus(tokenId).second
 
     /**
      * Fetches raw address summary JSON (`GET /api/v2/address/{address}`) along with its HTTP status
@@ -2354,12 +2350,6 @@ class MintlayerApiV2Client(
         payload.httpStatus to json
     }
 
-    /**
-     * Fetches raw address summary JSON (`GET /api/v2/address/{address}`) for the Mobile Block Explorer.
-     */
-    suspend fun fetchAddressDetailJson(address: String): JSONObject? =
-        fetchAddressDetailWithStatus(address).second
-
     companion object {
         private val ATOMS_PER_ML_DECIMAL = BigDecimal("100000000000")
         internal val DEFAULT_FALLBACK_FEERATE_ATOMS_PER_KB = BigInteger("100000000000") // 1.0 ML / KB
@@ -2367,6 +2357,55 @@ class MintlayerApiV2Client(
         const val MAX_LEGACY_PAGINATION_OFFSET = 1_000_000
         const val CORE_V150_CONSENSUS_HEIGHT = 806_500L
         private const val MAX_SSE_EVENT_BYTES = 256 * 1024
+        private const val MAX_SSE_DRAIN_CHARS_PER_LINE = MAX_SSE_EVENT_BYTES * 4
+
+        internal data class BoundedSseLine(
+            val line: String,
+            val truncated: Boolean
+        )
+
+        /**
+         * Reads a single SSE line terminated by `\n`, `\r\n`, or `\r` without buffering more than
+         * [maxChars] characters in memory, preventing OOM DoS from unbounded newline-less frames.
+         */
+        internal fun readBoundedSseLine(
+            reader: BufferedReader,
+            maxChars: Int = MAX_SSE_EVENT_BYTES
+        ): BoundedSseLine? {
+            val safeMax = maxChars.coerceAtLeast(1)
+            val hardDrainCap = maxOf(safeMax * 4, MAX_SSE_DRAIN_CHARS_PER_LINE)
+            val sb = StringBuilder(minOf(safeMax, 256))
+            var sawAnyChar = false
+            var truncated = false
+            var totalChars = 0
+            while (true) {
+                val ch = reader.read()
+                if (ch == -1) {
+                    return if (!sawAnyChar) null else BoundedSseLine(sb.toString(), truncated)
+                }
+                sawAnyChar = true
+                if (ch == '\n'.code) {
+                    return BoundedSseLine(sb.toString(), truncated)
+                }
+                if (ch == '\r'.code) {
+                    reader.mark(1)
+                    val next = reader.read()
+                    if (next != -1 && next != '\n'.code) {
+                        reader.reset()
+                    }
+                    return BoundedSseLine(sb.toString(), truncated)
+                }
+                totalChars++
+                if (totalChars > hardDrainCap) {
+                    throw IOException("SSE line exceeded hard safety cap ($hardDrainCap chars without newline)")
+                }
+                if (sb.length < safeMax) {
+                    sb.append(ch.toChar())
+                } else {
+                    truncated = true
+                }
+            }
+        }
         private val IPFS_GATEWAYS = listOf(
             "https://w3s.link/ipfs",
             "https://dweb.link/ipfs",

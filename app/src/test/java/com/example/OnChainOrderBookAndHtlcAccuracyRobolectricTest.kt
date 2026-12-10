@@ -23,7 +23,6 @@ import com.example.data.local.AppDatabase
 import com.example.data.model.AtomicSwapOrder
 import com.example.data.model.MintlayerBech32mCodec
 import com.example.data.repository.MintlayerRepository
-import com.example.ui.components.BtcMlAtomicSwapRadarCard
 import com.example.ui.components.DropdownOverlayHost
 import com.example.ui.screens.GuideScreen
 import com.example.ui.theme.MyApplicationTheme
@@ -228,94 +227,7 @@ class OnChainOrderBookAndHtlcAccuracyRobolectricTest {
     }
 
     @Test
-    fun `radar UI renders Locked ML, Asked ML, exact Token tickers, Dual-Section DEX + 0 Real HTLCs, and zero false BTC HTLC text`(): Unit = runBlocking {
-        val context = ApplicationProvider.getApplicationContext<Application>()
-        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
-            .allowMainThreadQueries()
-            .build()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-
-        val routes = ConcurrentHashMap<String, Pair<Int, String>>()
-        seedTokenMetadataRoutes(routes)
-        routes["/api/v2/order"] = 200 to liveFiveMainnetOrdersJson()
-        routes["/api/v2/transaction"] = 200 to "[]"
-
-        val repo = MintlayerRepository(
-            trackedWalletDao = db.trackedWalletDao(),
-            scope = scope,
-            autoStartSimulation = false,
-            httpClientOverride = buildMockClient(routes)
-        )
-
-        var parsedOrders: List<AtomicSwapOrder> = emptyList()
-        try {
-            repo.fetchLiveAtomicSwapOrders()
-            parsedOrders = repo.liveAtomicSwapOrders.value
-        } finally {
-            repo.close()
-            scope.cancel()
-            db.close()
-        }
-
-        composeTestRule.setContent {
-            MyApplicationTheme {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    BtcMlAtomicSwapRadarCard(
-                        orders = parsedOrders,
-                        spotPriceUsd = 0.04,
-                        onInspectWallet = {}
-                    )
-                }
-            }
-        }
-        composeTestRule.waitForIdle()
-
-        // 1. Verify Top KPI Boxes show LOCKED ML (6.00 ML), ASKED ML (120,982.5 ML), and MLS-01 TOKENS (GOLD • OHFORF • FKU)
-        composeTestRule.onNodeWithTag("kpi_locked_ml_box").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("kpi_asked_ml_box").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("kpi_mls01_tokens_box").performScrollTo().assertIsDisplayed()
-
-        assertTrue(
-            composeTestRule.onAllNodesWithText("6.00 ML", substring = true, useUnmergedTree = true)
-                .fetchSemanticsNodes().isNotEmpty()
-        )
-        assertTrue(
-            composeTestRule.onAllNodesWithText("120,982.5 ML", substring = true, useUnmergedTree = true)
-                .fetchSemanticsNodes().isNotEmpty()
-        )
-        assertTrue(
-            composeTestRule.onAllNodesWithText("GOLD \u2022 OHFORF \u2022 FKU", substring = true, useUnmergedTree = true)
-                .fetchSemanticsNodes().isNotEmpty()
-        )
-
-        // 2. Verify zero false "LOCKED BTC HTLC" mislabeling exists anywhere
-        assertTrue(
-            "False LOCKED BTC HTLC label must never appear",
-            composeTestRule.onAllNodesWithText("LOCKED BTC HTLC", substring = true, useUnmergedTree = true)
-                .fetchSemanticsNodes().isEmpty()
-        )
-
-        // 3. Verify Section A (DEX Orders) and Section B (0 Active Mainnet HTLC UTXO Contracts) both render
-        composeTestRule.onNodeWithTag("dex_orders_section").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("real_htlc_contracts_section").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("real_htlc_zero_state_card").performScrollTo().assertIsDisplayed()
-
-        // 4. Verify interactive filter chip switching works cleanly
-        composeTestRule.onNodeWithTag("atomic_swap_filter_ML_TO_TOKEN").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        assertTrue(
-            composeTestRule.onAllNodesWithText("GIVE 5 ML \u2192 ASK 2,500 GOLD", substring = true, useUnmergedTree = true)
-                .fetchSemanticsNodes().isNotEmpty()
-        )
-
-        composeTestRule.onNodeWithTag("atomic_swap_filter_REAL_HTLC").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("real_htlc_zero_state_card").performScrollTo().assertIsDisplayed()
-        Unit
-    }
-
-    @Test
-    fun `genuine Htlc UTXO output in transaction endpoint is parsed as real HTLC contract and rendered in Section B`(): Unit = runBlocking {
+    fun `genuine Htlc UTXO output in transaction endpoint is parsed as real HTLC contract`(): Unit = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Application>()
         val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries()
@@ -381,29 +293,6 @@ class OnChainOrderBookAndHtlcAccuracyRobolectricTest {
             scope.cancel()
             db.close()
         }
-
-        composeTestRule.setContent {
-            MyApplicationTheme {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    BtcMlAtomicSwapRadarCard(
-                        orders = orders,
-                        spotPriceUsd = 0.04,
-                        onInspectWallet = {}
-                    )
-                }
-            }
-        }
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("real_htlc_contracts_section").performScrollTo().assertIsDisplayed()
-        assertTrue(
-            composeTestRule.onAllNodesWithText("ESCROWED: 250 ML", substring = true, useUnmergedTree = true)
-                .fetchSemanticsNodes().isNotEmpty()
-        )
-        assertTrue(
-            composeTestRule.onAllNodesWithText("144 blocks relative timelock", substring = true, useUnmergedTree = true)
-                .fetchSemanticsNodes().isNotEmpty()
-        )
         Unit
     }
 

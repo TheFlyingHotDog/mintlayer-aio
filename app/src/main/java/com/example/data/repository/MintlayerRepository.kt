@@ -13,9 +13,7 @@ import com.example.data.model.AtomicSwapOrder
 import com.example.data.model.BridgedEvmDexPoolSnapshot
 import com.example.data.model.DexAndBridgeVenue
 import com.example.data.model.DiscoveredVenueKind
-import com.example.data.model.ExchangeCandleBar
 import com.example.data.model.ExchangeFlow
-import com.example.data.model.ExchangeHistoricalCandleSnapshot
 import com.example.data.model.ExchangeType
 import com.example.data.model.FlowType
 import com.example.data.model.HdDerivedAddressInfo
@@ -43,8 +41,10 @@ import com.example.data.model.VenueDiscoveryState
 import com.example.data.model.WalletLabelType
 import com.example.data.model.WalletSummary
 import com.example.data.remote.MintlayerApiV2Client
+import com.example.data.remote.MintlayerApiV2Config
 import com.example.data.remote.UtxoReconciliationStatus
 import com.example.data.remote.VenueDiscoveryEngine
+import com.example.poolops.PoolOpsSseEvent
 import com.example.util.BoundedLruMap
 import com.example.util.BoundedLruSet
 import com.example.util.SharedNetworkPool
@@ -106,16 +106,6 @@ class MintlayerRepository(
     private val discoveredVenueDao: DiscoveredVenueDao? = null,
     private val seenDexOrderDao: SeenDexOrderDao? = null
 ) {
-    private data class VenueTickerSnapshot(
-        val exchange: ExchangeType,
-        val lastPrice: Double,
-        val change24hPct: Double?,
-        val high24h: Double?,
-        val low24h: Double?,
-        val quoteVolumeUsd: Double,
-        val timestampMs: Long
-    )
-
     private val isTelemetrySweepInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     private val atomicSwapSweepTickCounter = java.util.concurrent.atomic.AtomicLong(0L)
     private val userLabeledExchangeWallets = ConcurrentHashMap<String, ExchangeType>()
@@ -124,19 +114,15 @@ class MintlayerRepository(
     private val autoDetectedOmnibusVaults = ConcurrentHashMap<String, String>()
     private val _exchangeAttributionVersion = MutableStateFlow(0L)
     val exchangeAttributionVersion: StateFlow<Long> = _exchangeAttributionVersion.asStateFlow()
-    private val latestVenueTickers = ConcurrentHashMap<ExchangeType, VenueTickerSnapshot>()
-    private val activeResponsiveCexVenues = ConcurrentHashMap.newKeySet<ExchangeType>()
     private val isFastForegroundCadence = java.util.concurrent.atomic.AtomicBoolean(true)
     private val isSwapRadarFocused = java.util.concurrent.atomic.AtomicBoolean(false)
     private val cadenceWakeChannel = Channel<Unit>(Channel.CONFLATED)
-    private val lastCexTickerSyncMs = java.util.concurrent.atomic.AtomicLong(0L)
     private val lastOrderBookHeatmapSyncMs = java.util.concurrent.atomic.AtomicLong(0L)
     private val lastCoinStatsSyncMs = java.util.concurrent.atomic.AtomicLong(0L)
     private val lastDexOrdersSyncMs = java.util.concurrent.atomic.AtomicLong(0L)
     private val lastCoinGeckoSyncMs = java.util.concurrent.atomic.AtomicLong(0L)
     private val lastVenueDiscoverySyncMs = java.util.concurrent.atomic.AtomicLong(0L)
     private val lastBridgedPoolsSyncMs = java.util.concurrent.atomic.AtomicLong(0L)
-    private val lastHistoricalCandlesSyncMs = java.util.concurrent.atomic.AtomicLong(0L)
     private val lastMainnetHistoryBackfillSyncMs = java.util.concurrent.atomic.AtomicLong(0L)
     private val lastCoinStatsSyncedBlockHeight = java.util.concurrent.atomic.AtomicLong(0L)
     private val lastTxListSyncedBlockHeight = java.util.concurrent.atomic.AtomicLong(0L)
@@ -281,7 +267,24 @@ class MintlayerRepository(
         .callTimeout(25, TimeUnit.SECONDS)
         .build()
 
-    val apiV2Client: MintlayerApiV2Client = MintlayerApiV2Client(httpClient = client)
+    private val apiV2Config: MintlayerApiV2Config = if (httpClientOverride != null) {
+        MintlayerApiV2Config(maxRetries = 2, baseRetryDelayMs = 10L)
+    } else {
+        MintlayerApiV2Config()
+    }
+
+    val apiV2Client: MintlayerApiV2Client = MintlayerApiV2Client(config = apiV2Config, httpClient = client)
+
+    private val telemetryApiV2Client: MintlayerApiV2Client = MintlayerApiV2Client(config = apiV2Config, httpClient = liveStreamClient)
+
+    private fun currentEraBlockSubsidyMl(): Double =
+        MintlayerStakingMath.resolveBlockSubsidyMl(_marketOverview.value.latestBlockHeight.takeIf { it > 0L })
+
+    private fun currentLiveNetworkStakedMl(): Double? =
+        _marketOverview.value.stakedSupplyMl.takeIf { it.isFinite() && it > 0.0 }
+
+    suspend fun fetchPairOrderBookJson(askCurrency: String, giveCurrency: String): JSONObject? =
+        telemetryApiV2Client.fetchOrderBookJson(askCurrency = askCurrency, giveCurrency = giveCurrency)
 
     // Active live streams - 100% REAL MINTLAYER MAINNET & CEX ORDERBOOK TELEMETRY (ZERO SIMULATION)
     private val _allTrades = MutableStateFlow<List<Trade>>(emptyList())
@@ -324,8 +327,6 @@ class MintlayerRepository(
     val bridgedEvmDexPools: StateFlow<List<BridgedEvmDexPoolSnapshot>> = _bridgedEvmDexPools.asStateFlow()
     private val _liveExchangeOrderBooks = MutableStateFlow<Map<ExchangeType, VenueOrderBookDepthSnapshot>>(emptyMap())
     val liveExchangeOrderBooks: StateFlow<Map<ExchangeType, VenueOrderBookDepthSnapshot>> = _liveExchangeOrderBooks.asStateFlow()
-    private val _exchangeHistoricalCandles = MutableStateFlow(ExchangeHistoricalCandleSnapshot())
-    val exchangeHistoricalCandles: StateFlow<ExchangeHistoricalCandleSnapshot> = _exchangeHistoricalCandles.asStateFlow()
     private val _observableVenueReservesMl = MutableStateFlow<Map<ExchangeType, Double>>(emptyMap())
     val observableVenueReservesMl: StateFlow<Map<ExchangeType, Double>> = _observableVenueReservesMl.asStateFlow()
     private val _venueDiscoveryState = MutableStateFlow(VenueDiscoveryState())
@@ -573,6 +574,29 @@ class MintlayerRepository(
     )
 
     private val observedPoolSnapshots = ConcurrentHashMap<String, ObservedPoolSnapshot>()
+    private val localPoolWatchdogDedupeKeys = BoundedLruSet<String>(512, registerWithMemoryGuard = false)
+    @Volatile
+    private var poolAlertDedupeClaimer: ((String) -> Boolean)? = null
+
+    /**
+     * Connects local `/api/v2/pool` staking watchdog deduplication to a shared canonical claimer
+     * (e.g. `PoolOpsVaultStore::markDedupeKeySeen`) so companion SSE alerts and standalone
+     * watchdog alerts never emit duplicate notifications for the same pool transition.
+     */
+    fun setPoolAlertDedupeClaimer(claimer: ((String) -> Boolean)?) {
+        poolAlertDedupeClaimer = claimer
+    }
+
+    private fun claimCanonicalPoolWatchdogDedupeKey(dedupeKey: String): Boolean {
+        val clean = dedupeKey.trim()
+        if (clean.isEmpty()) return false
+        if (!localPoolWatchdogDedupeKeys.add(clean)) return false
+        val externalClaimer = poolAlertDedupeClaimer
+        if (externalClaimer != null && !externalClaimer(clean)) {
+            return false
+        }
+        return true
+    }
 
     internal fun evaluateStakingPoolWatchdog(
         pools: List<StakingPoolLeaderboardEntry>,
@@ -604,105 +628,143 @@ class MintlayerRepository(
             val apyFmt = String.format(Locale.US, "%.2f%%", pool.effectiveApyPercent)
 
             if (!prev.isDecommissioned && pool.isDecommissioned) {
-                emitCustomAlert(
-                    SurveillanceAlert(
-                        id = "pool_decomm_${key}_$nowMs",
-                        timestamp = nowMs,
-                        title = "Staking Pool Decommissioned ($shortPoolId)",
-                        message = "Tracked staking pool ${pool.poolId} transitioned to decommissioned status; verify your mdelg1 delegation and maturity withdrawal.",
-                        walletAddress = pool.poolId,
-                        walletLabel = WalletLabelType.RETAIL,
-                        amountMl = stakedMl,
-                        totalUsd = stakedMl * spotPriceUsd,
-                        exchange = null,
-                        isWithdrawal = true,
-                        isSavedWallet = true,
-                        isSearchedWallet = false,
-                        transactionType = AlertTransactionType.STAKING_OR_DELEGATION,
-                        counterpartyAddress = pool.decommissionDestination.ifBlank { null },
-                        network = NetworkType.MAINNET
-                    )
-                )
-            } else if (!pool.isDecommissioned) {
-                val marginDelta = pool.marginPercent - prev.marginPercent
-                if (abs(marginDelta) >= 0.25) {
-                    val prevFmt = String.format(Locale.US, "%.2f%%", prev.marginPercent)
-                    val currFmt = String.format(Locale.US, "%.2f%%", pool.marginPercent)
-                    val verb = if (marginDelta > 0.0) "Increased" else "Reduced"
+                val canonicalKey = PoolOpsSseEvent(
+                    eventId = "local_decomm_${key}_$nowMs",
+                    eventType = "pool_decommissioned",
+                    timestampMs = nowMs,
+                    poolId = pool.poolId
+                ).canonicalDedupeKey()
+                if (claimCanonicalPoolWatchdogDedupeKey(canonicalKey)) {
                     emitCustomAlert(
                         SurveillanceAlert(
-                            id = "pool_margin_${key}_$nowMs",
+                            id = canonicalKey,
                             timestamp = nowMs,
-                            title = "Pool Margin $verb ($prevFmt → $currFmt)",
-                            message = "Staking pool ${pool.poolId} margin changed from $prevFmt to $currFmt (net APY $apyFmt).",
+                            title = "Staking Pool Decommissioned ($shortPoolId)",
+                            message = "Tracked staking pool ${pool.poolId} transitioned to decommissioned status; verify your mdelg1 delegation and maturity withdrawal.",
                             walletAddress = pool.poolId,
                             walletLabel = WalletLabelType.RETAIL,
                             amountMl = stakedMl,
                             totalUsd = stakedMl * spotPriceUsd,
                             exchange = null,
-                            isWithdrawal = false,
+                            isWithdrawal = true,
                             isSavedWallet = true,
                             isSearchedWallet = false,
                             transactionType = AlertTransactionType.STAKING_OR_DELEGATION,
-                            counterpartyAddress = null,
+                            counterpartyAddress = pool.decommissionDestination.ifBlank { null },
                             network = NetworkType.MAINNET
                         )
                     )
                 }
+            } else if (!pool.isDecommissioned) {
+                val marginDelta = pool.marginPercent - prev.marginPercent
+                if (abs(marginDelta) >= 0.25) {
+                    val canonicalKey = PoolOpsSseEvent(
+                        eventId = "local_margin_${key}_$nowMs",
+                        eventType = "pool_margin_changed",
+                        timestampMs = nowMs,
+                        poolId = pool.poolId,
+                        previousValue = prev.marginPercent,
+                        newValue = pool.marginPercent
+                    ).canonicalDedupeKey()
+                    if (claimCanonicalPoolWatchdogDedupeKey(canonicalKey)) {
+                        val prevFmt = String.format(Locale.US, "%.2f%%", prev.marginPercent)
+                        val currFmt = String.format(Locale.US, "%.2f%%", pool.marginPercent)
+                        val verb = if (marginDelta > 0.0) "Increased" else "Reduced"
+                        emitCustomAlert(
+                            SurveillanceAlert(
+                                id = canonicalKey,
+                                timestamp = nowMs,
+                                title = "Pool Margin $verb ($prevFmt → $currFmt)",
+                                message = "Staking pool ${pool.poolId} margin changed from $prevFmt to $currFmt (net APY $apyFmt).",
+                                walletAddress = pool.poolId,
+                                walletLabel = WalletLabelType.RETAIL,
+                                amountMl = stakedMl,
+                                totalUsd = stakedMl * spotPriceUsd,
+                                exchange = null,
+                                isWithdrawal = false,
+                                isSavedWallet = true,
+                                isSearchedWallet = false,
+                                transactionType = AlertTransactionType.STAKING_OR_DELEGATION,
+                                counterpartyAddress = null,
+                                network = NetworkType.MAINNET
+                            )
+                        )
+                    }
+                }
 
                 val costDelta = pool.costPerBlockMl - prev.costPerBlockMl
                 if (abs(costDelta) >= 1.0) {
-                    val prevCost = String.format(Locale.US, "%.2f ML", prev.costPerBlockMl)
-                    val currCost = String.format(Locale.US, "%.2f ML", pool.costPerBlockMl)
-                    emitCustomAlert(
-                        SurveillanceAlert(
-                            id = "pool_cost_${key}_$nowMs",
-                            timestamp = nowMs,
-                            title = "Pool Cost/Block Changed ($shortPoolId)",
-                            message = "Staking pool ${pool.poolId} cost_per_block shifted from $prevCost to $currCost (net APY $apyFmt).",
-                            walletAddress = pool.poolId,
-                            walletLabel = WalletLabelType.RETAIL,
-                            amountMl = stakedMl,
-                            totalUsd = stakedMl * spotPriceUsd,
-                            exchange = null,
-                            isWithdrawal = false,
-                            isSavedWallet = true,
-                            isSearchedWallet = false,
-                            transactionType = AlertTransactionType.STAKING_OR_DELEGATION,
-                            counterpartyAddress = null,
-                            network = NetworkType.MAINNET
+                    val canonicalKey = PoolOpsSseEvent(
+                        eventId = "local_cost_${key}_$nowMs",
+                        eventType = "pool_cost_changed",
+                        timestampMs = nowMs,
+                        poolId = pool.poolId,
+                        previousValue = prev.costPerBlockMl,
+                        newValue = pool.costPerBlockMl
+                    ).canonicalDedupeKey()
+                    if (claimCanonicalPoolWatchdogDedupeKey(canonicalKey)) {
+                        val prevCost = String.format(Locale.US, "%.2f ML", prev.costPerBlockMl)
+                        val currCost = String.format(Locale.US, "%.2f ML", pool.costPerBlockMl)
+                        emitCustomAlert(
+                            SurveillanceAlert(
+                                id = canonicalKey,
+                                timestamp = nowMs,
+                                title = "Pool Cost/Block Changed ($shortPoolId)",
+                                message = "Staking pool ${pool.poolId} cost_per_block shifted from $prevCost to $currCost (net APY $apyFmt).",
+                                walletAddress = pool.poolId,
+                                walletLabel = WalletLabelType.RETAIL,
+                                amountMl = stakedMl,
+                                totalUsd = stakedMl * spotPriceUsd,
+                                exchange = null,
+                                isWithdrawal = false,
+                                isSavedWallet = true,
+                                isSearchedWallet = false,
+                                transactionType = AlertTransactionType.STAKING_OR_DELEGATION,
+                                counterpartyAddress = null,
+                                network = NetworkType.MAINNET
+                            )
                         )
-                    )
+                    }
                 }
 
                 val delegationDeltaMl = pool.delegatedBalanceMl - prev.delegatedBalanceMl
                 if (abs(delegationDeltaMl) >= 25_000.0) {
                     val isUnbonding = delegationDeltaMl < 0.0
                     val absDelta = abs(delegationDeltaMl)
-                    val deltaFmt = String.format(Locale.US, "%,.0f ML", absDelta)
-                    emitCustomAlert(
-                        SurveillanceAlert(
-                            id = "pool_delegation_flow_${key}_$nowMs",
-                            timestamp = nowMs,
-                            title = if (isUnbonding) {
-                                "Large Pool Unbonding (-$deltaFmt)"
-                            } else {
-                                "Large Pool Delegation (+$deltaFmt)"
-                            },
-                            message = "PoolOps telemetry: ${pool.poolId} recorded a ${if (isUnbonding) "delegation unbonding outflow" else "new delegation inflow"} of $deltaFmt (total delegated ${String.format(Locale.US, "%,.0f ML", pool.delegatedBalanceMl)}).",
-                            walletAddress = pool.poolId,
-                            walletLabel = WalletLabelType.RETAIL,
-                            amountMl = absDelta,
-                            totalUsd = absDelta * spotPriceUsd,
-                            exchange = null,
-                            isWithdrawal = isUnbonding,
-                            isSavedWallet = true,
-                            isSearchedWallet = false,
-                            transactionType = AlertTransactionType.STAKING_OR_DELEGATION,
-                            counterpartyAddress = null,
-                            network = NetworkType.MAINNET
+                    val canonicalKey = PoolOpsSseEvent(
+                        eventId = "local_dlg_${key}_$nowMs",
+                        eventType = "delegation_surge",
+                        timestampMs = nowMs,
+                        poolId = pool.poolId,
+                        amountMl = absDelta,
+                        direction = if (isUnbonding) "UNBOND" else "DELEGATE"
+                    ).canonicalDedupeKey()
+                    if (claimCanonicalPoolWatchdogDedupeKey(canonicalKey)) {
+                        val deltaFmt = String.format(Locale.US, "%,.0f ML", absDelta)
+                        emitCustomAlert(
+                            SurveillanceAlert(
+                                id = canonicalKey,
+                                timestamp = nowMs,
+                                title = if (isUnbonding) {
+                                    "Large Pool Unbonding (-$deltaFmt)"
+                                } else {
+                                    "Large Pool Delegation (+$deltaFmt)"
+                                },
+                                message = "PoolOps telemetry: ${pool.poolId} recorded a ${if (isUnbonding) "delegation unbonding outflow" else "new delegation inflow"} of $deltaFmt (total delegated ${String.format(Locale.US, "%,.0f ML", pool.delegatedBalanceMl)}).",
+                                walletAddress = pool.poolId,
+                                walletLabel = WalletLabelType.RETAIL,
+                                amountMl = absDelta,
+                                totalUsd = absDelta * spotPriceUsd,
+                                exchange = null,
+                                isWithdrawal = isUnbonding,
+                                isSavedWallet = true,
+                                isSearchedWallet = false,
+                                transactionType = AlertTransactionType.STAKING_OR_DELEGATION,
+                                counterpartyAddress = null,
+                                network = NetworkType.MAINNET
+                            )
                         )
-                    )
+                    }
                 }
             }
         }
@@ -857,17 +919,24 @@ class MintlayerRepository(
                 } else {
                     MintlayerStakingMath.computePoolSaturationPercent(resolvedTotalPoolStake, resolvedOperatorPledge)
                 }
+                val eraSubsidyMl = currentEraBlockSubsidyMl()
+                val liveNetworkStakedMl = currentLiveNetworkStakedMl()
                 val resolvedEffectiveApy = MintlayerStakingMath.computePoolEffectiveApyPercent(
                     marginPercent = resolvedMargin,
                     costPerBlockMl = resolvedCost,
-                    isDecommissioned = resolvedDecommissioned
+                    isDecommissioned = resolvedDecommissioned,
+                    blockSubsidyMl = eraSubsidyMl,
+                    poolTotalStakedMl = resolvedTotalPoolStake.takeIf { it > 0.0 },
+                    operatorPledgeMl = resolvedOperatorPledge,
+                    liveNetworkStakedMl = liveNetworkStakedMl
                 )
                 val resolvedPoolStatus = MintlayerStakingMath.resolvePoolStatusLabel(
                     operatorPledgeMl = resolvedOperatorPledge,
                     marginPercent = resolvedMargin,
                     saturationPercent = resolvedSaturation,
                     isDecommissioned = resolvedDecommissioned,
-                    costPerBlockMl = resolvedCost
+                    costPerBlockMl = resolvedCost,
+                    blockSubsidyMl = eraSubsidyMl
                 )
                 mergedDelegationMap[dKey] = freshDlg.copy(
                     poolId = freshDlg.poolId.ifBlank { prevDlg.poolId },
@@ -1259,7 +1328,6 @@ class MintlayerRepository(
     companion object {
         const val LIVE_TELEMETRY_POLL_INTERVAL_MS: Long = 3_000L
         const val ECO_TELEMETRY_POLL_INTERVAL_MS: Long = 20_000L
-        const val CEX_24H_TICKER_POLL_INTERVAL_MS: Long = 12_000L
         const val ORDERBOOK_HEATMAP_POLL_INTERVAL_MS: Long = 10_000L
         const val CEX_VENUE_CALL_TIMEOUT_MS: Long = 3_800L
         const val FOCUSED_DEX_ORDERS_POLL_INTERVAL_MS: Long = 6_000L
@@ -1267,14 +1335,12 @@ class MintlayerRepository(
         const val COIN_STATS_FALLBACK_POLL_INTERVAL_MS: Long = 30_000L
         const val COINGECKO_PRICE_POLL_INTERVAL_MS: Long = 45_000L
         const val VENUE_DISCOVERY_POLL_INTERVAL_MS: Long = 300_000L
-        val KNOWN_EXCHANGE_WALLETS: Map<ExchangeType, String> = emptyMap()
         val PRESET_MONITORED_WALLETS: List<Triple<String, String, WalletLabelType>> = emptyList()
 
         fun isPresetSurveillanceWallet(address: String?): Boolean {
             if (address.isNullOrBlank()) return false
             val clean = address.trim()
-            return PRESET_MONITORED_WALLETS.any { it.first.equals(clean, ignoreCase = true) } ||
-                KNOWN_EXCHANGE_WALLETS.values.any { it.equals(clean, ignoreCase = true) }
+            return PRESET_MONITORED_WALLETS.any { it.first.equals(clean, ignoreCase = true) }
         }
 
         fun classifyAddressHeuristically(address: String, savedCategory: String? = null): WalletClassificationInfo {
@@ -1523,12 +1589,64 @@ class MintlayerRepository(
             return null
         }
 
+        /**
+         * Parses Mintlayer API v2 pool `margin_ratio_per_thousand` across all wire shapes:
+         * - Percentage strings (`"5%"`, `"5.5%"` -> `5.0`, `5.5`)
+         * - Per-thousand integers (`"50"`, `50` -> `5.0%`)
+         * - Fractional decimal ratios (`"0.05"`, `0.05` -> `5.0%`)
+         * - Object shapes (`{"per_thousand": 50}`, `{"percent": 5.0}`, `{"ratio": 0.05}`)
+         */
         fun parseMarginPercent(rawMargin: String?): Double {
             if (rawMargin.isNullOrBlank()) return 0.0
-            val cleaned = rawMargin.trim().removeSuffix("%").trim()
+            val trimmed = rawMargin.trim()
+            if (trimmed.startsWith("{")) {
+                val obj = runCatching { JSONObject(trimmed) }.getOrNull()
+                if (obj != null) return parseMarginPercent(obj)
+            }
+            val hasPctSuffix = trimmed.contains("%")
+            val cleaned = trimmed.removeSuffix("%").trim()
             val num = cleaned.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return 0.0
-            val pct = if (rawMargin.contains("%")) num else (num / 10.0)
+            val pct = when {
+                hasPctSuffix -> num
+                cleaned.contains('.') && num > 0.0 && num <= 1.0 -> num * 100.0
+                else -> num / 10.0
+            }
             return pct.coerceIn(0.0, 100.0)
+        }
+
+        fun parseMarginPercent(rawValue: Any?): Double {
+            return when (rawValue) {
+                null, JSONObject.NULL -> 0.0
+                is JSONObject -> {
+                    when {
+                        rawValue.has("per_thousand") && !rawValue.isNull("per_thousand") -> {
+                            val pt = rawValue.opt("per_thousand")
+                            val num = when (pt) {
+                                is Number -> pt.toDouble()
+                                is String -> pt.trim().toDoubleOrNull()
+                                else -> null
+                            }?.takeIf { it.isFinite() } ?: return 0.0
+                            (num / 10.0).coerceIn(0.0, 100.0)
+                        }
+                        rawValue.has("percent") && !rawValue.isNull("percent") -> {
+                            rawValue.optDouble("percent", 0.0).takeIf { it.isFinite() }?.coerceIn(0.0, 100.0) ?: 0.0
+                        }
+                        rawValue.has("ratio") && !rawValue.isNull("ratio") -> {
+                            val r = rawValue.optDouble("ratio", 0.0).takeIf { it.isFinite() } ?: return 0.0
+                            (if (r in 0.0..1.0) r * 100.0 else r).coerceIn(0.0, 100.0)
+                        }
+                        rawValue.has("value") && !rawValue.isNull("value") -> parseMarginPercent(rawValue.opt("value"))
+                        else -> 0.0
+                    }
+                }
+                is Number -> {
+                    val d = rawValue.toDouble().takeIf { it.isFinite() } ?: return 0.0
+                    val pct = if (d > 0.0 && d < 1.0) d * 100.0 else (d / 10.0)
+                    pct.coerceIn(0.0, 100.0)
+                }
+                is String -> parseMarginPercent(rawValue)
+                else -> parseMarginPercent(rawValue.toString())
+            }
         }
 
         fun resolveExchangeFromWalletMetadata(
@@ -1540,24 +1658,7 @@ class MintlayerRepository(
                 category.equals(WalletLabelType.EXCHANGE_WALLET.name, ignoreCase = true)
             if (!isExchangeCategory) return null
             val combined = "${nickname.orEmpty()} ${notes.orEmpty()} ${category.orEmpty()}".lowercase()
-            return when {
-                combined.contains("gate") -> ExchangeType.GATE_IO
-                combined.contains("mexc") -> ExchangeType.MEXC
-                combined.contains("bitget") -> ExchangeType.BITGET
-                combined.contains("bingx") || combined.contains("bing") -> ExchangeType.BINGX
-                combined.contains("binance") -> ExchangeType.BINANCE
-                combined.contains("bybit") -> ExchangeType.BYBIT
-                combined.contains("kucoin") -> ExchangeType.KUCOIN
-                combined.contains("okx") || combined.contains("okex") -> ExchangeType.OKX
-                combined.contains("kraken") -> ExchangeType.KRAKEN
-                combined.contains("coinbase") -> ExchangeType.COINBASE
-                combined.contains("htx") || combined.contains("huobi") -> ExchangeType.HTX
-                combined.contains("crypto.com") -> ExchangeType.CRYPTO_COM
-                combined.contains("coinex") -> ExchangeType.COINEX
-                combined.contains("lbank") -> ExchangeType.LBANK
-                combined.contains("mintlayer dex") -> ExchangeType.MINTLAYER_DEX
-                else -> null
-            }
+            return if (combined.contains("mintlayer dex")) ExchangeType.MINTLAYER_DEX else null
         }
 
         fun resolveTelemetryReferenceNowMs(
@@ -1712,9 +1813,8 @@ class MintlayerRepository(
                 if (_liveAtomicSwapOrders.value.isEmpty() && !deterministicTestStreamsActive.get() && !dexSyncRecent) {
                     runCatching { fetchLiveAtomicSwapOrders(scanTransactionsFallback = false) }
                 }
-                val liveTickerPrices = latestVenueTickers.values.map { it.lastPrice }.filter { it > 0.0001 }
                 val refPrice = when {
-                    liveTickerPrices.isNotEmpty() -> liveTickerPrices.average()
+                    lastCoinGeckoSyncMs.get() > 0L && _marketOverview.value.price > 0.0001 -> _marketOverview.value.price
                     _allTrades.value.isNotEmpty() -> _allTrades.value.first().price.takeIf { it > 0.0001 } ?: 0.0
                     else -> 0.0
                 }
@@ -1826,7 +1926,6 @@ class MintlayerRepository(
     ) {
         if (discoveredEntities.isEmpty()) return
         val dexOrders = _liveAtomicSwapOrders.value
-        val existingIds = _allTrades.value.mapTo(HashSet()) { it.id }
         supervisorScope {
             val bookDeferreds = discoveredEntities.map { entity ->
                 async(Dispatchers.IO) {
@@ -1844,46 +1943,13 @@ class MintlayerRepository(
                     }
                 }
             }
-            val tradeDeferreds = discoveredEntities.map { entity ->
-                async(Dispatchers.IO) {
-                    withTimeoutOrNull(CEX_VENUE_CALL_TIMEOUT_MS) {
-                        val rawVenueTrades = VenueDiscoveryEngine.fetchDiscoveredVenueRecentTradesOrNull(
-                            httpClient = liveStreamClient,
-                            venue = entity,
-                            liveDexOrders = dexOrders,
-                            nowMs = nowMs
-                        )
-                        val validObserved = rawVenueTrades?.filter { MintlayerNetwork.isMainnetTrade(it) }.orEmpty()
-                        val postBaselineRadar = reconcileVenueBatchForRadar(
-                            venueKey = "discovered_${entity.venueId.lowercase(Locale.US)}",
-                            httpSucceeded = rawVenueTrades != null,
-                            observedTrades = validObserved
-                        )
-                        Pair(
-                            validObserved.filter { it.id !in existingIds },
-                            postBaselineRadar
-                        )
-                    } ?: Pair(emptyList(), emptyList())
-                }
-            }
             val snaps = bookDeferreds.awaitAll().filterNotNull()
-            val tradePairs = tradeDeferreds.awaitAll()
-            val newTrades = tradePairs.flatMap { it.first }
-            val newRadarTrades = tradePairs.flatMap { it.second }
             if (snaps.isNotEmpty()) {
                 _liveExchangeOrderBooks.update { prev ->
                     val merged = LinkedHashMap(prev)
                     snaps.forEach { s -> merged[s.exchange] = s }
                     merged
                 }
-            }
-            if (newTrades.isNotEmpty()) {
-                _allTrades.update { prev ->
-                    (newTrades + prev).distinctBy { it.id }.sortedByDescending { it.timestamp }.take(600)
-                }
-            }
-            if (newRadarTrades.isNotEmpty()) {
-                appendPostBaselineRadarFills(newRadarTrades)
             }
         }
     }
@@ -2038,15 +2104,6 @@ class MintlayerRepository(
         livePollingJob?.cancel()
         _liveExchangeOrderBooks.value = snapshots
         recomputeObservableVenueReserves()
-    }
-
-    internal fun setHistoricalCandlesForTest(
-        snapshot: ExchangeHistoricalCandleSnapshot
-    ) {
-        deterministicTestStreamsActive.set(true)
-        livePollingJob?.cancel()
-        _exchangeHistoricalCandles.value = snapshot
-        recalculateMarketActivityShares(markLiveSyncTimestamp = true, forceMarketTickBump = true)
     }
 
     internal fun setObservableVenueReservesForTest(
@@ -2640,14 +2697,6 @@ class MintlayerRepository(
     }
 
     /**
-     * CEX historical kline polling (Gate.io, MEXC, Bitget, BingX) has been removed.
-     * Retained as a no-op stub for ViewModel compatibility.
-     */
-    suspend fun refreshExchangeHistoricalCandlesIfStale(@Suppress("UNUSED_PARAMETER") maxAgeMs: Long = 60_000L) {
-        return
-    }
-
-    /**
      * Queries live Mintlayer Native On-Chain DEX Orders (`mordr1...`) from `GET /api/v2/order`
      * with exact currency-aware decimal scaling (`Coin` = 10^11 atoms; `Token` = `decimal` or `10^number_of_decimals`)
      * AND scans live Mainnet transactions (`GET /api/v2/transaction`) for genuine `"type": "Htlc"` UTXO contracts.
@@ -2727,7 +2776,7 @@ class MintlayerRepository(
         val seenUpdatesToPersist = mutableListOf<SeenDexOrderEntity>()
         val existingOrdersById = _liveAtomicSwapOrders.value.associateBy { it.id }
         val orderSweepNowMs = System.currentTimeMillis()
-        val spotUsd = if (lastCexTickerSyncMs.get() == 0L && lastCoinGeckoSyncMs.get() == 0L) 0.0 else _marketOverview.value.price
+        val spotUsd = if (lastCoinGeckoSyncMs.get() == 0L) 0.0 else _marketOverview.value.price
         val parsedOrdersListing = MintlayerApiV2Client.parsePossiblyTruncatedJsonArray(validBody, "orders", "data")
         val fetchedDexEndpoint = parsedOrdersListing != null
         if (fetchedDexEndpoint) {
@@ -3327,35 +3376,21 @@ class MintlayerRepository(
 
         for (page in 0 until maxPages) {
             val offset = page * pageSize
-            val pageUrls = if (page == 0) {
-                listOf(
-                    "${MintlayerNetwork.API_SERVER_V2_BASE}/order?offset=0&items=$pageSize",
-                    "${MintlayerNetwork.API_SERVER_V2_BASE}/order"
-                )
-            } else {
-                listOf("${MintlayerNetwork.API_SERVER_V2_BASE}/order?offset=$offset&items=$pageSize")
-            }
-
             var pageArray: JSONArray? = null
-            for (url in pageUrls) {
-                try {
-                    val req = Request.Builder()
-                        .url(url)
-                        .header("Accept", "application/json")
-                        .header("User-Agent", "MintlayerSurveillance-ApiV2Client/2.0")
-                        .build()
-                    liveStreamClient.newCall(req).execute().use { resp ->
-                        if (resp.isSuccessful) {
-                            val body = resp.body.readBoundedUtf8()?.trim()
-                            val parsed = MintlayerApiV2Client.parsePossiblyTruncatedJsonArray(body, "orders", "data")
-                            if (parsed != null) {
-                                pageArray = parsed.items
-                            }
-                        }
+            if (page == 0) {
+                pageArray = telemetryApiV2Client.fetchOpenOrdersJson(offset = 0, items = pageSize)
+                if (pageArray == null) {
+                    val fallbackRes = telemetryApiV2Client.fetchRawEndpointWithRetry("order")
+                    if (fallbackRes.isSuccess) {
+                        pageArray = MintlayerApiV2Client.parsePossiblyTruncatedJsonArray(
+                            fallbackRes.body,
+                            "orders",
+                            "data"
+                        )?.items
                     }
-                    if (pageArray != null) break
-                } catch (_: Exception) {
                 }
+            } else {
+                pageArray = telemetryApiV2Client.fetchOpenOrdersJson(offset = offset, items = pageSize)
             }
 
             val arr = pageArray ?: break
@@ -3392,33 +3427,26 @@ class MintlayerRepository(
     }
 
     private fun scanLiveHtlcContractsFromTransactions(spotUsd: Double) {
-        val txUrls = listOf(
-            "${MintlayerNetwork.API_SERVER_V2_BASE}/transaction?offset=0&items=50",
-            "${MintlayerNetwork.API_SERVER_V2_BASE}/transaction?offset=0&items=20"
-        )
-        for (url in txUrls) {
+        val pageSizes = listOf("50", "20")
+        for (itemsCount in pageSizes) {
             try {
-                val req = Request.Builder()
-                    .url(url)
-                    .header("Accept", "application/json")
-                    .header("User-Agent", "MintlayerSurveillance-ApiV2Client/2.0")
-                    .build()
-                var succeeded = false
-                liveStreamClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val body = resp.body.readBoundedUtf8()?.trim()
-                        val parsed = MintlayerApiV2Client.parsePossiblyTruncatedJsonArray(body, "transactions", "data")
-                        if (parsed != null) {
-                            succeeded = true
-                            val scannedHtlcs = extractHtlcContractsFromTransactionsJson(parsed.items.toString(), spotUsd)
-                            discoveredRealHtlcContracts.clear()
-                            scannedHtlcs.forEach { htlc ->
-                                discoveredRealHtlcContracts[htlc.id] = htlc
-                            }
+                val res = telemetryApiV2Client.fetchRawEndpointBlocking(
+                    "transaction",
+                    queryParams = mapOf("offset" to "0", "items" to itemsCount)
+                )
+                if (res.isSuccess) {
+                    val parsed = MintlayerApiV2Client.parsePossiblyTruncatedJsonArray(res.body, "transactions", "data")
+                    if (parsed != null) {
+                        val scannedHtlcs = extractHtlcContractsFromTransactionsJson(parsed.items.toString(), spotUsd)
+                        discoveredRealHtlcContracts.clear()
+                        scannedHtlcs.forEach { htlc ->
+                            discoveredRealHtlcContracts[htlc.id] = htlc
                         }
+                        break
                     }
                 }
-                if (succeeded) break
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {
             }
         }
@@ -3618,24 +3646,21 @@ class MintlayerRepository(
     private suspend fun fetchCoinStatisticsSnapshot() {
         if (!coinStatsFetchInFlight.compareAndSet(false, true)) return
         try {
-            val statsReq = Request.Builder()
-                .url("${MintlayerNetwork.API_SERVER_V2_BASE}/statistics/coin")
-                .header("Accept", "application/json")
-                .header("User-Agent", "MintlayerSurveillance-ApiV2Client/2.0")
-                .build()
-            liveStreamClient.newCall(statsReq).execute().use { response ->
-                if (response.isSuccessful) {
-                    val body = response.body.readBoundedUtf8(maxBytes = 512 * 1024)
-                    if (!body.isNullOrBlank()) {
-                        applyMintlayerCoinStatisticsJson(body)
-                        lastCoinStatsSyncMs.set(System.currentTimeMillis())
-                        val curHeight = _marketOverview.value.latestBlockHeight
-                        if (curHeight > 0L) {
-                            lastCoinStatsSyncedBlockHeight.set(curHeight)
-                        }
-                    }
+            val res = telemetryApiV2Client.fetchRawEndpointWithRetry(
+                "statistics",
+                "coin",
+                maxBodyBytes = 512 * 1024
+            )
+            if (res.isSuccess && !res.body.isNullOrBlank()) {
+                applyMintlayerCoinStatisticsJson(res.body)
+                lastCoinStatsSyncMs.set(System.currentTimeMillis())
+                val curHeight = _marketOverview.value.latestBlockHeight
+                if (curHeight > 0L) {
+                    lastCoinStatsSyncedBlockHeight.set(curHeight)
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
         } finally {
             coinStatsFetchInFlight.set(false)
@@ -3668,40 +3693,37 @@ class MintlayerRepository(
                 var lastHttpCode = 0
                 var advancedHeightToSync = 0L
                 try {
-                    val tipReq = Request.Builder()
-                        .url("${MintlayerNetwork.API_SERVER_V2_BASE}/chain/tip")
-                        .header("Accept", "application/json")
-                        .header("User-Agent", "MintlayerSurveillance-ApiV2Client/2.0")
-                        .build()
-                    liveStreamClient.newCall(tipReq).execute().use { response ->
-                        lastHttpCode = response.code
-                        if (response.isSuccessful) {
-                            val body = response.body.readBoundedUtf8(maxBytes = 256 * 1024)
-                            if (!body.isNullOrBlank()) {
-                                val json = JSONObject(body)
-                                val height = json.optLong("block_height", _marketOverview.value.latestBlockHeight)
-                                val blockId = json.optString("block_id", _marketOverview.value.latestBlockId)
-                                if (height > 0 && blockId.isNotBlank()) {
-                                    tipSuccess = true
-                                    resolvedBlockHeight = height
-                                    val prevSyncedBlock = lastCoinStatsSyncedBlockHeight.get()
-                                    if (statsDueByTimer) {
-                                        lastCoinStatsSyncedBlockHeight.set(height)
-                                    } else if (height > prevSyncedBlock) {
-                                        advancedHeightToSync = height
-                                    }
-                                    _marketOverview.update { cur ->
-                                        cur.copy(
-                                            latestBlockHeight = height,
-                                            latestBlockId = blockId,
-                                            indexerSynced = true,
-                                            network = NetworkType.MAINNET
-                                        )
-                                    }
-                                }
+                    val tipRes = telemetryApiV2Client.fetchRawEndpointWithRetry(
+                        "chain",
+                        "tip",
+                        maxBodyBytes = 256 * 1024
+                    )
+                    lastHttpCode = tipRes.httpStatus
+                    if (tipRes.isSuccess && !tipRes.body.isNullOrBlank()) {
+                        val json = JSONObject(tipRes.body)
+                        val height = json.optLong("block_height", _marketOverview.value.latestBlockHeight)
+                        val blockId = json.optString("block_id", _marketOverview.value.latestBlockId)
+                        if (height > 0 && blockId.isNotBlank()) {
+                            tipSuccess = true
+                            resolvedBlockHeight = height
+                            val prevSyncedBlock = lastCoinStatsSyncedBlockHeight.get()
+                            if (statsDueByTimer) {
+                                lastCoinStatsSyncedBlockHeight.set(height)
+                            } else if (height > prevSyncedBlock) {
+                                advancedHeightToSync = height
+                            }
+                            _marketOverview.update { cur ->
+                                cur.copy(
+                                    latestBlockHeight = height,
+                                    latestBlockId = blockId,
+                                    indexerSynced = true,
+                                    network = NetworkType.MAINNET
+                                )
                             }
                         }
                     }
+                } catch (ce: CancellationException) {
+                    throw ce
                 } catch (_: Exception) {
                 }
 
@@ -3764,21 +3786,22 @@ class MintlayerRepository(
             if (shouldFetchRecentTxList) {
                 launch(Dispatchers.IO) {
                     try {
-                        val txReq = Request.Builder()
-                            .url("${MintlayerNetwork.API_SERVER_V2_BASE}/transaction?offset=0&items=30")
-                            .header("Accept", "application/json")
-                            .header("User-Agent", "MintlayerSurveillance-ApiV2Client/2.0")
-                            .build()
-                        liveStreamClient.newCall(txReq).execute().use { response ->
-                            if (response.isSuccessful) {
-                                lastTxListSyncedMs.set(System.currentTimeMillis())
-                                val latestH = _marketOverview.value.latestBlockHeight
-                                if (latestH > 0L) lastTxListSyncedBlockHeight.set(latestH)
-                                val rawBody = response.body.readBoundedUtf8()
-                                val trimmedBody = rawBody?.trim()
-                                if (!trimmedBody.isNullOrEmpty() && trimmedBody.startsWith("[")) {
-                                val body = rawBody
-                                val txSweepSpotUsd = if (lastCexTickerSyncMs.get() == 0L && lastCoinGeckoSyncMs.get() == 0L) 0.0 else _marketOverview.value.price
+                        val txRes = telemetryApiV2Client.fetchRawEndpointWithRetry(
+                            "transaction",
+                            queryParams = mapOf("offset" to "0", "items" to "30")
+                        )
+                        if (txRes.isSuccess) {
+                            lastTxListSyncedMs.set(System.currentTimeMillis())
+                            val latestH = _marketOverview.value.latestBlockHeight
+                            if (latestH > 0L) lastTxListSyncedBlockHeight.set(latestH)
+                            val parsedTxListing = MintlayerApiV2Client.parsePossiblyTruncatedJsonArray(
+                                txRes.body,
+                                "transactions",
+                                "data"
+                            )
+                            if (parsedTxListing != null) {
+                                val body = parsedTxListing.items.toString()
+                                val txSweepSpotUsd = if (lastCoinGeckoSyncMs.get() == 0L) 0.0 else _marketOverview.value.price
                                 val observedHtlcs = extractHtlcContractsFromTransactionsJson(
                                     body = body,
                                     spotUsd = txSweepSpotUsd
@@ -3862,10 +3885,11 @@ class MintlayerRepository(
                                 }
                             }
                         }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
                     }
-                } catch (_: Exception) {
                 }
-            }
             }
 
             // 4. Throttled 30-day paginated Mainnet transaction backfill (100/page) so 1W & 1M staking/DEX/CEX flows stay populated
@@ -3902,62 +3926,59 @@ class MintlayerRepository(
             var oldestPageTsMs = Long.MAX_VALUE
             var pageLen = 0
             try {
-                val pageReq = Request.Builder()
-                    .url("${MintlayerNetwork.API_SERVER_V2_BASE}/transaction?offset=$offset&items=50")
-                    .header("Accept", "application/json")
-                    .header("User-Agent", "MintlayerSurveillance-ApiV2Client/2.0")
-                    .build()
-                liveStreamClient.newCall(pageReq).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val contentLen = resp.body?.contentLength() ?: -1L
-                        if (contentLen <= 4_000_000L) {
-                            val body = resp.body.readBoundedUtf8(maxBytes = 4_000_000)
-                            if (!body.isNullOrBlank() && body.length <= 4_000_000) {
-                                val arr = MintlayerApiV2Client.parsePossiblyTruncatedJsonArray(body, "transactions", "data")?.items
-                                pageLen = arr?.length() ?: 0
-                                if (arr != null && pageLen > 0) {
-                                    val lastObj = arr.optJSONObject(pageLen - 1)
-                                    if (lastObj != null) {
-                                        oldestPageTsMs = parseMintlayerTxTimestampMs(lastObj, nowMs)
-                                    }
-                                    val pageFlows = parseMainnetTransactionsJsonArrayToFlows(
-                                        txArray = arr,
-                                        existingTxHashes = knownHashes,
-                                        spotPriceUsd = spotPrice
-                                    )
-                                    for (flow in pageFlows) {
-                                        knownHashes.add(flow.txHash)
-                                        if (flow.destinationTag?.startsWith("Native DEX Order V2") == true) {
-                                            continue
-                                        }
-                                        val dexVenue = flow.dexOrBridgeVenue
-                                        if (dexVenue != null) {
-                                            val dexTxKey = "api_dex_tx_${flow.txHash}"
-                                            if (!seenDexOrdersCache.containsKey(dexTxKey)) {
-                                                val entity = SeenDexOrderEntity(
-                                                    orderKey = dexTxKey,
-                                                    orderIdBech32 = flow.txHash,
-                                                    giveAssetSymbol = "ML",
-                                                    askAssetSymbol = dexVenue.shortName,
-                                                    giveAmount = flow.amount,
-                                                    askAmount = 0.0,
-                                                    initiallyGivenAmount = flow.amount,
-                                                    initiallyAskedAmount = 0.0,
-                                                    htlcState = flow.destinationTag ?: dexVenue.displayName,
-                                                    firstSeenAtMs = flow.timestamp,
-                                                    lastUpdatedAtMs = nowMs
-                                                )
-                                                seenDexOrdersCache[dexTxKey] = entity
-                                                dexEntitiesToSave.add(entity)
-                                            }
-                                        }
-                                        backfilledFlows.add(flow)
+                val pageRes = telemetryApiV2Client.fetchRawEndpointWithRetry(
+                    "transaction",
+                    queryParams = mapOf("offset" to offset.toString(), "items" to "50"),
+                    maxBodyBytes = 4_000_000
+                )
+                if (pageRes.isSuccess) {
+                    val body = pageRes.body
+                    if (!body.isNullOrBlank() && body.length <= 4_000_000) {
+                        val arr = MintlayerApiV2Client.parsePossiblyTruncatedJsonArray(body, "transactions", "data")?.items
+                        pageLen = arr?.length() ?: 0
+                        if (arr != null && pageLen > 0) {
+                            val lastObj = arr.optJSONObject(pageLen - 1)
+                            if (lastObj != null) {
+                                oldestPageTsMs = parseMintlayerTxTimestampMs(lastObj, nowMs)
+                            }
+                            val pageFlows = parseMainnetTransactionsJsonArrayToFlows(
+                                txArray = arr,
+                                existingTxHashes = knownHashes,
+                                spotPriceUsd = spotPrice
+                            )
+                            for (flow in pageFlows) {
+                                knownHashes.add(flow.txHash)
+                                if (flow.destinationTag?.startsWith("Native DEX Order V2") == true) {
+                                    continue
+                                }
+                                val dexVenue = flow.dexOrBridgeVenue
+                                if (dexVenue != null) {
+                                    val dexTxKey = "api_dex_tx_${flow.txHash}"
+                                    if (!seenDexOrdersCache.containsKey(dexTxKey)) {
+                                        val entity = SeenDexOrderEntity(
+                                            orderKey = dexTxKey,
+                                            orderIdBech32 = flow.txHash,
+                                            giveAssetSymbol = "ML",
+                                            askAssetSymbol = dexVenue.shortName,
+                                            giveAmount = flow.amount,
+                                            askAmount = 0.0,
+                                            initiallyGivenAmount = flow.amount,
+                                            initiallyAskedAmount = 0.0,
+                                            htlcState = flow.destinationTag ?: dexVenue.displayName,
+                                            firstSeenAtMs = flow.timestamp,
+                                            lastUpdatedAtMs = nowMs
+                                        )
+                                        seenDexOrdersCache[dexTxKey] = entity
+                                        dexEntitiesToSave.add(entity)
                                     }
                                 }
+                                backfilledFlows.add(flow)
                             }
                         }
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Throwable) {
                 break
             }
@@ -5419,10 +5440,10 @@ class MintlayerRepository(
                     isFastForegroundMode = isFastForegroundCadence.get(),
                     activeDexCadenceMs = getActiveDexOrdersPollIntervalMs(),
                     isSwapRadarFocused = isSwapRadarFocused.get(),
-                    activeCexVenuesCount = activeResponsiveCexVenues.size,
+                    activeCexVenuesCount = 0,
                     indexerSynced = latestMarket.indexerSynced,
                     latestBlockHeight = latestMarket.latestBlockHeight,
-                    lastCexTickerSyncMs = lastCexTickerSyncMs.get(),
+                    lastCexTickerSyncMs = 0L,
                     lastCoinStatsSyncMs = lastCoinStatsSyncMs.get(),
                     lastDexOrdersSyncMs = lastDexOrdersSyncMs.get(),
                     lastCoinGeckoSyncMs = lastCoinGeckoSyncMs.get(),
@@ -5754,16 +5775,6 @@ class MintlayerRepository(
         val clean = counterpartyAddr.trim()
         if (clean.isBlank() || clean.startsWith("Mintlayer", ignoreCase = true) || clean.startsWith("Staking Pool", ignoreCase = true) || clean.startsWith("Delegation", ignoreCase = true)) {
             return null
-        }
-        KNOWN_EXCHANGE_WALLETS.entries.firstOrNull {
-            it.value.equals(clean, ignoreCase = true)
-        }?.key?.let { knownEx ->
-            return CounterpartyVenueAttribution(
-                exchange = knownEx,
-                dexOrBridgeVenue = null,
-                venueDisplayName = knownEx.displayName,
-                counterpartyLabel = WalletLabelType.EXCHANGE_WALLET
-            )
         }
 
         val cleanLower = clean.lowercase()
@@ -6404,8 +6415,7 @@ class MintlayerRepository(
         fun isKnownCexAddress(addr: String): Boolean {
             val clean = addr.trim()
             if (clean.isBlank()) return false
-            return KNOWN_EXCHANGE_WALLETS.values.any { it.equals(clean, ignoreCase = true) } ||
-                detectMainnetCounterpartyExchange(clean) != null ||
+            return detectMainnetCounterpartyExchange(clean) != null ||
                 resolveCounterpartyVenueAttribution(clean)?.counterpartyLabel == WalletLabelType.EXCHANGE_WALLET
         }
 
@@ -8274,7 +8284,7 @@ class MintlayerRepository(
                                 isZeroPledgeDecommissionedPoolJson(poolJson)
                             )
                         val costPerBlock = parseApiAmount(poolJson?.optJSONObject("cost_per_block")) ?: 0.0
-                        val marginPct = parseMarginPercent(poolJson?.optString("margin_ratio_per_thousand"))
+                        val marginPct = parseMarginPercent(poolJson?.opt("margin_ratio_per_thousand"))
                         val operatorPledge = if (isDecommissioned) {
                             0.0
                         } else {
@@ -8294,18 +8304,25 @@ class MintlayerRepository(
                             operatorPledge + maxOf(delegatedPoolPart, activeStakedMl),
                             activeStakedMl
                         )
+                        val eraSubsidyMl = currentEraBlockSubsidyMl()
+                        val liveNetworkStakedMl = currentLiveNetworkStakedMl()
                         val satPct = MintlayerStakingMath.computePoolSaturationPercent(totalPoolStake, operatorPledge)
                         val effApy = MintlayerStakingMath.computePoolEffectiveApyPercent(
                             marginPercent = marginPct,
                             costPerBlockMl = costPerBlock,
-                            isDecommissioned = isDecommissioned
+                            isDecommissioned = isDecommissioned,
+                            blockSubsidyMl = eraSubsidyMl,
+                            poolTotalStakedMl = totalPoolStake.takeIf { it > 0.0 },
+                            operatorPledgeMl = operatorPledge,
+                            liveNetworkStakedMl = liveNetworkStakedMl
                         )
                         val poolStatus = MintlayerStakingMath.resolvePoolStatusLabel(
                             operatorPledgeMl = operatorPledge,
                             marginPercent = marginPct,
                             saturationPercent = satPct,
                             isDecommissioned = isDecommissioned,
-                            costPerBlockMl = costPerBlock
+                            costPerBlockMl = costPerBlock,
+                            blockSubsidyMl = eraSubsidyMl
                         )
                         verifiedDelegations.add(
                             WalletDelegationInfo(
@@ -8365,7 +8382,7 @@ class MintlayerRepository(
                             val stakerBal = parseApiAmount(poolJson.optJSONObject("staker_balance")) ?: 0.0
                             val stakerAtoms = parseApiAmountAtoms(poolJson.optJSONObject("staker_balance"))
                             val costPerBlock = parseApiAmount(poolJson.optJSONObject("cost_per_block")) ?: 0.0
-                            val marginPct = parseMarginPercent(poolJson.optString("margin_ratio_per_thousand"))
+                            val marginPct = parseMarginPercent(poolJson.opt("margin_ratio_per_thousand"))
                             val decommDest = poolJson.optString("decommission_destination", "").ifBlank { normalized }
                             if (stakerBal > 0.0) {
                                 val rawPoolBal = parseApiAmount(poolJson.optJSONObject("balance"))
@@ -8373,18 +8390,25 @@ class MintlayerRepository(
                                     ?: stakerBal
                                 val delegatedPart = parseApiAmount(poolJson.optJSONObject("delegations_balance")) ?: 0.0
                                 val totalPoolStake = maxOf(rawPoolBal, stakerBal + delegatedPart)
+                                val eraSubsidyMl = currentEraBlockSubsidyMl()
+                                val liveNetworkStakedMl = currentLiveNetworkStakedMl()
                                 val satPct = MintlayerStakingMath.computePoolSaturationPercent(totalPoolStake, stakerBal)
                                 val effApy = MintlayerStakingMath.computePoolEffectiveApyPercent(
                                     marginPercent = marginPct,
                                     costPerBlockMl = costPerBlock,
-                                    isDecommissioned = false
+                                    isDecommissioned = false,
+                                    blockSubsidyMl = eraSubsidyMl,
+                                    poolTotalStakedMl = totalPoolStake.takeIf { it > 0.0 },
+                                    operatorPledgeMl = stakerBal,
+                                    liveNetworkStakedMl = liveNetworkStakedMl
                                 )
                                 val poolStatus = MintlayerStakingMath.resolvePoolStatusLabel(
                                     operatorPledgeMl = stakerBal,
                                     marginPercent = marginPct,
                                     saturationPercent = satPct,
                                     isDecommissioned = false,
-                                    costPerBlockMl = costPerBlock
+                                    costPerBlockMl = costPerBlock,
+                                    blockSubsidyMl = eraSubsidyMl
                                 )
                                 verifiedDelegations.add(
                                     WalletDelegationInfo(
@@ -8747,61 +8771,51 @@ class MintlayerRepository(
     }
 
     private fun fetchAddressDelegationsList(address: String): List<FetchedAddressDelegationItem> {
-        val key = address.trim().lowercase()
+        val cleanAddr = address.trim()
+        val key = cleanAddr.lowercase()
         val result = mutableListOf<FetchedAddressDelegationItem>()
         var succeeded = false
         var listingTruncated = false
         var code = 0
-        for (attempt in 0 until 2) {
-            try {
-                val req = Request.Builder()
-                    .url("${MintlayerNetwork.API_SERVER_V2_BASE}/address/$address/delegations")
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    code = resp.code
-                    if (resp.isSuccessful) {
-                        val body = resp.body.readBoundedUtf8()?.trim()
-                        val parsed = MintlayerApiV2Client.parsePossiblyTruncatedJsonArray(body, "delegations", "data")
-                        if (parsed != null) {
-                            val arr = parsed.items
-                            listingTruncated = parsed.isTruncated
-                            result.clear()
-                            for (i in 0 until arr.length()) {
-                                val obj = arr.optJSONObject(i) ?: continue
-                                val dlgId = obj.optString("delegation_id", "")
-                                    .ifBlank { obj.optString("id", "") }
-                                val poolId = obj.optString("pool_id", "")
-                                val parsedBal = parseFlexibleDelegationBalance(obj)
-                                val parsedAtoms = parseFlexibleDelegationBalanceAtoms(obj)
-                                if (dlgId.isNotBlank() &&
-                                    (dlgId.startsWith("mdelg1", ignoreCase = true) || dlgId.startsWith("mdlg1", ignoreCase = true))
-                                ) {
-                                    result.add(
-                                        FetchedAddressDelegationItem(
-                                            delegationId = dlgId,
-                                            poolId = poolId,
-                                            balanceMl = parsedBal ?: 0.0,
-                                            balanceAtoms = parsedAtoms,
-                                            hasAuthoritativeBalance = parsedBal != null
-                                        )
-                                    )
-                                }
-                            }
-                            succeeded = true
+        try {
+            val res = apiV2Client.fetchRawEndpointBlocking("address", cleanAddr, "delegations")
+            code = res.httpStatus
+            if (res.isSuccess) {
+                val parsed = MintlayerApiV2Client.parsePossiblyTruncatedJsonArray(res.body, "delegations", "data")
+                if (parsed != null) {
+                    val arr = parsed.items
+                    listingTruncated = parsed.isTruncated
+                    result.clear()
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val dlgId = obj.optString("delegation_id", "")
+                            .ifBlank { obj.optString("id", "") }
+                        val poolId = obj.optString("pool_id", "")
+                        val parsedBal = parseFlexibleDelegationBalance(obj)
+                        val parsedAtoms = parseFlexibleDelegationBalanceAtoms(obj)
+                        if (dlgId.isNotBlank() &&
+                            (dlgId.startsWith("mdelg1", ignoreCase = true) || dlgId.startsWith("mdlg1", ignoreCase = true))
+                        ) {
+                            result.add(
+                                FetchedAddressDelegationItem(
+                                    delegationId = dlgId,
+                                    poolId = poolId,
+                                    balanceMl = parsedBal ?: 0.0,
+                                    balanceAtoms = parsedAtoms,
+                                    hasAuthoritativeBalance = parsedBal != null
+                                )
+                            )
                         }
-                    } else if (resp.code == 404) {
-                        result.clear()
-                        succeeded = true
                     }
+                    succeeded = true
                 }
-            } catch (_: Exception) {
+            } else if (res.httpStatus == 404) {
+                result.clear()
+                succeeded = true
             }
-            if (succeeded || code == 400 || code == 404) break
-            try {
-                Thread.sleep(100L)
-            } catch (_: InterruptedException) {
-                break
-            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
         }
         if (succeeded) {
             // Core v1.5.0: when /address/{addr}/delegations is truncated at 1,000 rows, preserve any
@@ -8832,26 +8846,21 @@ class MintlayerRepository(
         if (clean.isBlank()) return null
         txJsonCache[clean]?.let { return it }
         return try {
-            val req = Request.Builder()
-                .url("${MintlayerNetwork.API_SERVER_V2_BASE}/transaction/$clean")
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val body = resp.body.readBoundedUtf8()
-                    if (!body.isNullOrBlank()) {
-                        val rawJson = JSONObject(body)
-                        val hasBlockId = rawJson.optCleanString("block_id").isNotBlank()
-                        val hasBlockHeight = rawJson.has("block_height") &&
-                            !rawJson.isNull("block_height") &&
-                            rawJson.optLong("block_height", -1L) >= 0L
-                        val json = compactMintlayerTransactionJson(rawJson)
-                        if (hasBlockId || hasBlockHeight) {
-                            txJsonCache[clean] = json
-                        }
-                        json
-                    } else null
-                } else null
-            }
+            val res = apiV2Client.fetchRawEndpointBlocking("transaction", clean)
+            if (res.isSuccess && !res.body.isNullOrBlank()) {
+                val rawJson = JSONObject(res.body)
+                val hasBlockId = rawJson.optCleanString("block_id").isNotBlank()
+                val hasBlockHeight = rawJson.has("block_height") &&
+                    !rawJson.isNull("block_height") &&
+                    rawJson.optLong("block_height", -1L) >= 0L
+                val json = compactMintlayerTransactionJson(rawJson)
+                if (hasBlockId || hasBlockHeight) {
+                    txJsonCache[clean] = json
+                }
+                json
+            } else null
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             null
         }
@@ -8893,33 +8902,27 @@ class MintlayerRepository(
             }
         }
         var verified404Count = 0
+        val cleanPoolId = poolId.trim()
         for (attempt in 0 until 2) {
             try {
-                val req = Request.Builder()
-                    .url("${MintlayerNetwork.API_SERVER_V2_BASE}/pool/$poolId")
-                    .header("Accept", "application/json")
-                    .header("User-Agent", "MintlayerSurveillance-ApiV2Client/2.0")
-                    .build()
+                val res = apiV2Client.fetchRawEndpointBlocking("pool", cleanPoolId)
                 var successJson: JSONObject? = null
                 var sawAuthoritative404 = false
-                client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val body = resp.body.readBoundedUtf8()?.trim()
-                        if (!body.isNullOrBlank() && body.startsWith("{")) {
-                            val json = JSONObject(body)
-                            poolJsonCache[key] = Pair(now, json)
-                            val zeroPledge = isZeroPledgeDecommissionedPoolJson(json)
-                            decommissionedPoolIdsCache[key] = zeroPledge
-                            if (!zeroPledge) {
-                                consecutivePoolNotFoundStrikes.remove(key)
-                            }
-                            successJson = json
+                if (res.isSuccess) {
+                    val body = res.body?.trim()
+                    if (!body.isNullOrBlank() && body.startsWith("{")) {
+                        val json = JSONObject(body)
+                        poolJsonCache[key] = Pair(now, json)
+                        val zeroPledge = isZeroPledgeDecommissionedPoolJson(json)
+                        decommissionedPoolIdsCache[key] = zeroPledge
+                        if (!zeroPledge) {
+                            consecutivePoolNotFoundStrikes.remove(key)
                         }
-                    } else if (resp.code == 404) {
-                        val errBody = resp.body.readBoundedUtf8()
-                        if (isAuthoritativeMintlayerPoolNotFound(errBody)) {
-                            sawAuthoritative404 = true
-                        }
+                        successJson = json
+                    }
+                } else if (res.httpStatus == 404) {
+                    if (isAuthoritativeMintlayerPoolNotFound(res.body)) {
+                        sawAuthoritative404 = true
                     }
                 }
                 if (successJson != null) {
@@ -8932,13 +8935,19 @@ class MintlayerRepository(
                 }
                 if (sawAuthoritative404) {
                     verified404Count++
+                } else {
+                    break
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {
+                break
             }
             if (attempt == 0) {
                 try {
-                    Thread.sleep(220L)
+                    Thread.sleep(if (httpClientOverride != null) 10L else 220L)
                 } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
                     break
                 }
             }
@@ -8974,38 +8983,23 @@ class MintlayerRepository(
     }
 
     private fun fetchDelegationJsonCached(delegationId: String): JSONObject? {
-        if (delegationId.isBlank()) return null
-        val key = delegationId.lowercase()
+        val cleanId = delegationId.trim()
+        if (cleanId.isBlank()) return null
+        val key = cleanId.lowercase()
         val now = System.currentTimeMillis()
         delegationJsonCache[key]?.let { (ts, cached) ->
             if (now - ts < 30_000L) return cached
         }
-        for (attempt in 0 until 2) {
-            try {
-                val req = Request.Builder()
-                    .url("${MintlayerNetwork.API_SERVER_V2_BASE}/delegation/$delegationId")
-                    .build()
-                var fetchedJson: JSONObject? = null
-                client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val body = resp.body.readBoundedUtf8()
-                        if (!body.isNullOrBlank()) {
-                            val json = JSONObject(body)
-                            delegationJsonCache[key] = Pair(now, json)
-                            fetchedJson = json
-                        }
-                    } else if (resp.code == 400 || resp.code == 404) {
-                        fetchedJson = delegationJsonCache[key]?.second
-                    }
-                }
-                if (fetchedJson != null) return fetchedJson
-            } catch (_: Exception) {
+        try {
+            val res = apiV2Client.fetchRawEndpointBlocking("delegation", cleanId)
+            if (res.isSuccess && !res.body.isNullOrBlank()) {
+                val json = JSONObject(res.body)
+                delegationJsonCache[key] = Pair(now, json)
+                return json
             }
-            try {
-                Thread.sleep(100L)
-            } catch (_: InterruptedException) {
-                break
-            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
         }
         return delegationJsonCache[key]?.second
     }
@@ -9040,41 +9034,33 @@ class MintlayerRepository(
             var sortParamSupported = true
             for (page in 0 until maxPages) {
                 val offset = page * pageSize
-                val urlsToTry = if (sortParamSupported) {
+                if (offset > MintlayerApiV2Client.MAX_LEGACY_PAGINATION_OFFSET) break
+                val queryVariants = if (sortParamSupported) {
                     listOf(
-                        "${MintlayerNetwork.API_SERVER_V2_BASE}/pool?offset=$offset&items=$pageSize&sort=by_pledge",
-                        "${MintlayerNetwork.API_SERVER_V2_BASE}/pool?offset=$offset&items=$pageSize"
+                        mapOf("offset" to offset.toString(), "items" to pageSize.toString(), "sort" to "by_pledge"),
+                        mapOf("offset" to offset.toString(), "items" to pageSize.toString())
                     )
                 } else {
-                    listOf("${MintlayerNetwork.API_SERVER_V2_BASE}/pool?offset=$offset&items=$pageSize")
+                    listOf(mapOf("offset" to offset.toString(), "items" to pageSize.toString()))
                 }
                 var pageArray: JSONArray? = null
-                for (pageAttempt in 0 until 2) {
-                    for (url in urlsToTry) {
-                        try {
-                            val req = Request.Builder()
-                                .url(url)
-                                .header("Accept", "application/json")
-                                .header("User-Agent", "MintlayerSurveillance-ApiV2Client/2.0")
-                                .build()
-                            liveStreamClient.newCall(req).execute().use { resp ->
-                                if (resp.isSuccessful) {
-                                    val body = resp.body.readBoundedUtf8(maxBytes = 2 * 1024 * 1024)?.trim()
-                                    val parsed = MintlayerApiV2Client.parsePossiblyTruncatedJsonArray(body, "pools", "data")
-                                    if (parsed != null) {
-                                        pageArray = parsed.items
-                                    }
-                                } else if (resp.code == 400 && url.contains("sort=by_pledge")) {
-                                    sortParamSupported = false
-                                }
-                            }
-                        } catch (_: Exception) {
+                for (params in queryVariants) {
+                    val res = telemetryApiV2Client.fetchRawEndpointWithRetry(
+                        "pool",
+                        queryParams = params,
+                        maxBodyBytes = 2 * 1024 * 1024
+                    )
+                    if (res.isSuccess) {
+                        val parsed = MintlayerApiV2Client.parsePossiblyTruncatedJsonArray(res.body, "pools", "data")
+                        if (parsed != null) {
+                            pageArray = parsed.items
+                            break
                         }
-                        if (pageArray != null) break
-                    }
-                    if (pageArray != null) break
-                    if (pageAttempt == 0) {
-                        delay(400L)
+                    } else if (res.httpStatus == 400 && params.containsKey("sort")) {
+                        sortParamSupported = false
+                    } else if (res.httpStatus == 429 || res.httpStatus == 503 || res.httpStatus == 0) {
+                        // Already retried with Retry-After inside telemetryApiV2Client; stop hammering
+                        break
                     }
                 }
 
@@ -9104,24 +9090,31 @@ class MintlayerRepository(
                         ?: (pledgeMl + delegatedMl)
                     val totalStakeMl = if (isZeroPledge) delegatedMl else maxOf(rawTotalMl, pledgeMl + delegatedMl)
                     val costPerBlock = parseApiAmount(obj.optJSONObject("cost_per_block")) ?: 0.0
-                    val marginPct = parseMarginPercent(obj.optString("margin_ratio_per_thousand"))
+                    val marginPct = parseMarginPercent(obj.opt("margin_ratio_per_thousand"))
                     val decommDest = obj.optString("decommission_destination", "")
                         .ifBlank { obj.optString("decommission_key", "") }
                         .trim()
                     val vrfKey = obj.optString("vrf_public_key", "").trim()
+                    val eraSubsidyMl = currentEraBlockSubsidyMl()
+                    val liveNetworkStakedMl = currentLiveNetworkStakedMl()
 
                     val satPct = if (isZeroPledge) 0.0 else MintlayerStakingMath.computePoolSaturationPercent(totalStakeMl, pledgeMl)
                     val netApy = MintlayerStakingMath.computePoolEffectiveApyPercent(
                         marginPercent = marginPct,
                         costPerBlockMl = costPerBlock,
-                        isDecommissioned = isZeroPledge
+                        isDecommissioned = isZeroPledge,
+                        blockSubsidyMl = eraSubsidyMl,
+                        poolTotalStakedMl = totalStakeMl.takeIf { it > 0.0 },
+                        operatorPledgeMl = pledgeMl,
+                        liveNetworkStakedMl = liveNetworkStakedMl
                     )
                     val statusLbl = MintlayerStakingMath.resolvePoolStatusLabel(
                         operatorPledgeMl = pledgeMl,
                         marginPercent = marginPct,
                         saturationPercent = satPct,
                         isDecommissioned = isZeroPledge,
-                        costPerBlockMl = costPerBlock
+                        costPerBlockMl = costPerBlock,
+                        blockSubsidyMl = eraSubsidyMl
                     )
                     val cachedDelegatorCount = poolDelegatorsCache[keyLower]?.second?.size
 
@@ -9211,23 +9204,30 @@ class MintlayerRepository(
                     pledgeMl + delegatedMl
                 )
                 val costPerBlock = parseApiAmount(poolJson.optJSONObject("cost_per_block")) ?: 0.0
-                val marginPct = parseMarginPercent(poolJson.optString("margin_ratio_per_thousand"))
+                val marginPct = parseMarginPercent(poolJson.opt("margin_ratio_per_thousand"))
                 val decommDest = poolJson.optString("decommission_destination", "")
                     .ifBlank { poolJson.optString("decommission_key", "") }
                     .trim()
                 val vrfKey = poolJson.optString("vrf_public_key", "").trim()
+                val eraSubsidyMl = currentEraBlockSubsidyMl()
+                val liveNetworkStakedMl = currentLiveNetworkStakedMl()
                 val satPct = if (isDecomm) 0.0 else MintlayerStakingMath.computePoolSaturationPercent(totalStakeMl, pledgeMl)
                 val netApy = MintlayerStakingMath.computePoolEffectiveApyPercent(
                     marginPercent = marginPct,
                     costPerBlockMl = costPerBlock,
-                    isDecommissioned = isDecomm
+                    isDecommissioned = isDecomm,
+                    blockSubsidyMl = eraSubsidyMl,
+                    poolTotalStakedMl = totalStakeMl.takeIf { it > 0.0 },
+                    operatorPledgeMl = pledgeMl,
+                    liveNetworkStakedMl = liveNetworkStakedMl
                 )
                 val statusLbl = MintlayerStakingMath.resolvePoolStatusLabel(
                     operatorPledgeMl = pledgeMl,
                     marginPercent = marginPct,
                     saturationPercent = satPct,
                     isDecommissioned = isDecomm,
-                    costPerBlockMl = costPerBlock
+                    costPerBlockMl = costPerBlock,
+                    blockSubsidyMl = eraSubsidyMl
                 )
                 val activeName = prevEntry?.poolName
                     ?.takeIf { it.isNotBlank() && !it.contains("Decommissioned", ignoreCase = true) }
@@ -9338,21 +9338,29 @@ class MintlayerRepository(
             }
             else -> pool.totalStakedMl
         }
-        val marginPct = poolJson?.optString("margin_ratio_per_thousand")?.takeIf { it.isNotBlank() }
-            ?.let { parseMarginPercent(it) } ?: pool.marginPercent
+        val rawMarginVal = poolJson?.takeIf { it.has("margin_ratio_per_thousand") && !it.isNull("margin_ratio_per_thousand") }
+            ?.opt("margin_ratio_per_thousand")
+        val marginPct = if (rawMarginVal != null) parseMarginPercent(rawMarginVal) else pool.marginPercent
         val costMl = poolJson?.let { parseApiAmount(it.optJSONObject("cost_per_block")) } ?: pool.costPerBlockMl
+        val eraSubsidyMl = currentEraBlockSubsidyMl()
+        val liveNetworkStakedMl = currentLiveNetworkStakedMl()
         val satPct = if (isDecomm) 0.0 else MintlayerStakingMath.computePoolSaturationPercent(totalStakeMl, pledgeMl)
         val effApy = MintlayerStakingMath.computePoolEffectiveApyPercent(
             marginPercent = marginPct,
             costPerBlockMl = costMl,
-            isDecommissioned = isDecomm
+            isDecommissioned = isDecomm,
+            blockSubsidyMl = eraSubsidyMl,
+            poolTotalStakedMl = totalStakeMl.takeIf { it > 0.0 },
+            operatorPledgeMl = pledgeMl,
+            liveNetworkStakedMl = liveNetworkStakedMl
         )
         val statusLbl = MintlayerStakingMath.resolvePoolStatusLabel(
             operatorPledgeMl = pledgeMl,
             marginPercent = marginPct,
             saturationPercent = satPct,
             isDecommissioned = isDecomm,
-            costPerBlockMl = costMl
+            costPerBlockMl = costMl,
+            blockSubsidyMl = eraSubsidyMl
         )
 
         val updatedPool = pool.copy(
@@ -9469,14 +9477,25 @@ class MintlayerRepository(
         var resolved = emptyList<PoolDelegatorItem>()
         var succeeded = false
         try {
-            val req = Request.Builder()
-                .url("${MintlayerNetwork.API_SERVER_V2_BASE}/pool/${pool.poolId}/delegations")
-                .build()
-            liveStreamClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val body = resp.body.readBoundedUtf8()?.trim()
+            val (listingStatus, listing) = telemetryApiV2Client.fetchPoolDelegationsListingWithStatus(pool.poolId)
+            if (listing != null) {
+                val parsed = parsePoolDelegationsPayload(
+                    body = listing.items.toString(),
+                    totalStakedMl = pool.totalStakedMl,
+                    isDecommissioned = pool.isDecommissioned
+                )
+                if (parsed != null) {
+                    resolved = parsed.first
+                    succeeded = true
+                }
+            } else if (listingStatus == 404) {
+                succeeded = true
+            } else if (listingStatus == 200 || listingStatus == 400) {
+                // Fallback for legacy map-shaped payloads `{ "mdelg1...": { ... } }` or synthetic test pool IDs
+                val rawRes = telemetryApiV2Client.fetchRawEndpointWithRetry("pool", pool.poolId.trim(), "delegations")
+                if (rawRes.isSuccess) {
                     val parsed = parsePoolDelegationsPayload(
-                        body = body,
+                        body = rawRes.body,
                         totalStakedMl = pool.totalStakedMl,
                         isDecommissioned = pool.isDecommissioned
                     )
@@ -9484,10 +9503,12 @@ class MintlayerRepository(
                         resolved = parsed.first
                         succeeded = true
                     }
-                } else if (resp.code == 404) {
+                } else if (rawRes.httpStatus == 404) {
                     succeeded = true
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
         }
 

@@ -7,7 +7,9 @@ import com.example.data.local.AppDatabase
 import com.example.data.local.OnChainAlertCategory
 import com.example.data.local.OnChainAlertRuleStore
 import com.example.data.remote.MintlayerApiV2Client
+import com.example.data.remote.MintlayerApiV2Config
 import com.example.poolops.PoolOpsCompanionClient
+import com.example.poolops.PoolOpsHealthSnapshot
 import com.example.poolops.PoolOpsNodeStatus
 import com.example.poolops.PoolOpsVaultStore
 import com.example.ui.notifications.MintlayerNotificationHelper
@@ -51,6 +53,11 @@ class OnChainBackgroundAlertWorker(
         .readTimeout(7, TimeUnit.SECONDS)
         .callTimeout(10, TimeUnit.SECONDS)
         .build()
+
+    private val apiV2Client: MintlayerApiV2Client = MintlayerApiV2Client(
+        config = MintlayerApiV2Config(maxRetries = 2, baseRetryDelayMs = 600L),
+        httpClient = httpClient
+    )
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         // P2-17: Serialize periodic & immediate worker executions so checkpoints cannot race or clobber.
@@ -434,31 +441,27 @@ class OnChainBackgroundAlertWorker(
         return if (built.isHttps) built else null
     }
 
-    private fun getStringBody(url: HttpUrl?, stats: NetworkCallStats): String? {
-        if (url == null || !url.isHttps) return null
-        val req = Request.Builder()
-            .url(url)
-            .header("Accept", "application/json")
-            .header("User-Agent", "MintlayerOnChainAlerts/2.0")
-            .build()
+    private fun getMintlayerApiV2Body(
+        vararg pathSegments: String,
+        queryParams: Map<String, String> = emptyMap(),
+        stats: NetworkCallStats
+    ): String? {
         return try {
-            httpClient.newCall(req).execute().use { resp ->
-                when {
-                    resp.isSuccessful -> {
-                        stats.successes.incrementAndGet()
-                        resp.body.readBoundedUtf8(maxBytes = 2 * 1024 * 1024)
+            val res = apiV2Client.fetchRawEndpointBlocking(*pathSegments, queryParams = queryParams)
+            when {
+                res.isSuccess -> {
+                    stats.successes.incrementAndGet()
+                    res.body
+                }
+                res.httpStatus == 404 -> {
+                    stats.successes.incrementAndGet()
+                    null
+                }
+                else -> {
+                    if (res.httpStatus == 0 || res.httpStatus == 408 || res.httpStatus == 429 || res.httpStatus in 500..599) {
+                        stats.transientFailures.incrementAndGet()
                     }
-                    resp.code == 404 -> {
-                        // Authoritative unindexed/empty entity on chain (not a network outage)
-                        stats.successes.incrementAndGet()
-                        null
-                    }
-                    else -> {
-                        if (resp.code == 408 || resp.code == 429 || resp.code in 500..599) {
-                            stats.transientFailures.incrementAndGet()
-                        }
-                        null
-                    }
+                    null
                 }
             }
         } catch (ce: CancellationException) {
@@ -469,8 +472,67 @@ class OnChainBackgroundAlertWorker(
         }
     }
 
+    private fun getStringBody(url: HttpUrl?, stats: NetworkCallStats): String? {
+        if (url == null || !url.isHttps) return null
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("User-Agent", "MintlayerOnChainAlerts/2.0")
+            .build()
+        val maxAttempts = 3
+        for (attempt in 0 until maxAttempts) {
+            try {
+                httpClient.newCall(req).execute().use { resp ->
+                    when {
+                        resp.isSuccessful -> {
+                            stats.successes.incrementAndGet()
+                            return resp.body.readBoundedUtf8(maxBytes = 2 * 1024 * 1024)
+                        }
+                        resp.code == 404 -> {
+                            // Authoritative unindexed/empty entity on chain (not a network outage)
+                            stats.successes.incrementAndGet()
+                            return null
+                        }
+                        resp.code == 408 || resp.code == 429 || resp.code in 500..599 -> {
+                            if (attempt < maxAttempts - 1) {
+                                val delayMs = parseRetryAfterDelayMs(resp.header("Retry-After"), attempt)
+                                try {
+                                    Thread.sleep(delayMs)
+                                } catch (_: InterruptedException) {
+                                    Thread.currentThread().interrupt()
+                                    stats.transientFailures.incrementAndGet()
+                                    return null
+                                }
+                            } else {
+                                stats.transientFailures.incrementAndGet()
+                                return null
+                            }
+                        }
+                        else -> return null
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                if (attempt < maxAttempts - 1) {
+                    try {
+                        Thread.sleep(parseRetryAfterDelayMs(null, attempt))
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        stats.transientFailures.incrementAndGet()
+                        return null
+                    }
+                } else {
+                    stats.transientFailures.incrementAndGet()
+                    return null
+                }
+            }
+        }
+        return null
+    }
+
     private fun fetchMintlayerTipHeight(stats: NetworkCallStats): Long {
-        val body = getStringBody(buildHttpsUrl(MINTLAYER_API_V2, "chain", "tip"), stats) ?: return 0L
+        val body = getMintlayerApiV2Body("chain", "tip", stats = stats) ?: return 0L
         return runCatching {
             val obj = JSONObject(body)
             obj.optLong("block_height", 0L)
@@ -478,7 +540,7 @@ class OnChainBackgroundAlertWorker(
     }
 
     private fun fetchMintlayerMempoolCount(stats: NetworkCallStats): Int {
-        val body = getStringBody(buildHttpsUrl(MINTLAYER_API_V2, "mempool", "transactions"), stats) ?: return 0
+        val body = getMintlayerApiV2Body("mempool", "transactions", stats = stats) ?: return 0
         return MintlayerApiV2Client.parsePossiblyTruncatedJsonArray(body, "transactions", "data")
             ?.items?.length() ?: 0
     }
@@ -489,7 +551,7 @@ class OnChainBackgroundAlertWorker(
         resolveUnseenAmounts: Boolean = false,
         stats: NetworkCallStats
     ): List<BgMintlayerTxSample> {
-        val body = getStringBody(buildHttpsUrl(MINTLAYER_API_V2, "address", address), stats) ?: return emptyList()
+        val body = getMintlayerApiV2Body("address", address, stats = stats) ?: return emptyList()
         return runCatching {
             val obj = JSONObject(body)
             val txHistory = obj.optJSONArray("transaction_history") ?: return emptyList()
@@ -516,7 +578,7 @@ class OnChainBackgroundAlertWorker(
         address: String,
         stats: NetworkCallStats
     ): Pair<Double, String>? {
-        val body = getStringBody(buildHttpsUrl(MINTLAYER_API_V2, "transaction", txId), stats) ?: return null
+        val body = getMintlayerApiV2Body("transaction", txId, stats = stats) ?: return null
         return runCatching {
             val obj = JSONObject(body)
             var inMl = BigDecimal.ZERO
@@ -577,7 +639,7 @@ class OnChainBackgroundAlertWorker(
         poolDecommCache: MutableMap<String, Boolean>,
         stats: NetworkCallStats
     ): List<BgDelegationSnapshot> {
-        val body = getStringBody(buildHttpsUrl(MINTLAYER_API_V2, "address", address, "delegations"), stats)
+        val body = getMintlayerApiV2Body("address", address, "delegations", stats = stats)
             ?: return emptyList()
         val unlockHeight = fetchAddressEarliestLockHeight(address, tipHeight, stats)
         return runCatching {
@@ -617,7 +679,7 @@ class OnChainBackgroundAlertWorker(
         poolDecommCache: MutableMap<String, Boolean>,
         stats: NetworkCallStats
     ): BgDelegationSnapshot? {
-        val body = getStringBody(buildHttpsUrl(MINTLAYER_API_V2, "delegation", delegationId), stats) ?: return null
+        val body = getMintlayerApiV2Body("delegation", delegationId, stats = stats) ?: return null
         return runCatching {
             val obj = JSONObject(body)
             val poolId = obj.optString("pool_id").trim()
@@ -636,7 +698,7 @@ class OnChainBackgroundAlertWorker(
     }
 
     private fun fetchPoolDecommissioned(poolId: String, stats: NetworkCallStats): Boolean {
-        val body = getStringBody(buildHttpsUrl(MINTLAYER_API_V2, "pool", poolId), stats) ?: return false
+        val body = getMintlayerApiV2Body("pool", poolId, stats = stats) ?: return false
         return runCatching {
             val obj = JSONObject(body)
             if (obj.optBoolean("decommissioned", false)) return@runCatching true
@@ -648,7 +710,7 @@ class OnChainBackgroundAlertWorker(
 
     private fun fetchAddressEarliestLockHeight(address: String, tipHeight: Long, stats: NetworkCallStats): Long? {
         if (tipHeight <= 0L) return null
-        val body = getStringBody(buildHttpsUrl(MINTLAYER_API_V2, "address", address, "all-utxos"), stats) ?: return null
+        val body = getMintlayerApiV2Body("address", address, "all-utxos", stats = stats) ?: return null
         return runCatching {
             val arr = MintlayerApiV2Client.parsePossiblyTruncatedJsonArray(body, "utxos", "data")?.items
                 ?: return null
@@ -709,9 +771,10 @@ class OnChainBackgroundAlertWorker(
     }
 
     private fun fetchMintlayerDexOrders(stats: NetworkCallStats): List<BgDexOrderSample> {
-        val body = getStringBody(
-            buildHttpsUrl(MINTLAYER_API_V2, "order", queryParams = mapOf("offset" to "0", "items" to "15")),
-            stats
+        val body = getMintlayerApiV2Body(
+            "order",
+            queryParams = mapOf("offset" to "0", "items" to "15"),
+            stats = stats
         ) ?: return emptyList()
         val tokenSymbolCache = HashMap<String, String>()
         fun resolveCurrencySymbol(currObj: JSONObject?, defaultSym: String): String {
@@ -722,7 +785,7 @@ class OnChainBackgroundAlertWorker(
             if (tid.startsWith("mmltk1", ignoreCase = true)) {
                 return tokenSymbolCache.getOrPut(tid.lowercase(java.util.Locale.US)) {
                     if (tokenSymbolCache.size < 6) {
-                        val tokBody = getStringBody(buildHttpsUrl(MINTLAYER_API_V2, "token", tid), stats)
+                        val tokBody = getMintlayerApiV2Body("token", tid, stats = stats)
                         val sym = runCatching {
                             val o = JSONObject(tokBody ?: "")
                             o.optJSONObject("token_ticker")?.optString("string", "")
@@ -786,7 +849,7 @@ class OnChainBackgroundAlertWorker(
                         health.status == PoolOpsNodeStatus.DEGRADED
                     )
                 val lagWindowBucket = System.currentTimeMillis() / 1_800_000L
-                val isTipLagAlert = health.sync.tipLagSeconds >= 180L &&
+                val isTipLagAlert = shouldAlertOnSyncLag(health) &&
                     vault.markDedupeKeySeen("bg_lag_${pairing.nodeId}_$lagWindowBucket")
                 if ((isCriticalStatusTransition || isTipLagAlert) && phoneNotificationsEnabled) {
                     val alertTitle = if (!isCriticalStatusTransition && isTipLagAlert) {
@@ -799,6 +862,41 @@ class OnChainBackgroundAlertWorker(
                         categoryShortBadge = "POOLOPS",
                         title = alertTitle,
                         summary = "Height #${health.sync.bestBlockHeight} • Lag ${health.sync.tipLagSeconds}s • Peers ${health.sync.peerCount} • Staking ${if (health.staking.stakingEnabled) "ON" else "PAUSED"}",
+                        targetIdentifier = pairing.nodeId,
+                        soundEnabled = config.isSoundEnabled(OnChainAlertCategory.STAKING_REWARDS),
+                        vibrateEnabled = config.isVibrateEnabled(OnChainAlertCategory.STAKING_REWARDS)
+                    )
+                }
+                val readiness = health.upgradeReadiness
+                val dayBucket = System.currentTimeMillis() / 86_400_000L
+                val versionKey = health.nodeVersion.trim().ifBlank { "unknown" }
+                if (readiness?.daemonVersionSkewCritical == true &&
+                    phoneNotificationsEnabled &&
+                    vault.markDedupeKeySeen("bg_skew_crit_${pairing.nodeId}_${versionKey}_$dayBucket")
+                ) {
+                    MintlayerNotificationHelper.postBackgroundOnChainAlert(
+                        context = context,
+                        categoryShortBadge = "POOLOPS",
+                        title = "${pairing.label}: Critical Daemon Version Skew",
+                        summary = readiness.headline
+                            .ifBlank { readiness.warningMessage }
+                            .ifBlank { "node-daemon and wallet-rpc-daemon versions are critically mismatched. Update Mintlayer Core daemons immediately." },
+                        targetIdentifier = pairing.nodeId,
+                        soundEnabled = config.isSoundEnabled(OnChainAlertCategory.STAKING_REWARDS),
+                        vibrateEnabled = config.isVibrateEnabled(OnChainAlertCategory.STAKING_REWARDS)
+                    )
+                }
+                if (readiness?.requiresPoolOpsUpdate == true &&
+                    phoneNotificationsEnabled &&
+                    vault.markDedupeKeySeen("bg_poolops_update_${pairing.nodeId}_${versionKey}_$dayBucket")
+                ) {
+                    MintlayerNotificationHelper.postBackgroundOnChainAlert(
+                        context = context,
+                        categoryShortBadge = "POOLOPS",
+                        title = "${pairing.label}: ML-PoolOps Update Required",
+                        summary = readiness.headline
+                            .ifBlank { readiness.warningMessage }
+                            .ifBlank { "Installed Mintlayer Core ($versionKey) exceeds supported range (${readiness.supportedCoreRange}). Update ML-PoolOps." },
                         targetIdentifier = pairing.nodeId,
                         soundEnabled = config.isSoundEnabled(OnChainAlertCategory.STAKING_REWARDS),
                         vibrateEnabled = config.isVibrateEnabled(OnChainAlertCategory.STAKING_REWARDS)
@@ -828,7 +926,6 @@ class OnChainBackgroundAlertWorker(
     }
 
     companion object {
-        private const val MINTLAYER_API_V2 = "https://api-server.mintlayer.org/api/v2"
         private const val MEMPOOL_API = "https://mempool.space/api"
         private val ATOMS_PER_ML_BD = BigDecimal("100000000000")
         internal const val MAX_RETRY_ATTEMPTS = 3
@@ -842,6 +939,23 @@ class OnChainBackgroundAlertWorker(
 
         // Process-wide mutex serializing periodic and immediate runs so checkpoints never race.
         internal val checkpointExecutionMutex = Mutex()
+
+        /**
+         * Suppresses false `"Sync Lag"` push alerts while the Mintlayer node is still completing
+         * Initial Block Download (`isInitialBlockDownload == true`).
+         */
+        internal fun shouldAlertOnSyncLag(health: PoolOpsHealthSnapshot): Boolean =
+            !health.sync.isInitialBlockDownload && health.sync.tipLagSeconds >= 180L
+
+        internal fun parseRetryAfterDelayMs(retryAfterHeader: String?, attempt: Int): Long {
+            val headerMs = retryAfterHeader
+                ?.trim()
+                ?.toLongOrNull()
+                ?.let { (it * 1_000L).coerceIn(500L, 8_000L) }
+            if (headerMs != null) return headerMs
+            val shift = attempt.coerceIn(0, 3)
+            return (750L * (1L shl shift)).coerceAtMost(6_000L)
+        }
 
         /**
          * Fairly prioritizes explicit custom user alert targets ahead of saved Room wallets so

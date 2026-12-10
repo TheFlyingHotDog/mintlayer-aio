@@ -1,4 +1,4 @@
-﻿package com.example.ui.notifications
+package com.example.ui.notifications
 
 import android.Manifest
 import android.app.Notification
@@ -45,15 +45,19 @@ object MintlayerNotificationHelper {
     private const val KEY_PHONE_ENABLED = "phone_notifications_enabled"
     private const val KEY_TRACKED_ONLY = "tracked_wallets_only"
     private const val KEY_MIN_AMOUNT_ML = "min_amount_ml_threshold"
+    private const val KEY_MIN_AMOUNT_ML_BITS = "min_amount_ml_threshold_double_bits_v2"
     private const val KEY_VOL_THRESHOLD_ENABLED = "volume_threshold_enabled"
     private const val KEY_VOL_THRESHOLD_ML = "volume_threshold_ml"
+    private const val KEY_VOL_THRESHOLD_ML_BITS = "volume_threshold_ml_double_bits_v2"
     private const val KEY_VOL_THRESHOLD_MODE = "volume_threshold_mode"
     private const val KEY_ENABLED_TYPES = "enabled_transaction_types"
     private const val KEY_SOUND_VIBRATE = "sound_and_vibrate"
     private const val KEY_CARD_DISPLAY_MODE = "card_display_mode"
     private const val KEY_PRICE_ALERT_ENABLED = "price_alert_enabled"
     private const val KEY_PRICE_TARGET_HIGH_USD = "price_target_high_usd"
+    private const val KEY_PRICE_TARGET_HIGH_USD_BITS = "price_target_high_usd_double_bits_v2"
     private const val KEY_PRICE_TARGET_LOW_USD = "price_target_low_usd"
+    private const val KEY_PRICE_TARGET_LOW_USD_BITS = "price_target_low_usd_double_bits_v2"
     private const val KEY_PRIMARY_WALLET_ADDRESS = "primary_wallet_address"
     private const val KEY_SMART_REFRESH_ENABLED = "smart_refresh_enabled"
     private const val KEY_BECH32M_DISPLAY_MODE = "bech32m_display_mode"
@@ -171,13 +175,30 @@ object MintlayerNotificationHelper {
         }
     }
 
+    private fun readDoublePref(
+        sp: android.content.SharedPreferences,
+        bitsKey: String,
+        legacyFloatKey: String,
+        defaultValue: Double
+    ): Double {
+        if (sp.contains(bitsKey)) {
+            val decoded = Double.fromBits(sp.getLong(bitsKey, defaultValue.toRawBits()))
+            if (decoded.isFinite()) return decoded
+        }
+        return if (sp.contains(legacyFloatKey)) {
+            sp.getFloat(legacyFloatKey, defaultValue.toFloat()).toDouble()
+        } else {
+            defaultValue
+        }
+    }
+
     fun loadPreferences(context: Context): NotificationPreferences {
         val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val phoneEnabled = sp.getBoolean(KEY_PHONE_ENABLED, true)
         val trackedOnly = sp.getBoolean(KEY_TRACKED_ONLY, true)
-        val minAmount = sp.getFloat(KEY_MIN_AMOUNT_ML, 0f).toDouble()
+        val minAmount = readDoublePref(sp, KEY_MIN_AMOUNT_ML_BITS, KEY_MIN_AMOUNT_ML, 0.0)
         val volThresholdEnabled = sp.getBoolean(KEY_VOL_THRESHOLD_ENABLED, true)
-        val volThresholdMl = sp.getFloat(KEY_VOL_THRESHOLD_ML, 50_000f).toDouble()
+        val volThresholdMl = readDoublePref(sp, KEY_VOL_THRESHOLD_ML_BITS, KEY_VOL_THRESHOLD_ML, 50_000.0)
         val volModeName = sp.getString(KEY_VOL_THRESHOLD_MODE, VolumeThresholdMode.SINGLE_TX_VOLUME.name)
         val volMode = VolumeThresholdMode.entries.firstOrNull { it.name == volModeName }
             ?: VolumeThresholdMode.SINGLE_TX_VOLUME
@@ -186,8 +207,8 @@ object MintlayerNotificationHelper {
         val displayMode = CardDisplayMode.entries.firstOrNull { it.name == displayModeName }
             ?: CardDisplayMode.RELAXED
         val priceAlertEnabled = sp.getBoolean(KEY_PRICE_ALERT_ENABLED, false)
-        val priceTargetHighUsd = sp.getFloat(KEY_PRICE_TARGET_HIGH_USD, 0.050f).toDouble()
-        val priceTargetLowUsd = sp.getFloat(KEY_PRICE_TARGET_LOW_USD, 0.015f).toDouble()
+        val priceTargetHighUsd = readDoublePref(sp, KEY_PRICE_TARGET_HIGH_USD_BITS, KEY_PRICE_TARGET_HIGH_USD, 0.050)
+        val priceTargetLowUsd = readDoublePref(sp, KEY_PRICE_TARGET_LOW_USD_BITS, KEY_PRICE_TARGET_LOW_USD, 0.015)
         val rawPrimary = sp.getString(KEY_PRIMARY_WALLET_ADDRESS, "")?.trim().orEmpty()
         val primaryWalletAddress = if (MintlayerNetwork.isLegacySyntheticPlaceholderAddress(rawPrimary)) {
             ""
@@ -283,15 +304,19 @@ object MintlayerNotificationHelper {
         sp.edit()
             .putBoolean(KEY_PHONE_ENABLED, prefs.phoneNotificationsEnabled)
             .putBoolean(KEY_TRACKED_ONLY, prefs.trackedWalletsOnly)
+            .putLong(KEY_MIN_AMOUNT_ML_BITS, prefs.minAmountMlThreshold.toRawBits())
             .putFloat(KEY_MIN_AMOUNT_ML, prefs.minAmountMlThreshold.toFloat())
             .putBoolean(KEY_VOL_THRESHOLD_ENABLED, prefs.volumeThresholdEnabled)
+            .putLong(KEY_VOL_THRESHOLD_ML_BITS, prefs.volumeThresholdMl.toRawBits())
             .putFloat(KEY_VOL_THRESHOLD_ML, prefs.volumeThresholdMl.toFloat())
             .putString(KEY_VOL_THRESHOLD_MODE, prefs.volumeThresholdMode.name)
             .putStringSet(KEY_ENABLED_TYPES, prefs.enabledTransactionTypes.map { it.name }.toSet())
             .putBoolean(KEY_SOUND_VIBRATE, prefs.soundAndVibrate)
             .putString(KEY_CARD_DISPLAY_MODE, prefs.cardDisplayMode.name)
             .putBoolean(KEY_PRICE_ALERT_ENABLED, prefs.priceAlertEnabled)
+            .putLong(KEY_PRICE_TARGET_HIGH_USD_BITS, prefs.priceTargetHighUsd.toRawBits())
             .putFloat(KEY_PRICE_TARGET_HIGH_USD, prefs.priceTargetHighUsd.toFloat())
+            .putLong(KEY_PRICE_TARGET_LOW_USD_BITS, prefs.priceTargetLowUsd.toRawBits())
             .putFloat(KEY_PRICE_TARGET_LOW_USD, prefs.priceTargetLowUsd.toFloat())
             .putString(KEY_PRIMARY_WALLET_ADDRESS, prefs.primaryWalletAddress)
             .putBoolean(KEY_SMART_REFRESH_ENABLED, prefs.smartRefreshEnabled)
@@ -651,9 +676,9 @@ object MintlayerNotificationHelper {
         val usd = baseAmount * currentPrice.coerceAtLeast(0.004)
         val (title, msg, ex, isWithdrawal, counterparty) = when (transactionType) {
             AlertTransactionType.SENDING_TO_EXCHANGE -> Quintuple<String, String, ExchangeType?, Boolean, String?>(
-                "Diagnostic Test: CEX Deposit Notification",
-                "Test alert for 48,500 ML ($${String.format("%,.2f", usd)}) from $cleanAddr",
-                ExchangeType.GATE_IO,
+                "Diagnostic Test: Venue Deposit Notification",
+                "Test alert for 48,500 ML ($${String.format("%,.2f", usd)}) sent from $cleanAddr",
+                ExchangeType.MINTLAYER_DEX,
                 false,
                 null
             )

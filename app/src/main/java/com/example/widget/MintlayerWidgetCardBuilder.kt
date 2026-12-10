@@ -808,6 +808,20 @@ internal object MintlayerWidgetCardBuilder {
             views.setTextViewText(R.id.widget_alerts_line1, "○ PoolOps Companion Unpaired")
             views.setTextColor(R.id.widget_alerts_line1, Color.parseColor("#CBD5E1"))
             views.setTextViewText(R.id.widget_alerts_line2, "Tap widget to pair ML-PoolOps Desktop")
+        } else if (snap.anomalyCount <= 0 && snap.coreCompatAlertCritical) {
+            views.setInt(R.id.section_fleet_alerts, "setBackgroundResource", R.drawable.widget_banner_critical_bg)
+            views.setTextViewText(R.id.widget_alerts_line1, "⚠ Core Compatibility Alert")
+            views.setTextColor(R.id.widget_alerts_line1, Color.parseColor("#FF6B6B"))
+            views.setTextViewText(
+                R.id.widget_alerts_line2,
+                if (maskSensitive) {
+                    "Unlock Mintlayer AIO to inspect"
+                } else {
+                    snap.coreCompatHeadline
+                        .ifBlank { snap.coreCompatStatus.replace('_', ' ') }
+                        .ifBlank { "Open Mintlayer AIO to inspect" }
+                }
+            )
         } else if (snap.anomalyCount <= 0) {
             views.setInt(R.id.section_fleet_alerts, "setBackgroundResource", R.drawable.widget_banner_nominal_bg)
             views.setTextViewText(R.id.widget_alerts_line1, "● All Systems Nominal")

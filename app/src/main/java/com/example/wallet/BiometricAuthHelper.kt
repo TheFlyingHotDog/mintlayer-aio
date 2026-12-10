@@ -89,6 +89,22 @@ object BiometricAuthHelper {
         return manager.canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS
     }
 
+    /**
+     * Returns `true` when real hardware-backed `BiometricPrompt.CryptoObject` key binding should
+     * be offered for vault creation or migration (guards Robolectric host-JVM environments where
+     * AndroidKeyStore / BiometricManager hardware is absent).
+     */
+    fun canOfferHardwareVaultBinding(
+        context: Context,
+        allowDeviceCredentialOnApi30Plus: Boolean = true
+    ): Boolean {
+        if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) return false
+        return canAuthenticateWithCryptoObject(
+            context = context,
+            allowDeviceCredentialOnApi30Plus = allowDeviceCredentialOnApi30Plus
+        )
+    }
+
     internal fun evaluateAuthGate(
         canAuthenticateStatus: Int,
         isDeviceSecure: Boolean

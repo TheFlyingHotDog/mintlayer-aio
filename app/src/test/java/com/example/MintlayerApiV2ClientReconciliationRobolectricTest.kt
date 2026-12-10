@@ -1,23 +1,11 @@
 package com.example
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertTextContains
-import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performScrollTo
 import com.example.data.model.MintlayerBech32mCodec
 import com.example.data.model.MintlayerNetwork
-import com.example.data.model.WalletSummary
 import com.example.data.remote.MintlayerApiV2Client
 import com.example.data.remote.MintlayerApiV2Config
 import com.example.data.remote.MintlayerLockType
 import com.example.data.remote.UtxoReconciliationStatus
-import com.example.ui.components.WalletLiveFlowTrackerCard
-import com.example.ui.theme.MyApplicationTheme
 import java.math.BigInteger
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -31,7 +19,6 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -40,9 +27,6 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class MintlayerApiV2ClientReconciliationRobolectricTest {
-
-    @get:Rule
-    val composeTestRule = createComposeRule()
 
     private fun buildStatefulMockClient(
         handler: (path: String) -> Pair<Int, String>
@@ -409,54 +393,16 @@ class MintlayerApiV2ClientReconciliationRobolectricTest {
         assertEquals(UtxoReconciliationStatus.REJECTED_NON_MAINNET_OR_MALFORMED, badChecksumRep.status)
         assertFalse(attemptsPerPath.containsKey("/api/v2/address/$badChecksumAddr"))
 
-        // 2. Parallel cluster reconciliation recovers from 429/503 and sums exact atoms across addresses
-        val cluster = apiClient.reconcileClusterAccounting(listOf(addrA, addrB))
-        assertTrue(cluster.allUtxoEndpointsVerified)
-        assertTrue(cluster.isZeroDriftCluster)
-        assertEquals(BigInteger("100000000000000"), cluster.totalLiquidAtoms) // 1,000 ML
-        assertEquals(BigInteger("15000000000000"), cluster.totalLockedAtoms) // 150 ML
-        assertEquals(2, cluster.spendableCoinUtxoCount)
-        assertEquals(1, cluster.lockedCoinUtxoCount)
-        assertEquals(1, cluster.htlcUtxoCount)
-
-        // 3. Verify WalletLiveFlowTrackerCard displays wallet_utxo_reconciliation_banner cleanly
-        val walletSummary = WalletSummary(
-            address = addrA,
-            nickname = "Verified UTXO Accounting Wallet",
-            liquidBalanceMl = cluster.totalLiquidMl,
-            stakedBalanceMl = 0.0,
-            lockedBalanceMl = cluster.totalLockedMl,
-            totalControlledMl = cluster.totalLiquidMl + cluster.totalLockedMl,
-            spendableUtxoCount = cluster.spendableCoinUtxoCount,
-            lockedUtxoCount = cluster.lockedCoinUtxoCount,
-            timelockUtxoCount = cluster.timelockUtxoCount,
-            htlcUtxoCount = cluster.htlcUtxoCount,
-            utxoCrossChecked = cluster.allUtxoEndpointsVerified,
-            utxoZeroAtomDrift = cluster.isZeroDriftCluster,
-            utxoReconciliationBadge = UtxoReconciliationStatus.EXACT_UTXO_AND_SUMMARY_MATCH.badgeLabel,
-            isAuthoritativeLiveScan = true
-        )
-
-        composeTestRule.setContent {
-            MyApplicationTheme {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    WalletLiveFlowTrackerCard(
-                        wallet = walletSummary,
-                        currentPriceUsd = 0.01,
-                        isStreaming = false,
-                        onSelectCounterpartyWallet = {},
-                        onToggleSaveWallet = {}
-                    )
-                }
-            }
-        }
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("wallet_utxo_reconciliation_banner")
-            .performScrollTo()
-            .assertIsDisplayed()
-            .assertTextContains("EXACT UTXO MATCH • 0 ATOM DRIFT", substring = true)
-            .assertTextContains("2 Spendable • 1 Locked • 1 HTLC", substring = true)
+        // 2. Per-address reconciliation recovers from HTTP 429/503 and sums exact atoms across addresses
+        val reportA = apiClient.reconcileAddressAccounting(addrA)
+        val reportB = apiClient.reconcileAddressAccounting(addrB)
+        assertTrue(reportA.utxoCrossChecked && reportB.utxoCrossChecked)
+        assertTrue(reportA.isZeroDriftMatch && reportB.isZeroDriftMatch)
+        assertEquals(BigInteger("100000000000000"), reportA.liquidAtoms.add(reportB.liquidAtoms)) // 1,000 ML
+        assertEquals(BigInteger("15000000000000"), reportA.lockedAtoms.add(reportB.lockedAtoms)) // 150 ML
+        assertEquals(2, reportA.spendableCoinUtxoCount + reportB.spendableCoinUtxoCount)
+        assertEquals(1, reportA.lockedCoinUtxoCount + reportB.lockedCoinUtxoCount)
+        assertEquals(1, reportA.htlcUtxoCount + reportB.htlcUtxoCount)
         Unit
     }
 

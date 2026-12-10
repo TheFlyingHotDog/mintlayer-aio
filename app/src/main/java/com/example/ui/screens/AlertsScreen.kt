@@ -1,4 +1,4 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 
 import android.Manifest
 import android.content.ClipData
@@ -140,7 +140,7 @@ private enum class AlertsHubViewMode {
 }
 
 /**
- * Native on-chain alert filter types exposed in the Alerts Hub (P2-17 / AGENTS.md):
+ * Native on-chain alert filter types exposed in the Alerts Hub (P2-17):
  * deprecated CEX-only `SENDING_TO_EXCHANGE` alert filter options are excluded while preserving
  * all native Mintlayer on-chain, staking/delegation, P2P, HTLC, and `MINTLAYER_DEX` alerts.
  */

@@ -36,13 +36,8 @@ import com.example.data.model.Trade
 import com.example.data.model.TradeType
 import com.example.data.model.WalletLabelType
 import com.example.data.model.WalletSummary
-import com.example.data.model.computeOrderBookDensityHeatmap
 import com.example.data.model.computeStakeAnalyticsSummary
-import com.example.ui.screens.OnChainSupplyAndStakingLockupCard
-import com.example.ui.components.WithdrawalFlowCard
 import com.example.ui.screens.GuideScreen
-import com.example.ui.screens.PriceTrajectoryForecastConeCard
-import com.example.ui.screens.TraderBehaviorPredictionCard
 import com.example.ui.theme.MyApplicationTheme
 import com.example.data.repository.MintlayerRepository
 import java.lang.reflect.Proxy
@@ -87,15 +82,15 @@ class RadarAndIntelHubAuditRobolectricTest {
         val makerAddr = validMainnetAddress(91)
         val executedSpotTrades = listOf(
             Trade(
-                id = "spot_gate_1",
+                id = "spot_dex_1",
                 timestamp = nowMs - 30_000L,
-                exchange = ExchangeType.GATE_IO,
+                exchange = ExchangeType.MINTLAYER_DEX,
                 type = TradeType.BUY,
                 price = 0.040,
                 amount = 10_000.0,
                 totalUsd = 400.0,
-                makerTakerWallet = "Gate.io Spot Orderbook",
-                walletLabel = WalletLabelType.EXCHANGE_WALLET,
+                makerTakerWallet = makerAddr,
+                walletLabel = WalletLabelType.RETAIL,
                 txHash = "spot_hash_1",
                 network = NetworkType.MAINNET
             )
@@ -134,27 +129,15 @@ class RadarAndIntelHubAuditRobolectricTest {
         Shadows.shadowOf(Looper.getMainLooper()).idle()
         Shadows.shadowOf(Looper.getMainLooper()).idle()
 
-        // 1. Executed spot trade streams must NOT be inflated by open unfilled DEX/HTLC limit orders
+        // 1. Executed trade streams must NOT be inflated by open unfilled DEX/HTLC limit orders
         val radarTrades = viewModel.filteredTrades.first { it.isNotEmpty() }
         val intelTrades = viewModel.intelMainnetTrades.first { it.isNotEmpty() }
         assertEquals(1, radarTrades.size)
         assertEquals(1, intelTrades.size)
-        assertEquals("spot_gate_1", radarTrades.single().id)
+        assertEquals("spot_dex_1", radarTrades.single().id)
         assertEquals(2, viewModel.atomicSwapOrders.value.size)
 
-        // 2. Heatmap projects open mordr1 NATIVE_DEX orders strictly into resting order-book depth (never executed fills)
-        val heatmap = computeOrderBookDensityHeatmap(
-            trades = intelTrades,
-            orderBooks = emptyMap(),
-            fallbackSpotPrice = 0.040,
-            atomicSwapOrders = openSwapOrders
-        )
-        assertEquals(10_000.0, heatmap.totalExecutedMl, 0.01)
-        assertEquals(1, heatmap.totalFillCount)
-        assertEquals(25_000.0, heatmap.totalRestingDepthMl, 0.01)
-        assertTrue(heatmap.venues.contains(ExchangeType.MINTLAYER_DEX))
-
-        // 3. Stake Analytics maturityLockedEstimateMl reflects network-wide ~10-day cooldown exits + deduplicated focused wallet lockups
+        // 2. Stake Analytics maturityLockedEstimateMl reflects network-wide ~10-day cooldown exits + deduplicated focused wallet lockups
         val unstakeAddr = validMainnetAddress(99)
         val cooldownFlows = listOf(
             ExchangeFlow(
@@ -188,135 +171,6 @@ class RadarAndIntelHubAuditRobolectricTest {
             nowTimestampMs = nowMs
         )
         assertEquals(17_500.0, stakeSummary.maturityLockedEstimateMl, 0.01)
-
-    }
-
-    @Test
-    fun `intelHubForecastCardsAreSymmetricAcrossEmptyAndBearishRegimesAndUserGuideIsComprehensive`() {
-        val nowMs = 1_765_200_000_000L
-        val baseMarket = MarketOverview(
-            price = 0.040,
-            change24h = 0.0,
-            high24h = 0.040,
-            low24h = 0.040,
-            circulatingSupplyMl = 225_000_000.0,
-            stakedSupplyMl = 90_000_000.0,
-            exchangeLiquidSupplyMl = 24_000_000.0,
-            totalExchangeOutflow24h = 0.0,
-            totalExchangeInflow24h = 0.0
-        )
-
-        val retailSellerAddr = validMainnetAddress(111)
-        val gateVaultAddr = validMainnetAddress(112)
-        val bearishTrades = listOf(
-            Trade(
-                id = "bear_sell_1",
-                timestamp = nowMs - 15 * 60_000L,
-                exchange = ExchangeType.GATE_IO,
-                type = TradeType.SELL,
-                price = 0.039,
-                amount = 50_000.0,
-                totalUsd = 1_950.0,
-                makerTakerWallet = retailSellerAddr,
-                walletLabel = WalletLabelType.RETAIL,
-                txHash = "bear_tx_1",
-                network = NetworkType.MAINNET
-            )
-        )
-        val bearishFlows = listOf(
-            ExchangeFlow(
-                id = "bear_dep_1",
-                timestamp = nowMs - 10 * 60_000L,
-                flowType = FlowType.DEPOSIT,
-                exchange = ExchangeType.GATE_IO,
-                sourceAddress = retailSellerAddr,
-                sourceWalletLabel = WalletLabelType.RETAIL,
-                destinationAddress = gateVaultAddr,
-                destinationWalletLabel = WalletLabelType.EXCHANGE_WALLET,
-                amount = 30_000.0,
-                totalUsd = 1_170.0,
-                txHash = "6666666666666666666666666666666666666666666666666666666666666666",
-                network = NetworkType.MAINNET
-            )
-        )
-
-        val scenarioMode = mutableIntStateOf(0) // 0 = Idle, 1 = Net CEX Inflow / Bearish, 2 = User Guide
-        val scrollOffsetPx = mutableIntStateOf(0)
-        val forecastScrollState = androidx.compose.foundation.ScrollState(0)
-
-        composeTestRule.mainClock.autoAdvance = true
-        composeTestRule.setContent {
-            MyApplicationTheme {
-                val mode = remember { scenarioMode }.intValue
-                if (mode == 2) {
-                    Box(modifier = Modifier.width(320.dp).height(960.dp)) {
-                        GuideScreen()
-                    }
-                } else {
-                    val activeTrades = if (mode == 0) emptyList() else bearishTrades
-                    val activeFlows = if (mode == 0) emptyList() else bearishFlows
-                    val activeMarket = if (mode == 0) {
-                        baseMarket
-                    } else {
-                        baseMarket.copy(
-                            change24h = -4.5,
-                            high24h = 0.042,
-                            low24h = 0.038,
-                            totalExchangeOutflow24h = 0.0,
-                            totalExchangeInflow24h = 80_000.0
-                        )
-                    }
-                    Column(
-                        modifier = Modifier
-                            .width(320.dp)
-                    ) {
-                        OnChainSupplyAndStakingLockupCard(
-                            market = activeMarket,
-                            dexOrders = emptyList()
-                        )
-                        TraderBehaviorPredictionCard(
-                            trades = activeTrades,
-                            flows = activeFlows,
-                            market = activeMarket,
-                            nowTimestampMs = nowMs
-                        )
-                        PriceTrajectoryForecastConeCard(
-                            market = activeMarket,
-                            flows = activeFlows,
-                            trades = activeTrades,
-                            nowTimestampMs = nowMs
-                        )
-                    }
-                }
-            }
-        }
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-
-        fun scrollIntoViewAndAssert(text: String) {
-            composeTestRule.waitForIdle()
-            val node = composeTestRule.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode()
-            val targetDelta = node.positionInRoot.y - 120f
-            if (targetDelta > 2f) {
-                composeTestRule.runOnUiThread { forecastScrollState.dispatchRawDelta(targetDelta) }
-                Shadows.shadowOf(Looper.getMainLooper()).idle()
-                Shadows.shadowOf(Looper.getMainLooper()).idle()
-                composeTestRule.waitForIdle()
-            }
-
-            composeTestRule.onNodeWithText("NATIVE MAINNET SUPPLY & STAKING LOCKUP", useUnmergedTree = true).assertIsDisplayed()
-        }
-        scrollIntoViewAndAssert("NATIVE MAINNET SUPPLY & STAKING LOCKUP")
-        assertEquals(
-            2,
-            composeTestRule.onAllNodesWithText("50% PROBABLE", useUnmergedTree = true).fetchSemanticsNodes().size
-        )
-        scrollIntoViewAndAssert("Neutral Hold • Awaiting Live Flow")
-        scrollIntoViewAndAssert("0.0% (Balanced Equilibrium)")
-
-        scenarioMode.intValue = 1
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
     }
 
     @Test

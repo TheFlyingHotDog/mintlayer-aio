@@ -20,17 +20,8 @@ interface DiscoveredVenueDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(venues: List<DiscoveredVenueEntity>)
 
-    @Query("UPDATE discovered_venues SET listingAlertSent = 1 WHERE venueId = :venueId")
-    suspend fun markAlertSent(venueId: String)
     @Query("DELETE FROM discovered_venues WHERE venueId IN (:ids)")
     suspend fun deleteByIds(ids: List<String>)
-
-    suspend fun deleteByIdsChunked(ids: List<String>) {
-        ids.chunked(500).forEach { chunk ->
-            if (chunk.isNotEmpty()) deleteByIds(chunk)
-        }
-    }
-
 
     @Query("DELETE FROM discovered_venues")
     suspend fun clearAll()

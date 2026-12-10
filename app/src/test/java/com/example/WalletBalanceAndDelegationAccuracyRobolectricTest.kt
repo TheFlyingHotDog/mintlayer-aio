@@ -24,8 +24,6 @@ import com.example.data.model.WalletSummary
 import com.example.data.model.projectForDelegationFilter
 import com.example.data.model.projectForScope
 import com.example.data.repository.MintlayerRepository
-import com.example.ui.components.WalletLiveFlowTrackerCard
-import com.example.ui.components.formatExactLiquidMl
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
 import kotlinx.coroutines.CoroutineScope
@@ -853,128 +851,6 @@ class WalletBalanceAndDelegationAccuracyRobolectricTest {
             scope.cancel()
             db.close()
         }
-    }
-
-    @Test
-    fun `per-address liquid spendable breakdown UI lists non-zero HD addresses and toggles historical zero-balance nodes`() {
-        assertEquals("179,358.74", formatExactLiquidMl(179358.74))
-        assertEquals("19.458696", formatExactLiquidMl(19.45869585454))
-        assertEquals("179,378.198696", formatExactLiquidMl(179378.19869585454))
-        assertEquals("0.00", formatExactLiquidMl(0.0))
-
-        val seedAddr = "mtc1qsyntheticseedbreakdown000000000000000100"
-        val changeAddr = "mtc1qsyntheticchangebreakdown0000000000000104"
-        val hist1 = "mtc1qhistzerochangeaddr000000000000000000101"
-        val hist2 = "mtc1qhistzerochangeaddr000000000000000000102"
-        val hist3 = "mtc1qhistzerochangeaddr000000000000000000103"
-
-        val derivedNodes = listOf(
-            HdDerivedAddressInfo(
-                address = seedAddr,
-                roleLabel = "Primary Seed Address",
-                liquidBalanceMl = 179358.74,
-                txCount = 564,
-                hopDepth = 0,
-                discoveryDirection = "SEED"
-            ),
-            HdDerivedAddressInfo(
-                address = changeAddr,
-                roleLabel = "HD Staking Change Output",
-                liquidBalanceMl = 19.45869585454,
-                txCount = 1,
-                hopDepth = 1,
-                discoveryDirection = "DOWNSTREAM CHILD"
-            ),
-            HdDerivedAddressInfo(
-                address = hist1,
-                roleLabel = "HD Staking Change Output",
-                liquidBalanceMl = 0.0,
-                txCount = 2,
-                hopDepth = 1,
-                discoveryDirection = "DOWNSTREAM CHILD"
-            ),
-            HdDerivedAddressInfo(
-                address = hist2,
-                roleLabel = "HD Staking Change Output",
-                liquidBalanceMl = 0.0,
-                txCount = 2,
-                hopDepth = 1,
-                discoveryDirection = "DOWNSTREAM CHILD"
-            ),
-            HdDerivedAddressInfo(
-                address = hist3,
-                roleLabel = "HD Staking Change Output",
-                liquidBalanceMl = 0.0,
-                txCount = 2,
-                hopDepth = 1,
-                discoveryDirection = "DOWNSTREAM CHILD"
-            )
-        )
-
-        val walletSummary = WalletSummary(
-            address = seedAddr,
-            nickname = "Tracked Whale Wallet",
-            liquidBalanceMl = 179378.19869585454,
-            stakedBalanceMl = 5137939.305463399,
-            lockedBalanceMl = 0.0,
-            totalControlledMl = 179378.19869585454 + 5137939.305463399,
-            derivedAddressCount = derivedNodes.size,
-            derivedAddresses = derivedNodes,
-            isAuthoritativeLiveScan = true
-        )
-
-        composeTestRule.setContent {
-            MyApplicationTheme {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    WalletLiveFlowTrackerCard(
-                        wallet = walletSummary,
-                        currentPriceUsd = 0.08,
-                        isStreaming = false,
-                        onSelectCounterpartyWallet = {},
-                        onToggleSaveWallet = {},
-                        focusedSection = -1
-                    )
-                }
-            }
-        }
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("wallet_per_address_liquid_breakdown")
-            .performScrollTo()
-            .assertIsDisplayed()
-        composeTestRule.onNodeWithTag("liquid_breakdown_row_1")
-            .performScrollTo()
-            .assertIsDisplayed()
-        composeTestRule.onNodeWithTag("liquid_breakdown_row_2")
-            .performScrollTo()
-            .assertIsDisplayed()
-        assertTrue(
-            composeTestRule.onAllNodesWithText("179,358.74 ML", substring = true, useUnmergedTree = true)
-                .fetchSemanticsNodes().isNotEmpty()
-        )
-        assertTrue(
-            composeTestRule.onAllNodesWithText("19.458696 ML", substring = true, useUnmergedTree = true)
-                .fetchSemanticsNodes().isNotEmpty()
-        )
-
-        // By default (> 4 derived nodes with 0 ML historical nodes), ACTIVE BALANCE (2) filter is selected
-        composeTestRule.onNodeWithTag("hd_cluster_active_only_chip")
-            .performScrollTo()
-            .assertTextContains("ACTIVE BALANCE (2)", substring = true)
-        composeTestRule.onNodeWithTag("hd_cluster_all_nodes_chip")
-            .performScrollTo()
-            .assertTextContains("ALL HD ADDRS (5)", substring = true)
-
-        // Tapping ALL HD ADDRS (5) reveals the historical 0 ML change nodes
-        composeTestRule.onNodeWithTag("hd_cluster_all_nodes_chip")
-            .performScrollTo()
-            .performClick()
-        composeTestRule.waitForIdle()
-        assertTrue(
-            "Expected historical 0 ML address to appear when ALL HD ADDRS is selected",
-            composeTestRule.onAllNodesWithText(hist1, substring = true, useUnmergedTree = true)
-                .fetchSemanticsNodes().isNotEmpty()
-        )
     }
 }
 

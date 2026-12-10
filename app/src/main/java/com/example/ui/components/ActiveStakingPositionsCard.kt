@@ -788,6 +788,15 @@ fun ActiveStakingPositionsHost(
                 onInspectBroadcastTx = { tx ->
                     viewModel.dismissStakingSheet()
                     viewModel.inspectTransactionDetail(tx)
+                },
+                requiresHardwareCryptoObject = viewModel.requiresVaultCryptoObjectUnlock(profile?.accountId),
+                onPrepareDecryptCipher = { viewModel.prepareVaultDecryptCipher(profile?.accountId) },
+                onSignAndBroadcastWithCipher = { plan, unlockedCipher, cb ->
+                    viewModel.signAndBroadcastStakingPlan(
+                        plan = plan,
+                        onResult = cb,
+                        unlockedCipher = unlockedCipher
+                    )
                 }
             )
         }
@@ -815,6 +824,7 @@ fun ActiveStakingPositionsHost(
 fun StakingAndTxGlobalDialogsHost(
     viewModel: MintlayerSurveillanceViewModel
 ) {
+    val profile by viewModel.nonCustodialVaultProfile.collectAsState()
     val snapshot by viewModel.nonCustodialSnapshot.collectAsState()
     val market by viewModel.marketOverview.collectAsState()
     val activeSheetRequest by viewModel.activeStakingSheetRequest.collectAsState()
@@ -845,6 +855,15 @@ fun StakingAndTxGlobalDialogsHost(
             onInspectBroadcastTx = { tx ->
                 viewModel.dismissStakingSheet()
                 viewModel.inspectTransactionDetail(tx)
+            },
+            requiresHardwareCryptoObject = viewModel.requiresVaultCryptoObjectUnlock(profile?.accountId),
+            onPrepareDecryptCipher = { viewModel.prepareVaultDecryptCipher(profile?.accountId) },
+            onSignAndBroadcastWithCipher = { plan, unlockedCipher, cb ->
+                viewModel.signAndBroadcastStakingPlan(
+                    plan = plan,
+                    onResult = cb,
+                    unlockedCipher = unlockedCipher
+                )
             }
         )
     }

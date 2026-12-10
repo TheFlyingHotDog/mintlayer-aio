@@ -8,7 +8,6 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
-import com.example.data.local.SavedAddressFolderStore
 import com.example.data.model.MintlayerBech32mCodec
 import com.example.ui.screens.WalletExplorerScreen
 import com.example.ui.theme.MyApplicationTheme
@@ -118,45 +117,6 @@ class MultiAccountAndFoldersTest {
         assertEquals(1, vault.listAccounts().size)
         val decrypted1 = vault.withDecryptedSecret { m, _ -> m }.getOrThrow()
         assertEquals(mnemonicOne, decrypted1)
-    }
-
-    @Test
-    fun savedAddressFoldersCreateAssignRenameAndDeleteWithoutLosingAddresses() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val initialFolders = SavedAddressFolderStore.loadFolders(context)
-        assertTrue(initialFolders.any { it.id == SavedAddressFolderStore.FOLDER_ID_PERSONAL })
-        assertTrue(initialFolders.any { it.id == SavedAddressFolderStore.FOLDER_ID_STAKING })
-        assertTrue(initialFolders.any { it.id == SavedAddressFolderStore.FOLDER_ID_WATCHLIST })
-
-        val custom = SavedAddressFolderStore.createFolder(context, "Cold Storage")
-        assertNotNull(custom)
-        assertFalse(custom!!.isBuiltIn)
-
-        val testAddr = "mtc1qexamplefolderaddress1234567890"
-        SavedAddressFolderStore.assignAddressToFolder(context, testAddr, custom.id)
-
-        val allIds = SavedAddressFolderStore.loadFolders(context).map { it.id }.toSet()
-        val assignments = SavedAddressFolderStore.loadAssignments(context)
-        assertEquals(
-            custom.id,
-            SavedAddressFolderStore.resolveFolderId(testAddr, "Personal", assignments, allIds)
-        )
-
-        // Rename custom folder
-        assertTrue(SavedAddressFolderStore.renameFolder(context, custom.id, "Long-Term Vault"))
-        assertTrue(SavedAddressFolderStore.loadFolders(context).any { it.id == custom.id && it.name == "Long-Term Vault" })
-
-        // Built-in folder cannot be deleted
-        assertFalse(SavedAddressFolderStore.deleteFolder(context, SavedAddressFolderStore.FOLDER_ID_PERSONAL))
-
-        // Deleting custom folder unassigns address back to category fallback ("Personal")
-        assertTrue(SavedAddressFolderStore.deleteFolder(context, custom.id))
-        val afterIds = SavedAddressFolderStore.loadFolders(context).map { it.id }.toSet()
-        val afterAssignments = SavedAddressFolderStore.loadAssignments(context)
-        assertEquals(
-            SavedAddressFolderStore.FOLDER_ID_PERSONAL,
-            SavedAddressFolderStore.resolveFolderId(testAddr, "Personal", afterAssignments, afterIds)
-        )
     }
 
     @Test

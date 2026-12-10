@@ -31,3 +31,12 @@ HANDOFF.md
 .aistudio/
 metadata.json
 .idea/
+
+# Build bundles, local DB dumps, logs, and private certs/keys
+*.aab
+*.db
+*.sqlite
+*.hprof
+*.log
+*.pem
+*.p12

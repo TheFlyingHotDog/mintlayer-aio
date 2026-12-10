@@ -273,8 +273,11 @@ class WalletTransactionHistoryEngine(
             var hasCreateOrder = false
             var hasFillOrder = false
             var hasConcludeOrder = false
+            var hasFreezeOrder = false
             var hasHtlc = false
             var hasBridgeIntent = false
+            var tokenAccountCommandLabel = ""
+            var tokenAccountCommandTokenId = ""
 
             var stakingPoolId = ""
             var stakingDelegationId = ""
@@ -333,6 +336,9 @@ class WalletTransactionHistoryEngine(
                 val effectiveAccountObj = accountObj ?: inputObj
                 val effectiveCommand = effectiveAccountObj.optString("command", "")
                     .ifBlank { inputObj.optString("command", "") }
+                    .ifBlank { effectiveAccountObj.optString("type", "") }
+                    .ifBlank { effectiveAccountObj.optJSONObject("command")?.optString("type", "").orEmpty() }
+                val commandContentObj = effectiveAccountObj.optJSONObject("command") ?: effectiveAccountObj
                 when {
                     (inputType.contains("Account", ignoreCase = true) || accountObj != null) &&
                         (effectiveAccountObj.optString("account_type", "").contains("Delegation", ignoreCase = true) ||
@@ -346,7 +352,17 @@ class WalletTransactionHistoryEngine(
                     inputType.contains("FillOrder", ignoreCase = true) ||
                         effectiveCommand.contains("FillOrder", ignoreCase = true) -> {
                         hasFillOrder = true
-                        inputOrdId = effectiveAccountObj.optString("order_id", "")
+                        inputOrdId = commandContentObj.optString("order_id", "")
+                            .ifBlank { effectiveAccountObj.optString("order_id", "") }
+                            .ifBlank { inputObj.optString("order_id", "") }
+                            .trim()
+                        if (inputOrdId.isNotBlank()) dexOrderId = inputOrdId
+                    }
+                    inputType.contains("FreezeOrder", ignoreCase = true) ||
+                        effectiveCommand.contains("FreezeOrder", ignoreCase = true) -> {
+                        hasFreezeOrder = true
+                        inputOrdId = commandContentObj.optString("order_id", "")
+                            .ifBlank { effectiveAccountObj.optString("order_id", "") }
                             .ifBlank { inputObj.optString("order_id", "") }
                             .trim()
                         if (inputOrdId.isNotBlank()) dexOrderId = inputOrdId
@@ -354,10 +370,25 @@ class WalletTransactionHistoryEngine(
                     inputType.contains("ConcludeOrder", ignoreCase = true) ||
                         effectiveCommand.contains("ConcludeOrder", ignoreCase = true) -> {
                         hasConcludeOrder = true
-                        inputOrdId = effectiveAccountObj.optString("order_id", "")
+                        inputOrdId = commandContentObj.optString("order_id", "")
+                            .ifBlank { effectiveAccountObj.optString("order_id", "") }
                             .ifBlank { inputObj.optString("order_id", "") }
                             .trim()
                         if (inputOrdId.isNotBlank()) dexOrderId = inputOrdId
+                    }
+                    else -> {
+                        val detectedTokenCmd = classifyTokenAccountCommand(inputType, effectiveCommand)
+                        if (detectedTokenCmd != null) {
+                            tokenAccountCommandLabel = detectedTokenCmd
+                            val cmdTid = commandContentObj.optString("token_id", "")
+                                .ifBlank { effectiveAccountObj.optString("token_id", "") }
+                                .ifBlank { inputObj.optString("token_id", "") }
+                                .trim()
+                            if (cmdTid.isNotBlank()) {
+                                tokenAccountCommandTokenId = cmdTid
+                                if (tokenId.isNullOrBlank()) tokenId = cmdTid
+                            }
+                        }
                     }
                 }
 
@@ -533,9 +564,10 @@ class WalletTransactionHistoryEngine(
                 hasHtlc -> WalletTxActionType.HTLC_ATOMIC_SWAP
                 hasCreateOrder -> WalletTxActionType.DEX_ORDER_CREATE
                 hasFillOrder -> WalletTxActionType.DEX_ORDER_FILL
-                hasConcludeOrder -> WalletTxActionType.DEX_ORDER_CONCLUDE
+                hasConcludeOrder || hasFreezeOrder -> WalletTxActionType.DEX_ORDER_CONCLUDE
                 hasWithdrawDelegation -> WalletTxActionType.WITHDRAWN_DELEGATION
                 hasCreateDelegation || hasDelegateStaking -> WalletTxActionType.STAKED_DELEGATION
+                tokenAccountCommandLabel.isNotBlank() -> WalletTxActionType.TOKEN_TRANSFER
                 tokenDeltas.isNotEmpty() && ownOutputCoins <= ownInputCoins && (ownInputCoins - ownOutputCoins) <= computedFeeAtoms + BigInteger("1000000000") ->
                     WalletTxActionType.TOKEN_TRANSFER
                 ownAddressToPathMap.isNotEmpty() && ownInputCoins > BigInteger.ZERO && ownOutputCoins > BigInteger.ZERO &&
@@ -562,12 +594,13 @@ class WalletTransactionHistoryEngine(
                 )
             } else null
 
-            val dexMeta = if (hasCreateOrder || hasFillOrder || hasConcludeOrder) {
+            val dexMeta = if (hasCreateOrder || hasFillOrder || hasConcludeOrder || hasFreezeOrder) {
                 DecodedDexTxMeta(
                     orderId = dexOrderId,
                     actionSummary = when {
                         hasCreateOrder -> "Create Native DEX Limit Order"
                         hasFillOrder -> "Fill Native DEX Order"
+                        hasFreezeOrder -> "Freeze Native DEX Order"
                         else -> "Conclude / Cancel Native DEX Order"
                     },
                     giveAssetLabel = dexGiveLabel,
@@ -579,6 +612,7 @@ class WalletTransactionHistoryEngine(
                 stakingPoolId.isNotBlank() -> stakingPoolId
                 stakingDelegationId.isNotBlank() -> stakingDelegationId
                 dexOrderId.isNotBlank() -> dexOrderId
+                tokenAccountCommandTokenId.isNotBlank() -> tokenAccountCommandTokenId
                 firstExternalAddr.isNotBlank() -> firstExternalAddr
                 else -> decodedOutputs.firstOrNull { it.address.isNotBlank() }?.address.orEmpty()
             }
@@ -587,11 +621,18 @@ class WalletTransactionHistoryEngine(
                 ownInputCoins == BigInteger.ZERO &&
                 decodedInputs.none { it.isOwnDerivedAddress } &&
                 !hasWithdrawDelegation &&
-                !hasConcludeOrder
+                !hasConcludeOrder &&
+                !hasFreezeOrder
             ) {
                 BigInteger.ZERO
             } else {
                 computedFeeAtoms
+            }
+
+            val protocolMemo = if (tokenAccountCommandLabel.isNotBlank()) {
+                "MLS-01 AccountCommand: $tokenAccountCommandLabel"
+            } else {
+                ""
             }
 
             return TransactionDetailRecord(
@@ -609,7 +650,8 @@ class WalletTransactionHistoryEngine(
                 inputs = decodedInputs,
                 outputs = decodedOutputs,
                 stakingMeta = stakingMeta,
-                dexMeta = dexMeta
+                dexMeta = dexMeta,
+                memoOrNote = protocolMemo
             )
         }
 
@@ -682,6 +724,20 @@ class WalletTransactionHistoryEngine(
                     .thenByDescending { it.timestampMs }
                     .thenByDescending { it.blockHeight ?: 0L }
             )
+        }
+
+        private fun classifyTokenAccountCommand(inputType: String, command: String): String? {
+            val combined = "$inputType $command"
+            return when {
+                combined.contains("ChangeTokenMetadataUri", ignoreCase = true) -> "Change Token Metadata URI"
+                combined.contains("ChangeTokenAuthority", ignoreCase = true) -> "Change Token Authority"
+                combined.contains("LockTokenSupply", ignoreCase = true) -> "Lock Token Supply"
+                combined.contains("UnmintTokens", ignoreCase = true) -> "Unmint / Burn Tokens"
+                combined.contains("MintTokens", ignoreCase = true) -> "Mint Tokens"
+                combined.contains("UnfreezeToken", ignoreCase = true) -> "Unfreeze Token"
+                combined.contains("FreezeToken", ignoreCase = true) -> "Freeze Token"
+                else -> null
+            }
         }
 
         private fun parseAtoms(obj: JSONObject?, raw: Any?, decimals: Int = 11): BigInteger {

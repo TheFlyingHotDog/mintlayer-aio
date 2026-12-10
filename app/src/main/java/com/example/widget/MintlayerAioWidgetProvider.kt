@@ -18,6 +18,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.local.AppPrivacyAndLockStore
 import com.example.poolops.PoolOpsCompanionClient
+import com.example.poolops.PoolOpsCoreUpgradeReadiness
 import com.example.poolops.PoolOpsHealthSnapshot
 import com.example.poolops.PoolOpsNodeStatus
 import com.example.poolops.PoolOpsVaultStore
@@ -107,7 +108,11 @@ data class MintlayerWidgetSnapshot(
     val anomalyCount: Int = 0,
     val anomalyCriticalCount: Int = 0,
     val topAnomalyTitle: String = "",
-    val topAnomalyDetail: String = ""
+    val topAnomalyDetail: String = "",
+    // Core 1.5 Compatibility Status
+    val coreCompatStatus: String = "",
+    val coreCompatHeadline: String = "",
+    val coreCompatAlertCritical: Boolean = false
 )
 
 object MintlayerAioWidgetStore {
@@ -185,7 +190,10 @@ object MintlayerAioWidgetStore {
             anomalyCount = ext?.optInt("an_cnt", 0) ?: 0,
             anomalyCriticalCount = ext?.optInt("an_crit", 0) ?: 0,
             topAnomalyTitle = ext?.optString("an_title", "").orEmpty(),
-            topAnomalyDetail = ext?.optString("an_det", "").orEmpty()
+            topAnomalyDetail = ext?.optString("an_det", "").orEmpty(),
+            coreCompatStatus = ext?.optString("core_compat_st", "").orEmpty(),
+            coreCompatHeadline = ext?.optString("core_compat_hl", "").orEmpty(),
+            coreCompatAlertCritical = ext?.optBoolean("core_compat_crit", false) ?: false
         )
     }
 
@@ -244,6 +252,9 @@ object MintlayerAioWidgetStore {
             put("an_crit", snapshot.anomalyCriticalCount)
             put("an_title", snapshot.topAnomalyTitle)
             put("an_det", snapshot.topAnomalyDetail)
+            put("core_compat_st", snapshot.coreCompatStatus)
+            put("core_compat_hl", snapshot.coreCompatHeadline)
+            put("core_compat_crit", snapshot.coreCompatAlertCritical)
         }
         context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -583,7 +594,10 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                 anomalyCount = 0,
                 anomalyCriticalCount = 0,
                 topAnomalyTitle = "",
-                topAnomalyDetail = ""
+                topAnomalyDetail = "",
+                coreCompatStatus = "",
+                coreCompatHeadline = "",
+                coreCompatAlertCritical = false
             )
         }
 
@@ -609,6 +623,20 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
             val anomalies = tel?.anomalies.orEmpty()
             val topAnom = anomalies.firstOrNull { it.severity.equals("critical", ignoreCase = true) }
                 ?: anomalies.firstOrNull()
+            val readiness = health.upgradeReadiness
+            val isCoreCompatCritical = readiness != null && (
+                readiness.upgradeRequired ||
+                    readiness.requiresPoolOpsUpdate ||
+                    readiness.daemonVersionSkewCritical ||
+                    readiness.compatibilityStatus in setOf(
+                        PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UPGRADE_REQUIRED,
+                        PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UNSUPPORTED_NEWER,
+                        PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_PRERELEASE_BLOCKED
+                    )
+                )
+            val resolvedCompatHeadline = readiness?.let { r ->
+                r.headline.ifBlank { r.statusLabel }.ifBlank { r.warningMessage }
+            }.orEmpty()
 
             return base.copy(
                 poolOpsLabel = label,
@@ -667,7 +695,10 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                 anomalyCount = anomalies.size,
                 anomalyCriticalCount = anomalies.count { it.severity.equals("critical", ignoreCase = true) },
                 topAnomalyTitle = topAnom?.title.orEmpty(),
-                topAnomalyDetail = topAnom?.detail.orEmpty()
+                topAnomalyDetail = topAnom?.detail.orEmpty(),
+                coreCompatStatus = readiness?.compatibilityStatus.orEmpty(),
+                coreCompatHeadline = resolvedCompatHeadline,
+                coreCompatAlertCritical = isCoreCompatCritical
             )
         }
 

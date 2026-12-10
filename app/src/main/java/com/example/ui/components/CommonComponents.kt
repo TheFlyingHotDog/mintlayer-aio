@@ -1,16 +1,10 @@
-﻿package com.example.ui.components
+package com.example.ui.components
 
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,7 +27,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -58,7 +51,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
@@ -93,19 +85,18 @@ import com.example.ui.theme.AppThemeBorderWidth
 import com.example.ui.theme.AppThemeCardShape
 import com.example.ui.theme.AppThemeChipCornerRadius
 import com.example.ui.theme.AppThemeChipShape
-import com.example.ui.theme.AppThemeNavPillCornerRadius
-import com.example.ui.theme.AppThemeNavPillShape
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.TextMuted
-import com.example.ui.theme.WhaleGold
 import com.example.ui.theme.appTheme3dGlossPill
 import com.example.ui.theme.appTheme3dSunkenWell
 import com.example.ui.theme.appThemeTactileSurface
+import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 val LocalCardDisplayMode = compositionLocalOf { CardDisplayMode.RELAXED }
@@ -202,72 +193,16 @@ fun Modifier.fitToSingleLine(
     }
 }
 
-/**
- * Formats long blockchain hashes or Bech32m addresses into a head-and-tail identifier separated by a bullet.
- */
-fun formatCompactChainId(rawId: String, headCount: Int = 10, tailCount: Int = 8): String {
-    if (rawId.length <= headCount + tailCount + 3) return rawId
-    return "${rawId.take(headCount)} • ${rawId.takeLast(tailCount)}"
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun LivePulseIndicator(
-    isStreaming: Boolean,
-    modifier: Modifier = Modifier
-) {
-    val isRobolectricPulse = android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
-    val alpha = if (isRobolectricPulse) {
-        1.0f
-    } else {
-        val transition = rememberInfiniteTransition(label = "pulse")
-        val animatedAlpha by transition.animateFloat(
-            initialValue = 0.35f,
-            targetValue = 1.0f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "pulseAlpha"
-        )
-        animatedAlpha
+fun formatShortMl(amount: Double): String {
+    val a = abs(amount)
+    if (a < 0.005) return "0"
+    val formatted = when {
+        a >= 1_000_000.0 -> String.format(Locale.US, "%.2fM", a / 1_000_000.0)
+        a >= 1_000.0 -> String.format(Locale.US, "%.1fK", a / 1_000.0)
+        a >= 10.0 -> String.format(Locale.US, "%.0f", a)
+        else -> String.format(Locale.US, "%.2f", a)
     }
-
-    val pulseAccent = if (isStreaming) MintlayerGreen else WhaleGold
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.Center,
-        modifier = modifier
-            .clip(AppThemeNavPillShape)
-            .appTheme3dGlossPill(
-                containerColor = SurfaceElevated,
-                accentColor = pulseAccent,
-                cornerRadius = AppThemeNavPillCornerRadius,
-                isSelected = isStreaming
-            )
-            .padding(horizontal = 10.dp, vertical = 5.dp)
-            .testTag("live_pulse_indicator")
-    ) {
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterVertically)
-                .size(9.dp)
-                .clip(CircleShape)
-                .background(
-                    if (isStreaming) MintlayerGreen.copy(alpha = alpha) else WhaleGold
-                )
-        )
-        Text(
-            text = if (isStreaming) "LIVE RADAR" else "PAUSED",
-            style = MaterialTheme.typography.labelSmall,
-            color = if (isStreaming) MintlayerGreen else WhaleGold,
-            fontWeight = FontWeight.Bold,
-            fontFamily = RobotoMonoFontFamily,
-            fontSize = 14.sp,
-            softWrap = true,
-            modifier = Modifier.align(Alignment.CenterVertically)
-        )
-    }
+    return if (amount < 0.0) "-$formatted" else formatted
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -497,84 +432,6 @@ fun TapToCopyIdentifier(
             fontWeight = if (justCopied) FontWeight.Bold else fontWeight,
             fontSize = if (fontSize.value < 14f) 14.sp else fontSize,
             softWrap = true
-        )
-        if (justCopied) {
-            Text(
-                text = "✓ COPIED",
-                color = MintlayerGreen,
-                fontFamily = RobotoMonoFontFamily,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 14.sp,
-                softWrap = true
-            )
-        }
-    }
-}
-
-@Composable
-fun AddressChip(
-    address: String,
-    modifier: Modifier = Modifier,
-    label: String? = null,
-    isSaved: Boolean = false,
-    onClick: () -> Unit = {}
-) {
-    val context = LocalContext.current
-    val bech32mMode = LocalBech32mDisplayMode.current
-    val (justCopied, triggerHighlight) = rememberCopyHighlightState()
-    val displayAddress = label ?: formatBech32mIdentifier(address, bech32mMode)
-    val chipShape = RoundedCornerShape(6.dp)
-
-    val chipBgModifier = if (justCopied) {
-        modifier
-            .clip(chipShape)
-            .background(MintlayerGreen.copy(alpha = 0.18f))
-            .border(1.dp, MintlayerGreen.copy(alpha = 0.75f), chipShape)
-    } else {
-        modifier
-            .clip(chipShape)
-            .appTheme3dSunkenWell(
-                containerColor = SurfaceElevated,
-                accentColor = if (isSaved) WhaleGold else NeonCyan,
-                cornerRadius = 6.dp
-            )
-    }
-
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = chipBgModifier
-            .clickable(enabled = address.isNotBlank()) {
-                copyRawIdentifierToClipboard(context, address, "Address")
-                triggerHighlight()
-                onClick()
-            }
-            .padding(horizontal = 10.dp, vertical = 7.dp)
-            .testTag("address_chip_$address")
-    ) {
-        if (isSaved) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(if (justCopied) MintlayerGreen else WhaleGold)
-            )
-        }
-        Text(
-            text = displayAddress,
-            color = when {
-                justCopied -> MintlayerGreen
-                isSaved -> WhaleGold
-                else -> NeonCyan
-            },
-            style = MaterialTheme.typography.labelSmall,
-            fontFamily = RobotoMonoFontFamily,
-            fontWeight = if (isSaved || justCopied) FontWeight.Bold else FontWeight.Medium,
-            fontSize = 14.sp,
-            softWrap = true,
-            modifier = Modifier
-                .weight(1f, fill = false)
-                .horizontalScroll(rememberScrollState())
         )
         if (justCopied) {
             Text(

@@ -2,10 +2,6 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import com.example.ui.components.ChartTimeframe
-import com.example.ui.components.buildTradingViewCandles
-import com.example.ui.components.computeHeikinAshiBars
-import com.example.ui.components.spotPairSymbol
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -202,13 +198,19 @@ class ExampleRobolectricTest {
       )
     )
 
-    // Verify ExchangeType venues are the 4 real ML/USDT spot exchanges (Gate.io, MEXC, Bitget, BingX)
-    val exchangeShortNames = com.example.data.model.ExchangeType.entries.map { it.shortName }
-    org.junit.Assert.assertTrue(exchangeShortNames.contains("Gate"))
-    org.junit.Assert.assertTrue(exchangeShortNames.contains("MEXC"))
-    org.junit.Assert.assertTrue(exchangeShortNames.contains("Bitget"))
-    org.junit.Assert.assertTrue(exchangeShortNames.contains("BingX"))
-    org.junit.Assert.assertFalse(exchangeShortNames.contains("ML-DEX"))
+    // Verify ExchangeType contains strictly on-chain Mintlayer DEX & Dynamic Listing (zero CEX venues)
+    val exchangeEntries = com.example.data.model.ExchangeType.entries
+    assertEquals(
+      listOf(
+        com.example.data.model.ExchangeType.MINTLAYER_DEX,
+        com.example.data.model.ExchangeType.DYNAMIC_LISTING
+      ),
+      exchangeEntries
+    )
+    assertEquals(
+      com.example.data.model.ExchangeType.MINTLAYER_DEX,
+      com.example.data.model.ExchangeType.fromString("GATE_IO")
+    )
 
     // Verify dynamic factual market activity shares sum to ~100%
     val market = repository.marketOverview.value
@@ -247,68 +249,22 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `verify unified hubs global search and TradingView chart controls in ViewModel`() {
+  fun `verify unified hubs roadmap release info and preferences persistence in ViewModel`() {
     val app = ApplicationProvider.getApplicationContext<android.app.Application>()
     val vm = com.example.ui.viewmodel.MintlayerSurveillanceViewModel(app)
 
-    // Default hub is Radar (0)
+    // Default hub is Wallet (0)
     assertEquals(0, vm.currentNavIndex.value)
 
-    // Switch TradingView exchange and timeframe
-    vm.setChartExchange(com.example.data.model.ExchangeType.MEXC)
-    assertEquals(com.example.data.model.ExchangeType.MEXC, vm.selectedChartExchange.value)
-    vm.setChartTimeframe("4H")
-    assertEquals("4H", vm.selectedChartTimeframe.value)
-    vm.setChartTimeframe("1W")
-    assertEquals("1W", vm.selectedChartTimeframe.value)
-    org.junit.Assert.assertTrue(
-      "ChartTimeframe must include 1W weekly timeframe",
-      com.example.ui.components.ChartTimeframe.entries.any { it.label == "1W" && it.tvInterval == "W" }
-    )
-
-    // Toggle RSI indicator
-    vm.toggleChartIndicator("RSI")
-    org.junit.Assert.assertTrue("RSI" in vm.activeChartIndicators.value)
-
-    // Global search jumps directly to Wallets Hub (index 2) and Live HD Tracker sub-tab (0)
+    // Global search query updates cleanly
     val whaleAddr = com.example.data.model.MintlayerBech32mCodec.encode(
       "mtc",
       ByteArray(21) { idx -> if (idx == 0) 0 else (idx + 9).toByte() }
     )
     vm.setGlobalSearchQuery(whaleAddr)
-    vm.submitGlobalSearch()
-    assertEquals(2, vm.currentNavIndex.value)
-    assertEquals(0, vm.walletsHubSubTab.value)
-    assertEquals(whaleAddr, vm.focusedWalletAddress.value)
+    assertEquals(whaleAddr, vm.globalSearchQuery.value)
 
-    // Verify Radar Side-by-Side Buy & Sell multi-selection and Whale Size ML/USD filters
-    vm.setTradeTypeFilter(com.example.data.model.TradeType.BUY)
-    org.junit.Assert.assertFalse(vm.filters.value.sideBySideBuysAndSells)
-    assertEquals(com.example.data.model.TradeType.BUY, vm.filters.value.tradeTypeFilter)
-
-    // Selecting SELL while BUY is active enables Side-by-Side Buys & Sells mode
-    vm.toggleTradeDirectionSelection(com.example.data.model.TradeType.SELL)
-    org.junit.Assert.assertTrue(vm.filters.value.sideBySideBuysAndSells)
-
-    // Toggling BUY off while in Side-by-Side leaves only SELL active
-    vm.toggleTradeDirectionSelection(com.example.data.model.TradeType.BUY)
-    org.junit.Assert.assertFalse(vm.filters.value.sideBySideBuysAndSells)
-    assertEquals(com.example.data.model.TradeType.SELL, vm.filters.value.tradeTypeFilter)
-
-    // Direct 1-tap Split toggle
-    vm.setSideBySideBuysAndSells(true)
-    org.junit.Assert.assertTrue(vm.filters.value.sideBySideBuysAndSells)
-
-    // Verify Whale Size ML preset and USD threshold filters
-    vm.setMinAmountFilter(25_000.0)
-    assertEquals(25_000.0, vm.filters.value.minAmountMl, 0.01)
-    assertEquals(0.0, vm.filters.value.minAmountUsd, 0.01)
-
-    vm.setMinAmountUsdFilter(1_000.0)
-    assertEquals(1_000.0, vm.filters.value.minAmountUsd, 0.01)
-    assertEquals(0.0, vm.filters.value.minAmountMl, 0.01)
-
-    // Verify Mintlayer Live Roadmap & Founding Team X Hub state and controls
+    // Verify Mintlayer Live Roadmap & Core Node Release Info state and controls
     vm.setIntelHubSubTab(2)
     assertEquals(2, vm.intelHubSubTab.value)
 
@@ -369,61 +325,6 @@ class ExampleRobolectricTest {
     assertEquals(0.010, reloaded.priceTargetLowUsd, 0.0001)
     assertEquals(newPrimaryAddr, reloaded.primaryWalletAddress)
     vm.closeForTest()
-  }
-
-  @Test
-  fun `verify chart timeframe wall clock bucket alignment countdown and strict boundary candle rolling`() {
-    val tf15m = com.example.ui.components.ChartTimeframe.M15
-    val step15m = 900_000L // 15 minutes in ms
-    val anchorBucket = 1_762_800_000_000L - (1_762_800_000_000L % step15m)
-    val midBucketTime = anchorBucket + 418_000L // 6m 58s elapsed -> 8m 02s remaining
-
-    assertEquals(anchorBucket, tf15m.bucketStartMillis(midBucketTime))
-    assertEquals(482_000L, tf15m.remainingMillisInBucket(midBucketTime))
-    assertEquals("08:02", tf15m.formatCandleCountdown(midBucketTime))
-
-    val initialCandles = com.example.ui.components.buildTradingViewCandles(
-      basePrice = 0.0485,
-      sparkline = listOf(0.0470, 0.0475, 0.0480, 0.0485),
-      timeframe = tf15m,
-      exchange = com.example.data.model.ExchangeType.MEXC,
-      volume24hUsd = 420_000.0,
-      nowMillis = midBucketTime
-    )
-    org.junit.Assert.assertEquals(500, initialCandles.size)
-    org.junit.Assert.assertTrue(
-      "All candle timestamps must align to exact 15m wall-clock bucket boundaries",
-      initialCandles.all { it.timestamp % step15m == 0L }
-    )
-    assertEquals(anchorBucket, initialCandles.last().timestamp)
-
-    // Tick 30 seconds later (still inside the same 15m bucket): must NOT roll a new candle!
-    val laterInSameBucket = midBucketTime + 30_000L
-    val (inPlaceCandles, didRollMidBucket) = com.example.ui.components.syncOrRollLiveCandle(
-      currentCandles = initialCandles,
-      liveSpotPrice = 0.0492,
-      extraVolumeMl = 1_250.0,
-      timeframe = tf15m,
-      nowMillis = laterInSameBucket
-    )
-    org.junit.Assert.assertFalse("Candle must NOT roll before timeframe boundary closes", didRollMidBucket)
-    assertEquals(initialCandles.size, inPlaceCandles.size)
-    assertEquals(anchorBucket, inPlaceCandles.last().timestamp)
-    assertEquals(0.0492, inPlaceCandles.last().close, 1e-6)
-    org.junit.Assert.assertTrue(inPlaceCandles.last().high >= 0.0492)
-
-    // Cross into the next 15m wall-clock boundary: MUST roll a single new candle stamped at anchorBucket + step15m
-    val nextBucketTime = anchorBucket + step15m + 2_000L
-    val (rolledCandles, didRollAtBoundary) = com.example.ui.components.syncOrRollLiveCandle(
-      currentCandles = inPlaceCandles,
-      liveSpotPrice = 0.0498,
-      extraVolumeMl = 0.0,
-      timeframe = tf15m,
-      nowMillis = nextBucketTime
-    )
-    org.junit.Assert.assertTrue("Candle MUST roll when wall-clock timeframe boundary is crossed", didRollAtBoundary)
-    assertEquals(anchorBucket + step15m, rolledCandles.last().timestamp)
-    assertEquals(0.0498, rolledCandles.last().close, 1e-6)
   }
 
   @Test
@@ -522,76 +423,9 @@ class ExampleRobolectricTest {
     assertEquals(50_000.0, childLookup.stakedBalanceMl, 0.01)
     } finally {
       repoJob.cancel()
-      repoJob.cancel()
       repository.close()
       db.close()
     }
-  }
-
-  @Test
-  fun `verify hd derived node contribution share sums to 100 percent`() {
-    val seedNode = com.example.data.model.HdDerivedAddressInfo(
-      address = "mtc1qseedprimary00000000000000000000000002",
-      roleLabel = "Primary Seed Address",
-      liquidBalanceMl = 180_000.0,
-      lockedBalanceMl = 20_000.0,
-      stakedBalanceMl = 0.0,
-      totalReceivedMl = 380_000.0,
-      totalSentMl = 10_000.0,
-      txCount = 9,
-      hopDepth = 0,
-      linkedViaAddress = "",
-      discoveryDirection = "SEED"
-    )
-    val childChangeNode = com.example.data.model.HdDerivedAddressInfo(
-      address = "mtc1qchildchange00000000000000000000000003",
-      roleLabel = "Derived UTXO Change (Hop 1)",
-      liquidBalanceMl = 100_000.0,
-      lockedBalanceMl = 0.0,
-      stakedBalanceMl = 0.0,
-      totalReceivedMl = 180_000.0,
-      totalSentMl = 0.0,
-      txCount = 3,
-      hopDepth = 1,
-      linkedViaAddress = "mtc1qseedprimary00000000000000000000000002",
-      discoveryDirection = "DOWNSTREAM CHANGE"
-    )
-    val grandChildStakeNode = com.example.data.model.HdDerivedAddressInfo(
-      address = "mtc1qgrandchildstake0000000000000000000004",
-      roleLabel = "Staking Delegation Key #1 (Hop 2)",
-      liquidBalanceMl = 0.0,
-      lockedBalanceMl = 0.0,
-      stakedBalanceMl = 100_000.0,
-      totalReceivedMl = 100_000.0,
-      totalSentMl = 0.0,
-      txCount = 2,
-      hopDepth = 2,
-      linkedViaAddress = "mtc1qchildchange00000000000000000000000003",
-      discoveryDirection = "STAKING KEY"
-    )
-
-    val allNodes = listOf(seedNode, childChangeNode, grandChildStakeNode)
-    val clusterTotalMl = allNodes.sumOf { it.totalControlledMl } // 400,000 ML
-
-    val seedShare = com.example.ui.components.calculateHdNodeClusterSharePct(
-      seedNode.totalControlledMl,
-      clusterTotalMl,
-      allNodes
-    )
-    val childShare = com.example.ui.components.calculateHdNodeClusterSharePct(
-      childChangeNode.totalControlledMl,
-      clusterTotalMl,
-      allNodes
-    )
-    val stakeShare = com.example.ui.components.calculateHdNodeClusterSharePct(
-      grandChildStakeNode.totalControlledMl,
-      clusterTotalMl,
-      allNodes
-    )
-    assertEquals(50.0, seedShare, 0.01)   // 200k / 400k
-    assertEquals(25.0, childShare, 0.01)  // 100k / 400k
-    assertEquals(25.0, stakeShare, 0.01)  // 100k / 400k
-    assertEquals(100.0, seedShare + childShare + stakeShare, 0.01)
   }
 
   @Test
@@ -877,48 +711,25 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun verifyAllFourHubsSpotPairSymbolsAndChartTools() = kotlinx.coroutines.runBlocking<Unit> {
+  fun verifyAllFourHubsAndFullscreenReset() = kotlinx.coroutines.runBlocking<Unit> {
     val app = ApplicationProvider.getApplicationContext<android.app.Application>()
     val vm = com.example.ui.viewmodel.MintlayerSurveillanceViewModel(app)
 
-    // 1. Verify spotPairSymbol() resolves strictly to on-chain DEX label with zero CEX or TradingView branding
-    for (venue in com.example.data.model.ExchangeType.entries) {
-      val symbol = venue.spotPairSymbol()
-      org.junit.Assert.assertTrue("Expected On-Chain DEX symbol for ${venue.name}: $symbol", symbol.contains("On-Chain DEX"))
-      org.junit.Assert.assertFalse(
-        "Spot pair symbol must never contain TradingView",
-        symbol.contains("TradingView", ignoreCase = true)
-      )
-    }
-
-    // 2. Verify all 4 primary hubs (Radar=0, Chart=1, Wallets=2, Intel=3) + Alerts(4) & Guide(5)
+    // Verify all primary hubs (0..3) + Alerts(4) & Guide(5)
     vm.setNavIndex(0)
     assertEquals(0, vm.currentNavIndex.value)
-    for (sub in 0..3) {
-      vm.setFeedSubTab(sub)
-      assertEquals(sub, vm.feedSubTab.value)
-    }
 
-    // Hub 1: Spot Chart (all 4 venues + all timeframes + fullscreen flag)
+    // Hub 1: Trade / Chart fullscreen toggle & auto-exit on navigation
     vm.setNavIndex(1)
     assertEquals(1, vm.currentNavIndex.value)
-    for (venue in com.example.data.model.ExchangeType.entries) {
-      vm.setChartExchange(venue)
-      assertEquals(venue, vm.selectedChartExchange.value)
-    }
-    for (tf in com.example.ui.components.ChartTimeframe.entries) {
-      vm.setChartTimeframe(tf.label)
-      assertEquals(tf.label, vm.selectedChartTimeframe.value)
-    }
     vm.setChartFullScreen(true)
     org.junit.Assert.assertTrue(vm.isChartFullScreen.value)
     vm.setChartFullScreen(false)
     org.junit.Assert.assertFalse(vm.isChartFullScreen.value)
-    // Entering fullscreen on Chart hub and switching to Wallets hub automatically resets fullscreen chrome
     vm.setChartFullScreen(true)
     org.junit.Assert.assertTrue(vm.isChartFullScreen.value)
 
-    // Hub 2: Wallets (Live Tracker=0, Watchlist=1 + Staking Pool Leaderboard)
+    // Hub 2: Wallets / Address Book
     vm.setNavIndex(2)
     org.junit.Assert.assertFalse("Navigating away from Chart hub must exit chart fullscreen", vm.isChartFullScreen.value)
     assertEquals(2, vm.currentNavIndex.value)
@@ -927,7 +738,7 @@ class ExampleRobolectricTest {
       assertEquals(tab, vm.walletsHubSubTab.value)
     }
 
-    // Hub 3: Intel (Analytics=0 across sections 0..3, Forecast=1, Roadmap=2)
+    // Hub 3: Delegate / Pools / Roadmap
     vm.setNavIndex(3)
     assertEquals(3, vm.currentNavIndex.value)
     for (tab in 0..2) {
@@ -945,79 +756,10 @@ class ExampleRobolectricTest {
     assertEquals(4, vm.currentNavIndex.value)
     vm.setNavIndex(5)
     assertEquals(5, vm.currentNavIndex.value)
-    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-    vm.closeForTest()
-  }
 
-  @Test
-  fun verifyNativeCanvasHeikinAshiAndMaEma20To200Deselection() {
-    // 1. Verify ExchangeType entries map to on-chain DEX symbols (zero CEX branding)
-    assertEquals("ML/BTC \u2022 On-Chain DEX", com.example.data.model.ExchangeType.MINTLAYER_DEX.spotPairSymbol())
-    assertEquals("ML \u2022 On-Chain DEX", com.example.data.model.ExchangeType.GATE_IO.spotPairSymbol())
-
-    // 2. Verify 240-bar warmup computes valid MA 20/50/100/200 and EMA 20/50/100/200 series
-    val candles = buildTradingViewCandles(
-      basePrice = 0.01485,
-      sparkline = listOf(0.0142, 0.0144, 0.0147, 0.01485),
-      timeframe = ChartTimeframe.M15,
-      exchange = com.example.data.model.ExchangeType.GATE_IO,
-      volume24hUsd = 250_000.0
-    )
-    org.junit.Assert.assertTrue("Expected >= 220 warmed-up bars for MA200/EMA200", candles.size >= 220)
-    val latest = candles.last()
-    org.junit.Assert.assertTrue(latest.sma20 > 0.0 && latest.sma50 > 0.0 && latest.sma100 > 0.0 && latest.sma200 > 0.0)
-    org.junit.Assert.assertTrue(latest.ema20 > 0.0 && latest.ema50 > 0.0 && latest.ema100 > 0.0 && latest.ema200 > 0.0)
-
-    // 3. Verify Heikin Ashi bar math invariants
-    val haBars = computeHeikinAshiBars(candles)
-    assertEquals(candles.size, haBars.size)
-    haBars.forEach { bar ->
-      org.junit.Assert.assertTrue(bar.high >= kotlin.math.max(bar.open, bar.close) - 1e-10)
-      org.junit.Assert.assertTrue(bar.low <= kotlin.math.min(bar.open, bar.close) + 1e-10)
-    }
-
-    // 4. Verify every MA 20/50/100/200 and EMA 20/50/100/200 study toggles ON and OFF cleanly down to emptySet()
-    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
-    val vm = com.example.ui.viewmodel.MintlayerSurveillanceViewModel(app)
-    assertEquals(setOf("MA20", "MA50", "VOL", "MACD"), vm.activeChartIndicators.value)
-
-    // Deselect initial defaults individually
-    vm.toggleChartIndicator("MA20")
-    vm.toggleChartIndicator("MA50")
-    vm.toggleChartIndicator("VOL")
-    vm.toggleChartIndicator("MACD")
-    assertEquals(emptySet<String>(), vm.activeChartIndicators.value)
-
-    val allMovingAverageKeys = listOf("MA20", "MA50", "MA100", "MA200", "EMA20", "EMA50", "EMA100", "EMA200")
-    allMovingAverageKeys.forEach { key ->
-      vm.toggleChartIndicator(key)
-      org.junit.Assert.assertTrue("$key should be active after selecting", key in vm.activeChartIndicators.value)
-    }
-    assertEquals(allMovingAverageKeys.toSet(), vm.activeChartIndicators.value)
-
-    allMovingAverageKeys.forEach { key ->
-      vm.toggleChartIndicator(key)
-      org.junit.Assert.assertFalse("$key should be deselected cleanly", key in vm.activeChartIndicators.value)
-    }
-    assertEquals(emptySet<String>(), vm.activeChartIndicators.value)
-
-    // 5. Verify isRobolectricUnitTest() triggers in local JVM Robolectric test environment
+    // Verify isRobolectricUnitTest() triggers in local JVM Robolectric test environment
     org.junit.Assert.assertTrue(com.example.ui.components.isRobolectricUnitTest())
-    vm.closeForTest()
-  }
-
-  @Test
-  fun verifyRadarFiltersResetCleanly() {
-    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
-    val vm = com.example.ui.viewmodel.MintlayerSurveillanceViewModel(app)
-
-    vm.setFilterWalletLabel(com.example.data.model.WalletLabelType.EXCHANGE_WALLET)
-    vm.setMinAmountFilter(25_000.0)
-    assertEquals(com.example.data.model.WalletLabelType.EXCHANGE_WALLET, vm.filters.value.selectedWalletLabel)
-    assertEquals(25_000.0, vm.filters.value.minAmountMl, 0.01)
-    vm.resetFilters()
-    org.junit.Assert.assertNull(vm.filters.value.selectedWalletLabel)
-    assertEquals(0.0, vm.filters.value.minAmountMl, 0.01)
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
     vm.closeForTest()
   }
 
@@ -1046,10 +788,7 @@ class ExampleRobolectricTest {
         repository.detectMainnetCounterpartyExchange("mtc1qselfcustodystakingwhale000000000003", 250_000.0)
       )
 
-      // 2. Fabricated exchange address map is empty so no arbitrary Mainnet UTXO tx is misattributed to a CEX
-      org.junit.Assert.assertTrue(com.example.data.repository.MintlayerRepository.KNOWN_EXCHANGE_WALLETS.isEmpty())
-
-      // 3. Persisted snapshot cache uses schema v7 to invalidate legacy contaminated snapshots
+      // 2. Persisted snapshot cache uses schema v7 to invalidate legacy contaminated snapshots
       assertEquals(
         "mintlayer_verified_wallet_snapshots_v3",
         com.example.ui.viewmodel.MintlayerSurveillanceViewModel.VERIFIED_WALLET_SNAPSHOTS_PREFS

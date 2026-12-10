@@ -15,8 +15,6 @@ import com.example.data.model.TradeType
 import com.example.data.remote.MintlayerApiV2Client
 import com.example.data.remote.VenueDiscoveryEngine
 import com.example.data.repository.MintlayerRepository
-import com.example.ui.components.ChartTimeframe
-import com.example.ui.components.buildTradingViewCandles
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -206,61 +204,6 @@ class OnChainDexMempoolAndClusterTest {
         )
         assertNotNull(nativeDexFill.orderIdBech32)
         assertTrue(nativeDexFill.orderIdBech32!!.startsWith("mordr1"))
-    }
-
-    @Test
-    fun `onChainChartCandlesUseSettledDexAndHtlcVolumeBarsOnly`() {
-        val nowMs = 1_796_200_000_000L
-        val tf = ChartTimeframe.M15
-        val latestBucket = tf.bucketStartMillis(nowMs)
-        val prevBucket = latestBucket - tf.stepMillis
-
-        val settledFills = listOf(
-            Trade(
-                id = "dex_fill_1",
-                timestamp = latestBucket + 10_000L,
-                exchange = ExchangeType.MINTLAYER_DEX,
-                type = TradeType.BUY,
-                price = 0.0026,
-                amount = 12_500.0,
-                totalUsd = 32.5,
-                makerTakerWallet = "mtc1qxc5qudf8t635z8dfdunh563j4qmm2jqhy8c098y",
-                txHash = "mordr1fill1",
-                network = NetworkType.MAINNET,
-                dexOrBridgeVenue = DexAndBridgeVenue.NATIVE_DEX,
-                orderIdBech32 = "mordr14fcz8nnflc33dv2yzm5ytymu24yynnd4gyw3vgf0v9tp2ay9ga6qztejud"
-            ),
-            Trade(
-                id = "htlc_fill_1",
-                timestamp = prevBucket + 5_000L,
-                exchange = ExchangeType.MINTLAYER_DEX,
-                type = TradeType.SELL,
-                price = 0.0025,
-                amount = 7_500.0,
-                totalUsd = 18.75,
-                makerTakerWallet = "mtc1qxc5qudf8t635z8dfdunh563j4qmm2jqhy8c098y",
-                txHash = "htlcfill1",
-                network = NetworkType.MAINNET,
-                dexOrBridgeVenue = DexAndBridgeVenue.RIOSWAP_HTLC
-            )
-        )
-
-        val candles = buildTradingViewCandles(
-            basePrice = 0.0026,
-            sparkline = listOf(0.0024, 0.0025, 0.0026),
-            timeframe = tf,
-            exchange = ExchangeType.MINTLAYER_DEX,
-            volume24hUsd = 0.0,
-            nowMillis = nowMs,
-            onChainTrades = settledFills
-        )
-
-        val latestBar = candles.first { it.timestamp == latestBucket }
-        val prevBar = candles.first { it.timestamp == prevBucket }
-        val quietBar = candles.first { it.timestamp == prevBucket - tf.stepMillis }
-        assertEquals(12_500.0, latestBar.volumeMl, 0.01)
-        assertEquals(7_500.0, prevBar.volumeMl, 0.01)
-        assertEquals("Quiet on-chain buckets must have 0.0 volume (zero synthetic CEX fill)", 0.0, quietBar.volumeMl, 0.001)
     }
 
     @Test

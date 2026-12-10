@@ -231,18 +231,14 @@ val BorderSubtle: Color get() = ActiveVisualThemeState.palette.borderSubtle
 
 // Brand & Financial Signal Tokens
 val NeonCyan: Color get() = ActiveVisualThemeState.palette.primaryAccent
-val NeonCyanSubdued: Color get() = ActiveVisualThemeState.palette.primarySubdued
 val OnAccentPrimary: Color get() = ActiveVisualThemeState.palette.onPrimaryAccent
 
 val MintlayerGreen: Color get() = ActiveVisualThemeState.palette.positiveGreen
-val MintlayerGreenSubdued: Color get() = ActiveVisualThemeState.palette.positiveSubdued
 val OnAccentSecondary: Color get() = ActiveVisualThemeState.palette.onPositiveGreen
 
 val FieryRed: Color get() = ActiveVisualThemeState.palette.negativeRed
-val FieryRedSubdued: Color get() = ActiveVisualThemeState.palette.negativeSubdued
 
 val WhaleGold: Color get() = ActiveVisualThemeState.palette.warningGold
-val WhaleGoldSubdued: Color get() = ActiveVisualThemeState.palette.warningSubdued
 val OnAccentWarning: Color get() = ActiveVisualThemeState.palette.onWarningGold
 
 val PurpleAccent: Color get() = ActiveVisualThemeState.palette.purpleAccent
@@ -260,11 +256,9 @@ val AppThemeChipCornerRadius: Dp get() = ActiveVisualThemeState.geometry.chipCor
 val AppThemeNavPillCornerRadius: Dp get() = ActiveVisualThemeState.geometry.navPillCorner
 val AppThemeDialogCornerRadius: Dp get() = ActiveVisualThemeState.geometry.dialogCorner
 val AppThemeBorderWidth: Dp get() = ActiveVisualThemeState.geometry.borderWidth
-val AppThemeShadowElevation: Dp get() = ActiveVisualThemeState.tactile.shadowElevation
 
 val AppThemeCardShape: RoundedCornerShape get() = RoundedCornerShape(AppThemeCardCornerRadius)
 val AppThemeFlushCardShape: androidx.compose.ui.graphics.Shape = androidx.compose.ui.graphics.RectangleShape
 val AppThemeSubCardShape: RoundedCornerShape get() = RoundedCornerShape(AppThemeSubCardCornerRadius)
 val AppThemeChipShape: RoundedCornerShape get() = RoundedCornerShape(AppThemeChipCornerRadius)
 val AppThemeNavPillShape: RoundedCornerShape get() = RoundedCornerShape(AppThemeNavPillCornerRadius)
-val AppThemeDialogShape: RoundedCornerShape get() = RoundedCornerShape(AppThemeDialogCornerRadius)

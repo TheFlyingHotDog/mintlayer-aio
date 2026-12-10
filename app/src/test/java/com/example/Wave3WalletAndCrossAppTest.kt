@@ -216,8 +216,13 @@ class Wave3WalletAndCrossAppTest {
                 MintlayerStakingMath.computeEffectiveYieldEfficiencyRatio(40_000.0, 599_990.8)
         )
 
-        // Backwards-compatible 2/4-arg APY preserved, while 6-arg oversaturated pool scales down proportionally
-        assertEquals(20.2, MintlayerStakingMath.computePoolEffectiveApyPercent(0.0, 0.0), 1e-6)
+        // Year-3 default era (113 ML/block, 200M ML fallback stake) -> 14.8482% base APY, while oversaturated pool dilutes proportionally
+        assertEquals(
+            MintlayerStakingMath.GROSS_PROTOCOL_BASE_APY_PCT,
+            MintlayerStakingMath.computePoolEffectiveApyPercent(0.0, 0.0),
+            1e-6
+        )
+        assertEquals(14.8482, MintlayerStakingMath.computePoolEffectiveApyPercent(0.0, 0.0), 1e-4)
         val atCapApy = MintlayerStakingMath.computePoolEffectiveApyPercent(
             marginPercent = 0.0,
             costPerBlockMl = 0.0,

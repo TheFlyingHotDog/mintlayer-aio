@@ -1140,6 +1140,9 @@ object NativeMintlayerCryptoEngine : MintlayerCryptoEngine {
     ): ParsedPartiallySignedDecommission {
         val cleanHex = stripSingleHexPrefix(unsignedPtxHex)
         require(cleanHex.length >= 20) { "Unsigned decommission hex is too short." }
+        require(cleanHex.length <= MAX_COLD_DECOMMISSION_PTX_BYTES * 2) {
+            "Unsigned decommission payload exceeds maximum allowed size ($MAX_COLD_DECOMMISSION_PTX_BYTES bytes)."
+        }
         val ptxBytes = hexToBytes(cleanHex)
         require(ptxBytes.isNotEmpty() && (ptxBytes[0].toInt() and 0xFF) == 0x40) {
             "Expected PartiallySignedTransaction::V1 hex starting with 0x40."
@@ -1157,16 +1160,58 @@ object NativeMintlayerCryptoEngine : MintlayerCryptoEngine {
         val parsedOutputs = validated.outputs
         val totalCoinOut = validated.totalCoinOutAtoms
 
-        // Locate exact SCALE Transaction boundary via Rust strict Transaction::decode_all
+        // Locate exact SCALE Transaction boundary via structural witness-vector prefix filtering
+        // before calling Rust Transaction::decode_all (O(1) FFI calls on valid PTXs instead of O(N^2)).
+        val compactNumInputs = encodeScaleCompactInt(numInputs)
+        val unsignedWitnessPrefix = ByteArray(compactNumInputs.size + numInputs + compactNumInputs.size).also { buf ->
+            System.arraycopy(compactNumInputs, 0, buf, 0, compactNumInputs.size)
+            // bytes [compactNumInputs.size .. compactNumInputs.size + numInputs - 1] remain 0x00 (Option::None)
+            System.arraycopy(compactNumInputs, 0, buf, compactNumInputs.size + numInputs, compactNumInputs.size)
+        }
+        val maxTxEnd = minOf(ptxBytes.size, 1 + MAX_COLD_DECOMMISSION_TX_BYTES)
+
+        fun matchesPatternAt(offset: Int, pattern: ByteArray): Boolean {
+            if (offset < 0 || offset + pattern.size > ptxBytes.size) return false
+            for (i in pattern.indices) {
+                if (ptxBytes[offset + i] != pattern[i]) return false
+            }
+            return true
+        }
+
         var txEnd = -1
         var txId = ""
-        for (candidateEnd in 2..ptxBytes.size) {
+        var ffiProbes = 0
+
+        // Fast pass: candidate offsets immediately followed by an unsigned witness vector + input_utxos length
+        val fastLimit = minOf(maxTxEnd, ptxBytes.size - unsignedWitnessPrefix.size)
+        for (candidateEnd in 2..fastLimit) {
+            if (!matchesPatternAt(candidateEnd, unsignedWitnessPrefix)) continue
+            if (ffiProbes >= MAX_TX_BOUNDARY_FFI_PROBES) break
+            ffiProbes++
             val slice = ptxBytes.copyOfRange(1, candidateEnd)
             val idRes = runCatching { getTransactionId(slice, true) }.getOrNull()
             if (!idRes.isNullOrBlank()) {
                 txEnd = candidateEnd
                 txId = idRes.lowercase()
                 break
+            }
+        }
+
+        // Fallback pass (e.g., already-signed witness rejection vectors where witness[i] != 0x00)
+        if (txEnd <= 1) {
+            val fallbackLimit = minOf(maxTxEnd, ptxBytes.size - compactNumInputs.size)
+            for (candidateEnd in 2..fallbackLimit) {
+                if (!matchesPatternAt(candidateEnd, compactNumInputs)) continue
+                if (matchesPatternAt(candidateEnd, unsignedWitnessPrefix)) continue
+                if (ffiProbes >= MAX_TX_BOUNDARY_FFI_PROBES * 2) break
+                ffiProbes++
+                val slice = ptxBytes.copyOfRange(1, candidateEnd)
+                val idRes = runCatching { getTransactionId(slice, true) }.getOrNull()
+                if (!idRes.isNullOrBlank()) {
+                    txEnd = candidateEnd
+                    txId = idRes.lowercase()
+                    break
+                }
             }
         }
         require(txEnd > 1) { "Unable to locate exact SCALE Transaction boundary in PartiallySignedTransaction." }
@@ -1478,9 +1523,11 @@ object NativeMintlayerCryptoEngine : MintlayerCryptoEngine {
         val forbiddenKeys = setOf(
             "Account",
             "AccountCommand",
+            "OrderAccountCommand",
             "WithdrawFromDelegation",
             "FillOrder",
             "ConcludeOrder",
+            "FreezeOrder",
             "MintTokens",
             "UnmintTokens",
             "LockTokenSupply",
@@ -1939,6 +1986,10 @@ object NativeMintlayerCryptoEngine : MintlayerCryptoEngine {
             )
         }
     }
+
+    private const val MAX_COLD_DECOMMISSION_PTX_BYTES = 16_384
+    private const val MAX_COLD_DECOMMISSION_TX_BYTES = 2_048
+    private const val MAX_TX_BOUNDARY_FFI_PROBES = 64
 
     internal fun stripSingleHexPrefix(hex: String): String {
         val trimmed = hex.trim()

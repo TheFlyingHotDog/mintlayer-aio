@@ -11,6 +11,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import javax.crypto.Cipher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -93,7 +94,8 @@ data class PreparedHtlcTransactionPlan(
  */
 class MintlayerHtlcSwapEngine(
     private val cryptoEngine: MintlayerCryptoEngine = NativeMintlayerCryptoEngine,
-    private val apiClient: MintlayerApiV2Client? = null
+    private val apiClient: MintlayerApiV2Client? = null,
+    val pendingSpentTracker: PendingSpentUtxoTracker? = null
 ) {
 
     suspend fun prepareInitiateHtlc(
@@ -181,10 +183,12 @@ class MintlayerHtlcSwapEngine(
             refundTimelockBlocks = refundTimelockBlocks
         )
 
+        val availableHtlcUtxos = pendingSpentTracker?.filterUnspentMl(accountId, snapshot.spendableUtxos)
+            ?: snapshot.spendableUtxos
         val selectedTokens = ArrayList<SpendableUtxoInputSpec>()
         var tokenSum = BigInteger.ZERO
         if (!isNativeMl) {
-            val tokenUtxos = snapshot.spendableUtxos
+            val tokenUtxos = availableHtlcUtxos
                 .filter {
                     !it.isUntransferredIssueNft &&
                         it.tokenId.equals(cleanTokenId, ignoreCase = true) &&
@@ -202,7 +206,7 @@ class MintlayerHtlcSwapEngine(
         }
         val tokenChange = if (!isNativeMl) (tokenSum - amountAtoms).max(BigInteger.ZERO) else BigInteger.ZERO
 
-        val coinUtxos = snapshot.spendableUtxos
+        val coinUtxos = availableHtlcUtxos
             .filter { it.tokenId.isNullOrBlank() && it.coinAtoms > BigInteger.ZERO }
             .sortedByDescending { it.coinAtoms }
         val mlNeededForLock = if (isNativeMl) amountAtoms else BigInteger.ZERO
@@ -429,7 +433,9 @@ class MintlayerHtlcSwapEngine(
         }
 
         if (!isNativeMl || htlc.amountAtoms <= feeAtoms) {
-            val coinUtxos = snapshot.spendableUtxos
+            val availableSpendUtxos = pendingSpentTracker?.filterUnspentMl(accountId, snapshot.spendableUtxos)
+                ?: snapshot.spendableUtxos
+            val coinUtxos = availableSpendUtxos
                 .filter { it.tokenId.isNullOrBlank() && it.coinAtoms > BigInteger.ZERO }
                 .sortedByDescending { it.coinAtoms }
             for (u in coinUtxos) {
@@ -522,7 +528,8 @@ class MintlayerHtlcSwapEngine(
     suspend fun signAndBroadcast(
         vaultManager: WalletVaultManager,
         plan: PreparedHtlcTransactionPlan,
-        persistenceStore: HtlcSwapPersistenceStore? = null
+        persistenceStore: HtlcSwapPersistenceStore? = null,
+        unlockedCipher: Cipher? = null
     ): Result<BroadcastTransactionOutcome> = withContext(Dispatchers.IO) {
         val client = apiClient
             ?: return@withContext Result.failure(IllegalStateException("Mintlayer API v2 client not configured."))
@@ -530,7 +537,8 @@ class MintlayerHtlcSwapEngine(
             .onFailure { return@withContext Result.failure(it) }
 
         val signedResult = vaultManager.withDecryptedSecret(
-            expectedAccountId = plan.accountId.takeIf { it.isNotBlank() }
+            expectedAccountId = plan.accountId.takeIf { it.isNotBlank() },
+            unlockedCipher = unlockedCipher
         ) { mnemonic, passphrase ->
             val spendIn = plan.htlcSpendInput
             if (spendIn == null) {
@@ -603,6 +611,23 @@ class MintlayerHtlcSwapEngine(
         }
 
         val effectiveTxId = broadcastTxId.ifBlank { signedResult.txId }
+        pendingSpentTracker?.let { tracker ->
+            if (plan.selectedCoinInputs.isNotEmpty()) {
+                tracker.markMlSpent(
+                    accountId = plan.accountId,
+                    inputs = plan.selectedCoinInputs,
+                    spendingTxId = effectiveTxId
+                )
+            }
+            plan.htlcSpendInput?.let { htlcIn ->
+                tracker.markSpent(
+                    chain = PendingSpentChain.MINTLAYER,
+                    accountId = plan.accountId,
+                    outpoints = listOf(PendingOutpoint(htlcIn.sourceIdHex, htlcIn.outputIndex)),
+                    spendingTxId = effectiveTxId
+                )
+            }
+        }
         if (persistenceStore != null) {
             if (persistedSwapId != null) {
                 persistenceStore.markBroadcasted(
@@ -674,7 +699,7 @@ class MintlayerHtlcSwapEngine(
     private suspend fun resolveInclusionHeight(snapshot: NonCustodialWalletSnapshot): Long {
         val tip = snapshot.chainTipHeight.takeIf { it > 0L }
             ?: apiClient?.fetchChainTipHeight()
-            ?: 700_000L
+            ?: 810_000L
         return tip + 1L
     }
 

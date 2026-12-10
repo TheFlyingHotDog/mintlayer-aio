@@ -1,8 +1,5 @@
 package com.example.ui.components
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -42,12 +39,9 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WifiFind
-import com.example.data.model.MintlayerNetwork
-import com.example.wallet.BiometricAuthHelper
-import com.example.wallet.DecodedColdDecommissionRequest
-import com.example.wallet.NativeMintlayerCryptoEngine
-import java.math.BigInteger
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -56,6 +50,7 @@ import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -80,6 +75,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
@@ -87,9 +83,12 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.data.local.AppPrivacyAndLockStore
+import com.example.MainActivity
+import com.example.data.model.MintlayerNetwork
 import com.example.poolops.DiscoveredPoolOpsNode
 import com.example.poolops.ParsedColdDecommissionUri
+import com.example.poolops.PoolOpsColdDecommissionUriParser
+import com.example.poolops.PoolOpsCoreUpgradeReadiness
 import com.example.poolops.PoolOpsHealthSnapshot
 import com.example.poolops.PoolOpsLanDiscovery
 import com.example.poolops.PoolOpsNodeStatus
@@ -98,7 +97,6 @@ import com.example.poolops.PoolOpsPairingUriParser
 import com.example.poolops.PoolOpsPoolSnapshot
 import com.example.poolops.PoolOpsSseEvent
 import com.example.poolops.PoolOpsTransportGuard
-import kotlinx.coroutines.launch
 import com.example.ui.theme.AppThemeFlushCardShape
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
@@ -116,7 +114,17 @@ import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WhaleGold
 import com.example.ui.theme.appThemeTactileSurface
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
+import com.example.wallet.DecodedColdDecommissionRequest
+import com.example.wallet.NativeMintlayerCryptoEngine
+import com.example.wallet.PoolOperatorWalletRole
+import com.example.wallet.PreparedVaultDecryptCipher
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.math.BigInteger
 import java.util.Locale
+import javax.crypto.Cipher
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -396,44 +404,161 @@ fun PoolOpsMonitorHost(
                     )
                 }
 
-                // Core v1.5.0 / block 806,500 upgrade readiness indicator (forward-compatible)
+                // Core v1.5.x / block 806,500 upgrade readiness & compatibility banner (never silently hides v1.6.0/prerelease/skew alerts)
                 val readiness = h?.upgradeReadiness
-                if (readiness != null && (readiness.upgradeRequired || readiness.warningMessage.isNotBlank())) {
-                    val accent = if (readiness.upgradeRequired) FieryRed else MintlayerGreen
-                    val blocksRemText = readiness.blocksRemaining?.let { rem ->
-                        if (rem > 0L) " • ${String.format(Locale.US, "%,d", rem)} blocks until #${String.format(Locale.US, "%,d", readiness.consensusForkHeight)}"
-                        else " • Consensus height #${String.format(Locale.US, "%,d", readiness.consensusForkHeight)} active"
-                    }.orEmpty()
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(accent.copy(alpha = 0.12f))
-                            .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(7.dp))
-                            .padding(8.dp)
-                            .testTag("poolops_core_upgrade_readiness_banner"),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = "${readiness.statusLabel}$blocksRemText",
-                            color = accent,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Black,
-                            fontSize = 11.sp,
-                            softWrap = true
-                        )
-                        val detailMsg = readiness.warningMessage.ifBlank {
-                            if (readiness.upgradeRequired) {
-                                "Upgrade node daemon to Mintlayer Core v${readiness.targetVersion} before Mainnet block #${String.format(Locale.US, "%,d", readiness.consensusForkHeight)}."
-                            } else ""
+                if (readiness != null) {
+                    val cleanTargetVer = PoolOpsCoreUpgradeReadiness.normalizeTargetVersion(readiness.targetVersion)
+                    val isBlockedCompat = readiness.compatibilityStatus in setOf(
+                        PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UPGRADE_REQUIRED,
+                        PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UNSUPPORTED_NEWER,
+                        PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_PRERELEASE_BLOCKED
+                    )
+                    val isCriticalReadiness = readiness.upgradeRequired ||
+                        readiness.requiresPoolOpsUpdate ||
+                        readiness.daemonVersionSkewCritical ||
+                        isBlockedCompat
+                    val shouldShowReadinessBanner = isCriticalReadiness ||
+                        readiness.daemonVersionSkew ||
+                        readiness.warningMessage.isNotBlank() ||
+                        readiness.headline.isNotBlank()
+                    if (shouldShowReadinessBanner) {
+                        val accent = when {
+                            isCriticalReadiness -> FieryRed
+                            readiness.daemonVersionSkew -> WhaleGold
+                            else -> MintlayerGreen
                         }
-                        if (detailMsg.isNotBlank()) {
+                        val blocksRemText = readiness.blocksRemaining?.let { rem ->
+                            if (rem > 0L) " • ${String.format(Locale.US, "%,d", rem)} blocks until #${String.format(Locale.US, "%,d", readiness.consensusForkHeight)}"
+                            else " • Consensus height #${String.format(Locale.US, "%,d", readiness.consensusForkHeight)} active"
+                        }.orEmpty()
+                        val titlePrefix = readiness.statusLabel.ifBlank {
+                            if (isCriticalReadiness) "Core v$cleanTargetVer Action Required"
+                            else "Core v$cleanTargetVer Ready"
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(accent.copy(alpha = 0.12f))
+                                .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(7.dp))
+                                .padding(8.dp)
+                                .testTag("poolops_core_upgrade_readiness_banner"),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
                             Text(
-                                text = detailMsg,
-                                color = TextSecondary,
+                                text = "$titlePrefix$blocksRemText",
+                                color = accent,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Black,
                                 fontSize = 11.sp,
                                 softWrap = true
                             )
+                            if (readiness.headline.isNotBlank()) {
+                                Text(
+                                    text = readiness.headline,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.5.sp,
+                                    softWrap = true,
+                                    modifier = Modifier.testTag("poolops_core_readiness_headline")
+                                )
+                            }
+                            val rangeAndFlags = buildList {
+                                if (readiness.supportedCoreRange.isNotBlank()) {
+                                    add("Supported: ${readiness.supportedCoreRange}")
+                                }
+                                if (readiness.requiresPoolOpsUpdate) {
+                                    add("ML-PoolOps update required")
+                                }
+                                if (readiness.daemonVersionSkewCritical) {
+                                    add("Critical daemon version skew")
+                                } else if (readiness.daemonVersionSkew) {
+                                    add("Daemon version skew")
+                                }
+                            }.joinToString(" • ")
+                            if (rangeAndFlags.isNotBlank()) {
+                                Text(
+                                    text = rangeAndFlags,
+                                    color = if (isCriticalReadiness) accent else TextSecondary,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontSize = 10.5.sp,
+                                    softWrap = true,
+                                    modifier = Modifier.testTag("poolops_core_readiness_range")
+                                )
+                            }
+                            val detailMsg = readiness.warningMessage.ifBlank {
+                                when {
+                                    readiness.requiresPoolOpsUpdate ->
+                                        "Update ML-PoolOps Desktop to support this Mintlayer Core release (supported range: ${readiness.supportedCoreRange.ifBlank { "Core v$cleanTargetVer" }})."
+                                    readiness.daemonVersionSkewCritical ->
+                                        "node-daemon and wallet-rpc-daemon versions are mismatched across a critical boundary. Update both binaries together."
+                                    readiness.compatibilityStatus == PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_PRERELEASE_BLOCKED ->
+                                        "Pre-release Mintlayer Core builds are blocked on Mainnet. Install a stable Core v$cleanTargetVer release."
+                                    readiness.upgradeRequired ->
+                                        "Upgrade node daemon to Mintlayer Core v$cleanTargetVer before Mainnet block #${String.format(Locale.US, "%,d", readiness.consensusForkHeight)}."
+                                    else -> ""
+                                }
+                            }
+                            if (detailMsg.isNotBlank()) {
+                                Text(
+                                    text = detailMsg,
+                                    color = TextSecondary,
+                                    fontSize = 11.sp,
+                                    softWrap = true
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Live ML-PoolOps Telemetry Anomalies
+                val telemetryAnomalies = h?.telemetry?.anomalies.orEmpty()
+                if (telemetryAnomalies.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("poolops_telemetry_anomalies_section"),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = "FLEET ANOMALIES (${telemetryAnomalies.size})",
+                            color = FieryRed,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 11.sp
+                        )
+                        telemetryAnomalies.take(4).forEach { anomaly ->
+                            val anomAccent = when (anomaly.severity.trim().lowercase(Locale.US)) {
+                                "critical", "error" -> FieryRed
+                                "warning", "warn", "high" -> WhaleGold
+                                else -> NeonCyan
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(anomAccent.copy(alpha = 0.1f))
+                                    .border(1.dp, anomAccent.copy(alpha = 0.5f), RoundedCornerShape(7.dp))
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "[${anomaly.severity.ifBlank { "WARN" }.uppercase(Locale.US)}] ${anomaly.title.ifBlank { "PoolOps Anomaly" }}",
+                                    color = anomAccent,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    softWrap = true
+                                )
+                                if (anomaly.detail.isNotBlank()) {
+                                    Text(
+                                        text = anomaly.detail,
+                                        color = TextSecondary,
+                                        fontSize = 11.sp,
+                                        softWrap = true
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -600,6 +725,10 @@ fun PoolOpsMonitorHost(
                         Toast.makeText(context, err.message ?: "Code pairing failed", Toast.LENGTH_LONG).show()
                     }
                 }
+            },
+            onColdDecommissionQrScanned = { scannedUri ->
+                showPairingDialog = false
+                viewModel.receivePoolOpsColdDecommissionDeepLink(scannedUri, fromExternalOrigin = false)
             }
         )
     }
@@ -777,6 +906,10 @@ fun PoolOpsGlobalDialogsHost(
                         Toast.makeText(context, err.message ?: "Code pairing failed", Toast.LENGTH_LONG).show()
                     }
                 }
+            },
+            onColdDecommissionQrScanned = { scannedUri ->
+                viewModel.clearPendingPoolOpsPairUri()
+                viewModel.receivePoolOpsColdDecommissionDeepLink(scannedUri, fromExternalOrigin = false)
             }
         )
     }
@@ -785,8 +918,29 @@ fun PoolOpsGlobalDialogsHost(
         val coldProfile by viewModel.coldDecommWalletState.collectAsState()
         val req = pendingColdDecomm!!
         val primaryColdAddr = coldProfile.profile?.primaryReceiveAddress.orEmpty()
-        val ownedColdAddresses = remember(primaryColdAddr, coldProfile.profile?.accountPubKeyHex) {
-            viewModel.getColdDecommissionVaultOwnedAddresses()
+        val coldAccountPubKeyHex = coldProfile.profile?.accountPubKeyHex.orEmpty()
+        var ownedColdAddresses by remember(primaryColdAddr, coldAccountPubKeyHex) {
+            mutableStateOf(
+                if (primaryColdAddr.isNotBlank()) setOf(primaryColdAddr) else emptySet()
+            )
+        }
+        var isDerivingColdVaultAddresses by remember(primaryColdAddr, coldAccountPubKeyHex) {
+            mutableStateOf(primaryColdAddr.isNotBlank())
+        }
+        LaunchedEffect(primaryColdAddr, coldAccountPubKeyHex) {
+            if (primaryColdAddr.isBlank()) {
+                ownedColdAddresses = emptySet()
+                isDerivingColdVaultAddresses = false
+                return@LaunchedEffect
+            }
+            isDerivingColdVaultAddresses = true
+            try {
+                ownedColdAddresses = withContext(Dispatchers.Default) {
+                    viewModel.getColdDecommissionVaultOwnedAddresses()
+                }
+            } finally {
+                isDerivingColdVaultAddresses = false
+            }
         }
         ColdDecommissionReturnDialog(
             request = req,
@@ -799,22 +953,64 @@ fun PoolOpsGlobalDialogsHost(
             onSignWithColdVault = { updatedRequest, directMainnet, onDone ->
                 viewModel.signAndBroadcastColdDecommissionWithVault(
                     request = updatedRequest,
-                    broadcastDirectToMainnet = directMainnet
-                ) { res ->
-                    onDone()
-                    res.onSuccess { msg ->
-                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                    }.onFailure { err ->
-                        Toast.makeText(context, err.message ?: "Cold-vault signing failed", Toast.LENGTH_LONG).show()
+                    broadcastDirectToMainnet = directMainnet,
+                    onResult = { res ->
+                        onDone()
+                        res.onSuccess { msg ->
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        }.onFailure { err ->
+                            Toast.makeText(context, err.message ?: "Cold-vault signing failed", Toast.LENGTH_LONG).show()
+                        }
                     }
-                }
+                )
             },
             onBroadcastSigned = { signedHex, nonce, onDone ->
                 viewModel.submitSignedColdDecommissionToPoolOps(
                     signedTxHex = signedHex,
                     callbackUrlOverride = req.callbackUrl,
                     expectedPoolId = req.poolId,
-                    broadcastNonce = nonce
+                    broadcastNonce = nonce,
+                    externalOriginConfirmed = !pendingColdDecommFromExternal
+                ) { res ->
+                    onDone()
+                    res.onSuccess { msg ->
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "Broadcast failed", Toast.LENGTH_LONG).show()
+                    }
+                }
+            },
+            inspectHexAsync = { hex -> viewModel.inspectColdDecommissionHexAsync(hex) },
+            isLoadingColdVaultAddresses = isDerivingColdVaultAddresses,
+            requiresHardwareCryptoObject = viewModel.requiresPoolOperatorCryptoObjectUnlock(PoolOperatorWalletRole.COLD_DECOMMISSION),
+            onPrepareDecryptCipher = {
+                viewModel.preparePoolOperatorDecryptCipher(PoolOperatorWalletRole.COLD_DECOMMISSION)
+            },
+            onSignWithColdVaultWithCipher = { updatedRequest, directMainnet, unlockedCipher, onDone ->
+                viewModel.signAndBroadcastColdDecommissionWithVault(
+                    request = updatedRequest,
+                    broadcastDirectToMainnet = directMainnet,
+                    onResult = { res ->
+                        onDone()
+                        res.onSuccess { msg ->
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        }.onFailure { err ->
+                            Toast.makeText(context, err.message ?: "Cold-vault signing failed", Toast.LENGTH_LONG).show()
+                        }
+                    },
+                    unlockedCipher = unlockedCipher
+                )
+            },
+            validateSignedHexLocally = { signedHex, expectedPoolId ->
+                viewModel.validateSignedColdDecommissionHexLocally(signedHex, expectedPoolId)
+            },
+            onBroadcastSignedWithRequest = { signedHex, updatedReq, extOriginConfirmed, onDone ->
+                viewModel.submitSignedColdDecommissionToPoolOps(
+                    signedTxHex = signedHex,
+                    callbackUrlOverride = updatedReq.callbackUrl,
+                    expectedPoolId = updatedReq.poolId,
+                    broadcastNonce = updatedReq.broadcastNonce,
+                    externalOriginConfirmed = extOriginConfirmed
                 ) { res ->
                     onDone()
                     res.onSuccess { msg ->
@@ -838,12 +1034,22 @@ internal fun ColdDecommissionReturnDialog(
     inspectHex: (String) -> Result<DecodedColdDecommissionRequest>,
     onDismiss: () -> Unit,
     onSignWithColdVault: (ParsedColdDecommissionUri, Boolean, () -> Unit) -> Unit,
-    onBroadcastSigned: (String, String, () -> Unit) -> Unit
+    onBroadcastSigned: (String, String, () -> Unit) -> Unit,
+    inspectHexAsync: (suspend (String) -> Result<DecodedColdDecommissionRequest>)? = null,
+    isLoadingColdVaultAddresses: Boolean = false,
+    requiresHardwareCryptoObject: Boolean = false,
+    onPrepareDecryptCipher: (() -> Result<PreparedVaultDecryptCipher>)? = null,
+    onSignWithColdVaultWithCipher: ((ParsedColdDecommissionUri, Boolean, Cipher?, () -> Unit) -> Unit)? = null,
+    validateSignedHexLocally: ((signedHex: String, expectedPoolId: String?) -> Result<String>)? = null,
+    onBroadcastSignedWithRequest: ((signedHex: String, updatedRequest: ParsedColdDecommissionUri, externalOriginConfirmed: Boolean, onDone: () -> Unit) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
     var activeRequest by remember(request) { mutableStateOf(request) }
     var unsignedHexInput by remember(request) { mutableStateOf(request.unsignedHex) }
     var signedHexInput by remember(request) { mutableStateOf("") }
+    var manualBroadcastError by remember(request) { mutableStateOf<String?>(null) }
     var showManualFallback by remember(request) { mutableStateOf(coldVaultAddress.isBlank()) }
     var directMainnetMode by remember(request, isPoolOpsPaired) {
         mutableStateOf(request.callbackUrl.isBlank() && !isPoolOpsPaired)
@@ -852,13 +1058,113 @@ internal fun ColdDecommissionReturnDialog(
     var externalOriginConfirmed by remember(request, isExternalUntrustedOrigin) {
         mutableStateOf(!isExternalUntrustedOrigin)
     }
+    var pendingQrFilePath by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
 
-    // P2-1: Enforce FLAG_SECURE unconditionally on the Cold Decommission signing modal.
+    fun applyScannedOrPastedColdInput(raw: String, fromQr: Boolean) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return
+        val parsedUri = PoolOpsColdDecommissionUriParser.parse(trimmed).getOrNull()
+        if (parsedUri != null) {
+            activeRequest = parsedUri
+            unsignedHexInput = parsedUri.unsignedHex
+            if (fromQr) {
+                Toast.makeText(
+                    context,
+                    "Scanned Cold-Decommission QR (${parsedUri.poolId.take(14)}…)",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        } else {
+            val cleanHex = trimmed.removePrefix("0x").removePrefix("0X")
+            if (fromQr && cleanHex.none { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' } && cleanHex.length >= 20) {
+                unsignedHexInput = cleanHex
+                Toast.makeText(context, "Scanned unsigned decommission hex", Toast.LENGTH_SHORT).show()
+            } else if (!fromQr) {
+                unsignedHexInput = trimmed
+            } else {
+                Toast.makeText(
+                    context,
+                    "QR code is not a valid Mintlayer cold-decommission request.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    val coldQrCameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { captured ->
+        MainActivity.setAwaitingCameraCapture(false)
+        val path = pendingQrFilePath
+        pendingQrFilePath = null
+        val file = path?.let { java.io.File(it) }
+        if (captured && file != null) {
+            scope.launch {
+                val decodedQr = try {
+                    PoolOpsLanDiscovery.decodeQrFromFileAndCleanup(file)
+                } finally {
+                    purgeTempQrCaptureFiles(context, path)
+                }
+                if (!decodedQr.isNullOrBlank()) {
+                    applyScannedOrPastedColdInput(decodedQr, fromQr = true)
+                } else {
+                    Toast.makeText(
+                        context,
+                        "Could not read Cold-Decommission QR clearly. Hold steady closer to the PC screen or paste the link.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        } else {
+            purgeTempQrCaptureFiles(context, path)
+        }
+    }
+
+    // P2-1: Enforce FLAG_SECURE unconditionally on the Cold Decommission signing modal, and purge temp QR files on genuine ON_STOP/dispose.
     SecureScreenEffect(enabled = true)
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && !MainActivity.isAwaitingCameraCapture()) {
+                purgeTempQrCaptureFiles(context, pendingQrFilePath)
+                pendingQrFilePath = null
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            MainActivity.setAwaitingCameraCapture(false)
+            purgeTempQrCaptureFiles(context, pendingQrFilePath)
+            pendingQrFilePath = null
+        }
+    }
 
-    val decodedResult = remember(unsignedHexInput) {
+    // Move native Rust FFI decoding off the Main thread to eliminate ANR on large PTX payloads.
+    var decodedResult by remember(request) { mutableStateOf<Result<DecodedColdDecommissionRequest>?>(null) }
+    var isDecodingHex by remember(request) { mutableStateOf(false) }
+
+    LaunchedEffect(unsignedHexInput) {
         val clean = unsignedHexInput.trim().removePrefix("0x").removePrefix("0X")
-        if (clean.length >= 20) inspectHex(clean) else null
+        if (clean.length < 20) {
+            decodedResult = null
+            isDecodingHex = false
+            return@LaunchedEffect
+        }
+        isDecodingHex = true
+        decodedResult = try {
+            if (inspectHexAsync != null) {
+                inspectHexAsync(clean)
+            } else {
+                withContext(Dispatchers.Default) {
+                    inspectHex(clean)
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        } finally {
+            isDecodingHex = false
+        }
     }
     val decoded = decodedResult?.getOrNull()
     val decodeError = decodedResult?.exceptionOrNull()?.message
@@ -909,7 +1215,9 @@ internal fun ColdDecommissionReturnDialog(
     val expectedSignerMatchesVault = decoded?.requiredSignerAddresses?.any {
         it.trim().lowercase(Locale.US) in ownedColdLowerSet
     } == true
-    val isFullySafeToSign = decoded != null &&
+    val isFullySafeToSign = !isDecodingHex &&
+        !isLoadingColdVaultAddresses &&
+        decoded != null &&
         coldVaultAddress.isNotBlank() &&
         !requestedOutputUntrusted &&
         singleInputSingleOutput &&
@@ -1012,14 +1320,7 @@ internal fun ColdDecommissionReturnDialog(
                     OutlinedTextField(
                         value = unsignedHexInput,
                         onValueChange = { raw ->
-                            val trimmed = raw.trim()
-                            val parsedUri = com.example.poolops.PoolOpsColdDecommissionUriParser.parse(trimmed).getOrNull()
-                            if (parsedUri != null) {
-                                activeRequest = parsedUri
-                                unsignedHexInput = parsedUri.unsignedHex
-                            } else {
-                                unsignedHexInput = trimmed
-                            }
+                            applyScannedOrPastedColdInput(raw, fromQr = false)
                         },
                         enabled = !isSubmitting,
                         label = { Text("Unsigned Decommission Hex (40…) or Deep Link", color = TextSecondary) },
@@ -1028,23 +1329,79 @@ internal fun ColdDecommissionReturnDialog(
                         colors = poolOpsFieldColors(),
                         modifier = Modifier.fillMaxWidth()
                     )
-                    TextButton(
-                        onClick = {
-                            val clip = safeReadClipboardText(context)
-                            if (!clip.isNullOrBlank()) {
-                                val parsedUri = com.example.poolops.PoolOpsColdDecommissionUriParser.parse(clip).getOrNull()
-                                if (parsedUri != null) {
-                                    activeRequest = parsedUri
-                                    unsignedHexInput = parsedUri.unsignedHex
-                                } else {
-                                    unsignedHexInput = clip
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            enabled = !isSubmitting,
+                            onClick = {
+                                runCatching {
+                                    purgeTempQrCaptureFiles(context, pendingQrFilePath)
+                                    val (file, uri) = PoolOpsLanDiscovery.createTempQrCaptureTarget(context)
+                                    pendingQrFilePath = file.absolutePath
+                                    MainActivity.setAwaitingCameraCapture(true)
+                                    coldQrCameraLauncher.launch(uri)
+                                }.onFailure { err ->
+                                    MainActivity.setAwaitingCameraCapture(false)
+                                    purgeTempQrCaptureFiles(context, pendingQrFilePath)
+                                    pendingQrFilePath = null
+                                    Toast.makeText(
+                                        context,
+                                        err.message ?: "Camera unavailable — paste the Cold-Decommission link or hex.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            },
+                            border = BorderStroke(1.dp, WhaleGold.copy(alpha = 0.7f)),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 40.dp)
+                                .testTag("cold_decomm_scan_qr_btn")
+                        ) {
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = WhaleGold, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Scan QR", color = WhaleGold, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                        }
+                        TextButton(
+                            enabled = !isSubmitting,
+                            onClick = {
+                                val clip = safeReadClipboardText(context)
+                                if (!clip.isNullOrBlank()) {
+                                    applyScannedOrPastedColdInput(clip, fromQr = false)
                                 }
                             }
+                        ) {
+                            Icon(Icons.Default.ContentPaste, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Paste Hex / Link", color = NeonCyan, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
+                    }
+                }
+
+                if (isDecodingHex || isLoadingColdVaultAddresses) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(ObsidianBackground)
+                            .border(1.dp, NeonCyan.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                            .padding(10.dp)
+                            .testTag("cold_decomm_decoding_indicator"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.ContentPaste, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Paste Unsigned Hex / Link", color = NeonCyan, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        CircularProgressIndicator(
+                            color = NeonCyan,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (isDecodingHex) "Decoding unsigned transaction on background thread…" else "Verifying Cold Decommission Vault HD addresses…",
+                            color = TextSecondary,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontSize = 11.sp
+                        )
                     }
                 }
 
@@ -1075,7 +1432,7 @@ internal fun ColdDecommissionReturnDialog(
                 }
 
                 // Decoded Verification Summary Card — anchored strictly to this phone's Cold Decommission Vault
-                if (decoded != null) {
+                if (!isDecodingHex && !isLoadingColdVaultAddresses && decoded != null) {
                     val payoutMl = MintlayerNetwork.atomsBigIntegerToDecimalMl(decoded.totalCoinOutAtoms)
                     val stakerBalMl = stakerBalanceAtoms?.let { MintlayerNetwork.atomsBigIntegerToDecimalMl(it) }
                     val feeMl = impliedFeeAtoms?.let { MintlayerNetwork.atomsBigIntegerToDecimalMl(it) }
@@ -1307,13 +1664,24 @@ internal fun ColdDecommissionReturnDialog(
                             )
                             // P1-20: Lock button BEFORE launching biometric/PIN prompt to prevent double-tap race.
                             isSubmitting = true
-                            InAppAuthPromptGuard.authenticateGuarded(
+                            InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
                                 context = context,
                                 title = "Sign Cold Pool Decommission",
                                 subtitle = "Authorize your isolated Cold Decommission Vault to sign & broadcast",
-                                onSuccess = {
-                                    onSignWithColdVault(updatedReq, directMainnetMode) {
-                                        isSubmitting = false
+                                requiresHardwareCryptoObject = requiresHardwareCryptoObject,
+                                prepareDecryptCipher = {
+                                    onPrepareDecryptCipher?.invoke()
+                                        ?: Result.failure(IllegalStateException("Hardware decryption cipher provider is not configured."))
+                                },
+                                onSuccess = { unlockedCipher ->
+                                    if (onSignWithColdVaultWithCipher != null) {
+                                        onSignWithColdVaultWithCipher(updatedReq, directMainnetMode, unlockedCipher) {
+                                            isSubmitting = false
+                                        }
+                                    } else {
+                                        onSignWithColdVault(updatedReq, directMainnetMode) {
+                                            isSubmitting = false
+                                        }
                                     }
                                 },
                                 onError = { err ->
@@ -1371,9 +1739,16 @@ internal fun ColdDecommissionReturnDialog(
                     if (unsignedHexInput.isNotBlank()) {
                         OutlinedButton(
                             onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("Unsigned Cold Decommission Hex", unsignedHexInput.trim()))
-                                Toast.makeText(context, "Copied unsigned decommission hex", Toast.LENGTH_SHORT).show()
+                                val copied = copySensitiveToClipboardSafe(
+                                    context = context,
+                                    label = "Unsigned Cold Decommission Hex",
+                                    secret = unsignedHexInput.trim()
+                                )
+                                Toast.makeText(
+                                    context,
+                                    if (copied) "Copied unsigned decommission hex (auto-clears in 45s)" else "Unable to copy unsigned hex",
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             },
                             border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.6f)),
                             modifier = Modifier.fillMaxWidth()
@@ -1385,7 +1760,10 @@ internal fun ColdDecommissionReturnDialog(
                     }
                     OutlinedTextField(
                         value = signedHexInput,
-                        onValueChange = { signedHexInput = it },
+                        onValueChange = {
+                            signedHexInput = it
+                            manualBroadcastError = null
+                        },
                         label = { Text("Signed Transaction Hex", color = TextSecondary) },
                         placeholder = { Text("Paste externally signed hex to return to ML-PoolOps...", color = TextMuted) },
                         minLines = 2,
@@ -1393,6 +1771,15 @@ internal fun ColdDecommissionReturnDialog(
                         colors = poolOpsFieldColors(),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    manualBroadcastError?.let { errText ->
+                        Text(
+                            text = errText,
+                            color = FieryRed,
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp,
+                            modifier = Modifier.testTag("cold_decomm_manual_error")
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1401,22 +1788,70 @@ internal fun ColdDecommissionReturnDialog(
                         TextButton(
                             onClick = {
                                 val clip = safeReadClipboardText(context)
-                                if (!clip.isNullOrBlank()) signedHexInput = clip
+                                if (!clip.isNullOrBlank()) {
+                                    signedHexInput = clip
+                                    manualBroadcastError = null
+                                }
                             }
                         ) {
                             Icon(Icons.Default.ContentPaste, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Paste Signed Hex", color = NeonCyan, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
                         }
+                        val canManualBroadcast = !isSubmitting &&
+                            signedHexInput.trim().length >= 20 &&
+                            (!isExternalUntrustedOrigin || externalOriginConfirmed)
                         Button(
                             onClick = {
+                                if (!canManualBroadcast) return@Button
+                                val trimmedSignedHex = signedHexInput.trim()
+                                manualBroadcastError = null
                                 isSubmitting = true
-                                onBroadcastSigned(signedHexInput.trim(), activeRequest.broadcastNonce) {
-                                    isSubmitting = false
+                                scope.launch {
+                                    val localValidation = if (validateSignedHexLocally != null) {
+                                        withContext(Dispatchers.Default) {
+                                            validateSignedHexLocally(trimmedSignedHex, expectedPoolId.ifBlank { null })
+                                        }
+                                    } else {
+                                        Result.success(trimmedSignedHex)
+                                    }
+                                    val validatedHex = localValidation.getOrElse { err ->
+                                        isSubmitting = false
+                                        val msg = err.message ?: "Signed cold-decommission hex failed local validation."
+                                        manualBroadcastError = msg
+                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                        return@launch
+                                    }
+                                    InAppAuthPromptGuard.authenticateGuarded(
+                                        context = context,
+                                        title = "Broadcast Signed Cold Decommission",
+                                        subtitle = "Authenticate to submit externally signed cold-decommission transaction",
+                                        onSuccess = {
+                                            if (onBroadcastSignedWithRequest != null) {
+                                                onBroadcastSignedWithRequest(
+                                                    validatedHex,
+                                                    activeRequest,
+                                                    externalOriginConfirmed
+                                                ) {
+                                                    isSubmitting = false
+                                                }
+                                            } else {
+                                                onBroadcastSigned(validatedHex, activeRequest.broadcastNonce) {
+                                                    isSubmitting = false
+                                                }
+                                            }
+                                        },
+                                        onError = { err ->
+                                            isSubmitting = false
+                                            manualBroadcastError = err
+                                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                        }
+                                    )
                                 }
                             },
-                            enabled = !isSubmitting && signedHexInput.trim().length >= 20,
-                            colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentPrimary)
+                            enabled = canManualBroadcast,
+                            colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentPrimary),
+                            modifier = Modifier.testTag("cold_decomm_broadcast_manual_btn")
                         ) {
                             Text("Broadcast Manual Hex", fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
                         }
@@ -1588,13 +2023,15 @@ internal fun PoolOpsPairingDialog(
         sixDigitCode: String,
         certFingerprint: String,
         onDone: () -> Unit
-    ) -> Unit
+    ) -> Unit,
+    onColdDecommissionQrScanned: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     var mode by remember { mutableStateOf(PoolOpsPairMode.QR_OR_URI) }
     var rawUri by remember(initialPairingUri) { mutableStateOf(initialPairingUri) }
+    var showPairingUriPlaintext by remember { mutableStateOf(false) }
     var externalOriginConfirmed by remember(initialPairingUri, isExternalUntrustedOrigin) {
         mutableStateOf(!isExternalUntrustedOrigin)
     }
@@ -1618,6 +2055,7 @@ internal fun PoolOpsPairingDialog(
     val qrCameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { captured ->
+        MainActivity.setAwaitingCameraCapture(false)
         isAwaitingQrCamera = false
         val path = pendingQrFilePath
         pendingQrFilePath = null
@@ -1631,8 +2069,18 @@ internal fun PoolOpsPairingDialog(
                     purgeTempQrCaptureFiles(context, path)
                 }
                 if (!decoded.isNullOrBlank()) {
-                    rawUri = decoded
-                    Toast.makeText(context, "QR code scanned!", Toast.LENGTH_SHORT).show()
+                    if (onColdDecommissionQrScanned != null && PoolOpsColdDecommissionUriParser.parse(decoded).isSuccess) {
+                        Toast.makeText(
+                            context,
+                            "Cold-Decommission QR detected — opening Cold Decommission signer…",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        onColdDecommissionQrScanned(decoded)
+                        onDismiss()
+                    } else {
+                        rawUri = decoded
+                        Toast.makeText(context, "QR code scanned!", Toast.LENGTH_SHORT).show()
+                    }
                 } else {
                     Toast.makeText(
                         context,
@@ -1686,31 +2134,35 @@ internal fun PoolOpsPairingDialog(
         )
     }
 
-    // P1-24 + P3-6: Secure PoolOps bearer token / pairing URI inputs & delete any temp QR camera
-    // photos immediately on ON_STOP / App Lock and DisposableEffect.onDispose (never leaving qr_capture_*.jpg on disk).
+    // P1-24 + P3-6: Secure PoolOps bearer token / pairing URI inputs & coordinate temp QR camera
+    // captures with MainActivity.isAwaitingCameraCapture() so App Lock does not break QR scanning
+    // while genuine ON_STOP / dispose ALWAYS purges temp QR photos unconditionally.
     SecureScreenEffect(enabled = true)
     ClearSecretsOnBackgroundEffect {
-        rawUri = ""
-        token = ""
-        sixDigitCode = ""
+        if (!MainActivity.isAwaitingCameraCapture()) {
+            rawUri = ""
+            showPairingUriPlaintext = false
+            token = ""
+            sixDigitCode = ""
+        }
     }
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                if (!isAwaitingQrCamera || AppPrivacyAndLockStore.isAppLockEnabled(context)) {
-                    purgeTempQrCaptureFiles(context, pendingQrFilePath)
-                    pendingQrFilePath = null
-                    isAwaitingQrCamera = false
-                }
+            if (event == Lifecycle.Event.ON_STOP && !MainActivity.isAwaitingCameraCapture()) {
+                purgeTempQrCaptureFiles(context, pendingQrFilePath)
+                pendingQrFilePath = null
+                isAwaitingQrCamera = false
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            MainActivity.setAwaitingCameraCapture(false)
             purgeTempQrCaptureFiles(context, pendingQrFilePath)
             pendingQrFilePath = null
             isAwaitingQrCamera = false
             rawUri = ""
+            showPairingUriPlaintext = false
             token = ""
             sixDigitCode = ""
         }
@@ -1832,8 +2284,10 @@ internal fun PoolOpsPairingDialog(
                                     val (file, uri) = PoolOpsLanDiscovery.createTempQrCaptureTarget(context)
                                     pendingQrFilePath = file.absolutePath
                                     isAwaitingQrCamera = true
+                                    MainActivity.setAwaitingCameraCapture(true)
                                     qrCameraLauncher.launch(uri)
                                 }.onFailure { err ->
+                                    MainActivity.setAwaitingCameraCapture(false)
                                     isAwaitingQrCamera = false
                                     purgeTempQrCaptureFiles(context, pendingQrFilePath)
                                     pendingQrFilePath = null
@@ -1868,6 +2322,23 @@ internal fun PoolOpsPairingDialog(
                             label = { Text("Or paste mintlayeraio://pair-poolops?v=1&…") },
                             minLines = 2,
                             maxLines = 4,
+                            visualTransformation = if (showPairingUriPlaintext) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = { showPairingUriPlaintext = !showPairingUriPlaintext },
+                                    modifier = Modifier.testTag("poolops_uri_visibility_toggle")
+                                ) {
+                                    Icon(
+                                        imageVector = if (showPairingUriPlaintext) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = if (showPairingUriPlaintext) "Hide pairing URI" else "Show pairing URI",
+                                        tint = TextMuted
+                                    )
+                                }
+                            },
                             keyboardOptions = KeyboardOptions(
                                 autoCorrectEnabled = false,
                                 keyboardType = KeyboardType.Password
@@ -1878,7 +2349,19 @@ internal fun PoolOpsPairingDialog(
                         TextButton(
                             onClick = {
                                 val clip = safeReadClipboardText(context)
-                                if (!clip.isNullOrBlank()) rawUri = clip
+                                if (!clip.isNullOrBlank()) {
+                                    if (onColdDecommissionQrScanned != null && PoolOpsColdDecommissionUriParser.parse(clip).isSuccess) {
+                                        Toast.makeText(
+                                            context,
+                                            "Cold-Decommission link detected — opening Cold Decommission signer…",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                        onColdDecommissionQrScanned(clip)
+                                        onDismiss()
+                                    } else {
+                                        rawUri = clip
+                                    }
+                                }
                             }
                         ) {
                             Icon(Icons.Default.ContentPaste, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(16.dp))

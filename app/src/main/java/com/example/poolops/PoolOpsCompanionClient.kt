@@ -277,35 +277,6 @@ class PoolOpsCompanionClient(
         }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
     }
 
-    suspend fun pushWatchlist(
-        config: PoolOpsPairingConfig,
-        bearerToken: String,
-        bundle: PoolOpsWatchlistBundle
-    ): Result<Boolean> = withContext(Dispatchers.IO) {
-        runCatching {
-            val (normalizedUrl, client) = resolveClientForEndpoint(
-                base = restClient,
-                cache = pinnedRestClients,
-                baseUrl = config.baseUrl,
-                rawCertPinSha256 = config.certFingerprintSha256
-            )
-            val url = "$normalizedUrl$API_PREFIX/watchlist/import"
-            val payload = serializeWatchlistJson(bundle).toRequestBody("application/json; charset=utf-8".toMediaType())
-            val req = buildAuthedRequest(url, bearerToken)
-                .post(payload)
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    if (resp.code == 401 || resp.code == 403 || resp.code == 429) {
-                        throw PoolOpsServerRejectedException(resp.code, "PoolOps watchlist push rejected (HTTP ${resp.code}).")
-                    }
-                    throw PoolOpsHttpStatusException(resp.code, "PoolOps watchlist push failed (HTTP ${resp.code}).")
-                }
-                true
-            }
-        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
-    }
-
     /**
      * Submits a signed cold-decommission transaction hex back to the paired ML-PoolOps server
      * (`POST /api/poolops/v1/cold-decommission/broadcast`), forwarding `pool_id` / `expectedPoolId`
@@ -313,7 +284,8 @@ class PoolOpsCompanionClient(
      * header) per Wave 1 cross-app security contract.
      *
      * Untrusted `callbackUrlOverride` values are strictly rejected unless they use HTTPS and match
-     * BOTH the paired `config.baseUrl` origin AND exact path `/api/poolops/v1/cold-decommission/broadcast`.
+     * the exact path `/api/poolops/v1/cold-decommission/broadcast` on either the paired origin or
+     * another private LAN/Tailscale interface (which falls back safely to the paired `config.baseUrl`).
      * Explicit server rejections (HTTP 400/401/403/409 or `{ ok: false }`) throw
      * [PoolOpsServerRejectedException] so callers never silently bypass server safety gates.
      */
@@ -332,21 +304,16 @@ class PoolOpsCompanionClient(
         val cleanPoolId = expectedPoolId.trim()
         val cleanNonce = broadcastNonce.trim()
         val rawOverride = callbackUrlOverride.trim()
-        val targetUrl = if (rawOverride.isNotEmpty() && !isLoopbackUrl(rawOverride)) {
-            val validatedCb = PoolOpsTransportGuard.validateColdDecommissionCallbackUrl(rawOverride, config)
-            if (validatedCb.isFailure) {
-                return@withContext Result.failure(validatedCb.exceptionOrNull()!!)
-            }
-            validatedCb.getOrThrow()
-        } else {
-            val base = config?.baseUrl?.trimEnd('/').orEmpty()
-            if (base.isEmpty()) "" else "$base$API_PREFIX/cold-decommission/broadcast"
-        }
-        if (targetUrl.isEmpty() || config == null) {
+        if (config == null || config.baseUrl.isBlank()) {
             return@withContext Result.failure(
                 IllegalStateException("Pair with ML-PoolOps over HTTPS to broadcast via Companion.")
             )
         }
+        val resolvedCallback = PoolOpsTransportGuard.resolveColdDecommissionCallbackUrl(rawOverride, config)
+        if (resolvedCallback.isFailure) {
+            return@withContext Result.failure(resolvedCallback.exceptionOrNull()!!)
+        }
+        val targetUrl = resolvedCallback.getOrThrow().targetBroadcastUrl
         val shouldAttachBearer = !bearerToken.isNullOrBlank() &&
             PoolOpsTransportGuard.isSameOrigin(targetUrl, config.baseUrl)
         runCatching {
@@ -396,7 +363,10 @@ class PoolOpsCompanionClient(
                         parsed.optCleanString("error", "Broadcast rejected by ML-PoolOps.")
                     )
                 }
-                parsed?.optCleanString("result").orEmpty().ifBlank { "Signed transaction submitted to ML-PoolOps." }
+                parsed?.optCleanString("txId").orEmpty()
+                    .ifBlank { parsed?.optCleanString("tx_id").orEmpty() }
+                    .ifBlank { parsed?.optCleanString("result").orEmpty() }
+                    .ifBlank { "Signed transaction submitted to ML-PoolOps." }
             }
         }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
     }
@@ -419,8 +389,8 @@ class PoolOpsCompanionClient(
                 rawCertPinSha256 = config.certFingerprintSha256
             )
             val base = "$normalizedUrl$API_PREFIX/events/stream?types=$DEFAULT_EVENT_TYPES"
-            val cleanLastId = lastEventId?.trim()?.replace("\r", "")?.replace("\n", "")
-            val url = if (!cleanLastId.isNullOrBlank()) {
+            val cleanLastId = sanitizeSseLastEventId(lastEventId)
+            val url = if (cleanLastId.isNotEmpty()) {
                 "$base&since_id=${java.net.URLEncoder.encode(cleanLastId, "UTF-8")}"
             } else {
                 base
@@ -428,7 +398,7 @@ class PoolOpsCompanionClient(
             val builder = buildAuthedRequest(url, bearerToken)
                 .header("Accept", "text/event-stream")
                 .header("Cache-Control", "no-cache")
-            if (!cleanLastId.isNullOrBlank()) {
+            if (cleanLastId.isNotEmpty()) {
                 builder.header("Last-Event-ID", cleanLastId)
             }
             val call = client.newCall(builder.build())
@@ -452,7 +422,15 @@ class PoolOpsCompanionClient(
                         var oversizedFrame = false
 
                         while (currentCoroutineContext().isActive) {
-                            val line = reader.readLine() ?: break
+                            val boundedLine = readBoundedSseLine(reader, MAX_SSE_EVENT_BYTES) ?: break
+                            val line = boundedLine.line
+                            if (boundedLine.truncated) {
+                                if (!line.startsWith(":")) {
+                                    oversizedFrame = true
+                                    dataBuf.setLength(0)
+                                }
+                                continue
+                            }
                             when {
                                 line.isEmpty() -> {
                                     if (!oversizedFrame && dataBuf.isNotEmpty()) {
@@ -471,7 +449,7 @@ class PoolOpsCompanionClient(
                                     currentEventType = ""
                                 }
                                 line.startsWith(":") -> Unit // Keep-alive comment
-                                line.startsWith("id:") -> currentId = line.removePrefix("id:").trim().take(256)
+                                line.startsWith("id:") -> currentId = sanitizeSseLastEventId(line.removePrefix("id:"))
                                 line.startsWith("event:") -> currentEventType = line.removePrefix("event:").trim().take(128)
                                 line.startsWith("data:") -> {
                                     if (!oversizedFrame) {
@@ -495,12 +473,6 @@ class PoolOpsCompanionClient(
         }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
     }
 
-    private fun isLoopbackUrl(url: String): Boolean {
-        val host = runCatching { java.net.URI(url.trim()).host?.lowercase(java.util.Locale.US) }.getOrNull()
-            ?: return false
-        return host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
-    }
-
     private fun buildAuthedRequest(url: String, bearerToken: String): Request.Builder {
         return Request.Builder()
             .url(url)
@@ -511,7 +483,7 @@ class PoolOpsCompanionClient(
 
     companion object {
         const val API_PREFIX = "/api/poolops/v1"
-        const val CLIENT_HEADER_VALUE = "mintlayer-aio-android/2.1.4"
+        const val CLIENT_HEADER_VALUE = "mintlayer-aio-android/2.1.5"
         const val DECOMMISSION_NONCE_HEADER = "X-PoolOps-Decommission-Nonce"
         const val MAX_REST_BODY_BYTES = 2 * 1024 * 1024
         const val MAX_SSE_EVENT_BYTES = 256 * 1024
@@ -730,18 +702,25 @@ class PoolOpsCompanionClient(
                 ?: telObj?.optJSONObject("core_upgrade")
             val hasTopLevelUpgradeHint = obj.has("v150_ready") ||
                 obj.has("upgrade_required") ||
-                obj.has("consensus_fork_height")
-            val inferredAtLeastV150 = PoolOpsCoreUpgradeReadiness.isVersionAtLeast(nodeVersionStr, 1, 5, 0)
+                obj.has("consensus_fork_height") ||
+                obj.has("activation_block_height") ||
+                obj.has("is_core_v150_compatible")
+            val effectiveVersionStr = upgradeObj?.optCleanString("installed_version").orEmpty()
+                .ifBlank { nodeVersionStr }
+            val inferredAtLeastV150 = PoolOpsCoreUpgradeReadiness.isVersionAtLeast(effectiveVersionStr, 1, 5, 0)
             val parsedUpgradeReadiness: PoolOpsCoreUpgradeReadiness? = if (
                 upgradeObj != null || hasTopLevelUpgradeHint || inferredAtLeastV150 != null
             ) {
-                val targetVer = upgradeObj?.optCleanString("target_version").orEmpty()
-                    .ifBlank { upgradeObj?.optCleanString("required_version").orEmpty() }
-                    .ifBlank { PoolOpsCoreUpgradeReadiness.CORE_V150_TARGET_VERSION }
+                val targetVer = PoolOpsCoreUpgradeReadiness.normalizeTargetVersion(
+                    upgradeObj?.optCleanString("target_version").orEmpty()
+                        .ifBlank { upgradeObj?.optCleanString("required_version").orEmpty() }
+                )
                 val forkHeight = listOf(
+                    upgradeObj?.optLong("activation_block_height", -1L),
                     upgradeObj?.optLong("consensus_fork_height", -1L),
                     upgradeObj?.optLong("activation_height", -1L),
                     upgradeObj?.optLong("fork_height", -1L),
+                    obj.optLong("activation_block_height", -1L).takeIf { obj.has("activation_block_height") },
                     obj.optLong("consensus_fork_height", -1L).takeIf { obj.has("consensus_fork_height") }
                 ).firstOrNull { it != null && it > 0L } ?: PoolOpsCoreUpgradeReadiness.CORE_V150_MAINNET_FORK_HEIGHT
                 val explicitBlocksRem = listOf(
@@ -755,29 +734,87 @@ class PoolOpsCompanionClient(
                 } else {
                     null
                 }
-                val isReady = when {
+                val supportedRange = upgradeObj?.optCleanString("supported_core_range").orEmpty()
+                    .ifBlank { PoolOpsCoreUpgradeReadiness.SUPPORTED_CORE_RANGE }
+                val compatStatusRaw = upgradeObj?.optCleanString("compatibility_status").orEmpty()
+                    .ifBlank { PoolOpsCoreUpgradeReadiness.classifyCoreCompatibility(effectiveVersionStr) }
+                val requiresPoolOpsUpdate = when {
+                    upgradeObj != null && upgradeObj.has("requires_poolops_update") && !upgradeObj.isNull("requires_poolops_update") ->
+                        upgradeObj.optBoolean("requires_poolops_update", false)
+                    else -> compatStatusRaw.equals(
+                        PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UNSUPPORTED_NEWER,
+                        ignoreCase = true
+                    )
+                }
+                val daemonVersionSkew = upgradeObj?.optBoolean("daemon_version_skew", false) ?: false
+                val daemonVersionSkewCritical = upgradeObj?.optBoolean("daemon_version_skew_critical", false) ?: false
+                val explicitReadyFlag: Boolean? = when {
+                    upgradeObj != null && upgradeObj.has("is_core_v150_compatible") && !upgradeObj.isNull("is_core_v150_compatible") ->
+                        upgradeObj.optBoolean("is_core_v150_compatible", false)
                     upgradeObj != null && upgradeObj.has("is_ready") && !upgradeObj.isNull("is_ready") ->
                         upgradeObj.optBoolean("is_ready", false)
                     upgradeObj != null && upgradeObj.has("node_ready") && !upgradeObj.isNull("node_ready") ->
                         upgradeObj.optBoolean("node_ready", false)
                     upgradeObj != null && upgradeObj.has("v150_ready") && !upgradeObj.isNull("v150_ready") ->
                         upgradeObj.optBoolean("v150_ready", false)
+                    obj.has("is_core_v150_compatible") && !obj.isNull("is_core_v150_compatible") ->
+                        obj.optBoolean("is_core_v150_compatible", false)
                     obj.has("v150_ready") && !obj.isNull("v150_ready") ->
                         obj.optBoolean("v150_ready", false)
-                    inferredAtLeastV150 != null -> inferredAtLeastV150
-                    else -> false
+                    else -> null
+                }
+                val blockedByCompatOrSkew = daemonVersionSkewCritical ||
+                    requiresPoolOpsUpdate ||
+                    compatStatusRaw.equals(PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UNSUPPORTED_NEWER, ignoreCase = true) ||
+                    compatStatusRaw.equals(PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_PRERELEASE_BLOCKED, ignoreCase = true) ||
+                    compatStatusRaw.equals(PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UPGRADE_REQUIRED, ignoreCase = true)
+                val isReady = if (blockedByCompatOrSkew) {
+                    false
+                } else {
+                    explicitReadyFlag ?: inferredAtLeastV150 ?: compatStatusRaw.equals(
+                        PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_COMPATIBLE,
+                        ignoreCase = true
+                    )
                 }
                 val upgradeReq = when {
                     upgradeObj != null && upgradeObj.has("upgrade_required") && !upgradeObj.isNull("upgrade_required") ->
                         upgradeObj.optBoolean("upgrade_required", !isReady)
                     obj.has("upgrade_required") && !obj.isNull("upgrade_required") ->
                         obj.optBoolean("upgrade_required", !isReady)
+                    compatStatusRaw.equals(PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UNSUPPORTED_NEWER, ignoreCase = true) ||
+                        requiresPoolOpsUpdate -> false
                     else -> !isReady
                 }
-                val statusLbl = upgradeObj?.optCleanString("status").orEmpty()
-                    .ifBlank { if (isReady) "CORE v$targetVer READY" else "UPGRADE TO v$targetVer REQUIRED" }
+                val resolvedCompatStatus = compatStatusRaw.ifBlank {
+                    when {
+                        requiresPoolOpsUpdate -> PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UNSUPPORTED_NEWER
+                        isReady -> PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_COMPATIBLE
+                        else -> PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UPGRADE_REQUIRED
+                    }
+                }
+                val statusLbl = upgradeObj?.optCleanString("status").orEmpty().ifBlank {
+                    when {
+                        daemonVersionSkewCritical -> "DAEMON VERSION SKEW CRITICAL"
+                        resolvedCompatStatus.equals(
+                            PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UNSUPPORTED_NEWER,
+                            ignoreCase = true
+                        ) || requiresPoolOpsUpdate -> "POOLOPS UPDATE REQUIRED"
+                        resolvedCompatStatus.equals(
+                            PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_PRERELEASE_BLOCKED,
+                            ignoreCase = true
+                        ) -> "PRERELEASE CORE BLOCKED"
+                        resolvedCompatStatus.equals(
+                            PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UPGRADE_REQUIRED,
+                            ignoreCase = true
+                        ) || upgradeReq -> "UPGRADE TO v$targetVer REQUIRED"
+                        isReady -> "CORE v$targetVer READY"
+                        else -> "UPGRADE TO v$targetVer REQUIRED"
+                    }
+                }
+                val headlineStr = upgradeObj?.optCleanString("headline").orEmpty()
                 val warningMsg = upgradeObj?.optCleanString("warning").orEmpty()
                     .ifBlank { upgradeObj?.optCleanString("message").orEmpty() }
+                    .ifBlank { headlineStr }
                 PoolOpsCoreUpgradeReadiness(
                     targetVersion = targetVer,
                     consensusForkHeight = forkHeight,
@@ -785,7 +822,13 @@ class PoolOpsCompanionClient(
                     isNodeReady = isReady,
                     upgradeRequired = upgradeReq,
                     statusLabel = statusLbl,
-                    warningMessage = warningMsg
+                    warningMessage = warningMsg,
+                    supportedCoreRange = supportedRange,
+                    compatibilityStatus = resolvedCompatStatus,
+                    requiresPoolOpsUpdate = requiresPoolOpsUpdate,
+                    daemonVersionSkew = daemonVersionSkew,
+                    daemonVersionSkewCritical = daemonVersionSkewCritical,
+                    headline = headlineStr
                 )
             } else {
                 null
@@ -960,6 +1003,71 @@ class PoolOpsCompanionClient(
                 put("network", bundle.network)
                 put("entries", entriesArr)
             }.toString(2)
+        }
+
+        /**
+         * Strictly sanitizes SSE `Last-Event-ID` values to printable ASCII (`0x21..0x7E`, max 256 chars)
+         * so malformed server-provided IDs can never throw `IllegalArgumentException` inside OkHttp headers.
+         */
+        fun sanitizeSseLastEventId(raw: String?): String {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return ""
+            val sb = StringBuilder(minOf(trimmed.length, 256))
+            for (ch in trimmed) {
+                if (ch.code in 0x21..0x7E) {
+                    sb.append(ch)
+                    if (sb.length >= 256) break
+                }
+            }
+            return sb.toString()
+        }
+
+        internal data class BoundedSseLine(
+            val line: String,
+            val truncated: Boolean
+        )
+
+        /**
+         * Reads a single SSE line bounded to [maxChars] characters in memory (with a hard drain ceiling
+         * of `4 * maxChars` without a newline) to prevent OOM DoS from unbounded SSE frames.
+         */
+        internal fun readBoundedSseLine(
+            reader: BufferedReader,
+            maxChars: Int = MAX_SSE_EVENT_BYTES
+        ): BoundedSseLine? {
+            val safeMax = maxChars.coerceAtLeast(1)
+            val hardDrainCap = maxOf(safeMax * 4, MAX_SSE_EVENT_BYTES * 4)
+            val sb = StringBuilder(minOf(safeMax, 256))
+            var sawAnyChar = false
+            var truncated = false
+            var totalChars = 0
+            while (true) {
+                val ch = reader.read()
+                if (ch == -1) {
+                    return if (!sawAnyChar) null else BoundedSseLine(sb.toString(), truncated)
+                }
+                sawAnyChar = true
+                if (ch == '\n'.code) {
+                    return BoundedSseLine(sb.toString(), truncated)
+                }
+                if (ch == '\r'.code) {
+                    reader.mark(1)
+                    val next = reader.read()
+                    if (next != -1 && next != '\n'.code) {
+                        reader.reset()
+                    }
+                    return BoundedSseLine(sb.toString(), truncated)
+                }
+                totalChars++
+                if (totalChars > hardDrainCap) {
+                    throw java.io.IOException("PoolOps SSE line exceeded hard safety cap ($hardDrainCap chars without newline)")
+                }
+                if (sb.length < safeMax) {
+                    sb.append(ch.toChar())
+                } else {
+                    truncated = true
+                }
+            }
         }
     }
 }

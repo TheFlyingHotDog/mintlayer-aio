@@ -20,16 +20,12 @@ import com.example.data.model.CoreReleaseHistoryItem
 import com.example.data.model.CoreSubsystemProgress
 import com.example.data.model.DelegationFilterConfig
 import com.example.data.model.DexAndBridgeVenue
-import com.example.data.model.DexBridgeTelemetrySummary
 import com.example.data.model.ExchangeFlow
-import com.example.data.model.ExchangeHistoricalCandleSnapshot
 import com.example.data.model.ExchangeType
 import com.example.data.model.FilterCriteria
 import com.example.data.model.FlowType
-import com.example.data.model.FoundingTeamMemberProfile
 import com.example.data.model.HdDerivedAddressInfo
 import com.example.data.model.MarketOverview
-import com.example.data.model.computeDexBridgeTelemetrySummary
 import com.example.data.model.MintlayerBech32mCodec
 import com.example.data.model.MintlayerNetwork
 import com.example.data.model.Mls01TokenBalance
@@ -39,9 +35,7 @@ import com.example.data.model.PoolDelegatorItem
 import com.example.data.model.RoadmapMilestone
 import com.example.data.model.RoadmapMilestoneStatus
 import com.example.data.model.StakingPoolLeaderboardEntry
-import com.example.data.model.SupplyBaselineMode
 import com.example.data.model.SurveillanceAlert
-import com.example.data.model.TeamSocialPost
 import com.example.data.model.TelemetryHeartbeatState
 import com.example.data.model.Trade
 import com.example.data.model.TradeType
@@ -54,7 +48,6 @@ import com.example.data.model.WalletScopeMode
 import com.example.data.model.WalletSummary
 import com.example.data.model.projectForScope
 import com.example.data.repository.MintlayerRepository
-import com.example.data.repository.WalletClassificationInfo
 import com.example.ui.notifications.MintlayerNotificationHelper
 import com.example.ui.theme.ActiveVisualThemeState
 import kotlinx.coroutines.Dispatchers
@@ -64,10 +57,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.supervisorScope
 import com.example.ui.components.InAppAuthPromptGuard
-import com.example.data.local.ChartPreferencesStorage
 import com.example.data.local.DiscoveredVenueEntity
-import com.example.ui.components.CanvasChartSeriesStyle
 import com.example.wallet.ApiV2WalletHdIndexerPort
+import com.example.wallet.BiometricAuthHelper
 import com.example.wallet.BitcoinUtxoInputSpec
 import com.example.wallet.BitcoinWalletSnapshot
 import com.example.wallet.BitcoinWalletSyncAndTxEngine
@@ -131,9 +123,7 @@ import com.example.poolops.PoolOpsHealthSnapshot
 import com.example.poolops.PoolOpsHttpStatusException
 import com.example.poolops.PoolOpsNodeStatus
 import com.example.poolops.PoolOpsPairingConfig
-import com.example.poolops.PoolOpsPairingUriParser
 import com.example.poolops.PoolOpsPoolSnapshot
-import com.example.poolops.PoolOpsServerRejectedException
 import com.example.poolops.PoolOpsSseEvent
 import com.example.poolops.PoolOpsTransportGuard
 import com.example.poolops.PoolOpsVaultStore
@@ -144,14 +134,11 @@ import com.example.data.local.OnChainAlertRuleStore
 import com.example.worker.BackgroundAlertScheduler
 import java.math.BigDecimal
 import java.math.BigInteger
-import com.example.data.model.MarketVenueItem
 import com.example.data.model.NetworkStakingStatusStats
-import com.example.data.model.OrderBookHeatmapState
 import com.example.data.model.StakeAnalyticsSummary
 import com.example.data.model.VenueDiscoveryState
 import com.example.data.model.VenueOrderBookDepthSnapshot
 import com.example.data.model.computeNetworkStakingStats
-import com.example.data.model.computeOrderBookDensityHeatmap
 import com.example.data.model.computeStakeAnalyticsSummary
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -165,6 +152,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import com.example.util.AppUpdateChecker
+import com.example.util.AppUpdateNotice
 import com.example.util.BoundedLruMap
 import com.example.util.SharedNetworkPool
 import com.example.util.readBoundedUtf8
@@ -234,27 +223,47 @@ class MintlayerSurveillanceViewModel(
     private val _isSyncingRoadmap = MutableStateFlow(false)
     val isSyncingRoadmap: StateFlow<Boolean> = _isSyncingRoadmap.asStateFlow()
 
-    private val _foundingTeamProfiles = MutableStateFlow(buildFoundingTeamProfiles())
-    val foundingTeamProfiles: StateFlow<List<FoundingTeamMemberProfile>> = _foundingTeamProfiles.asStateFlow()
+    // Mintlayer AIO App-Update Notice (GitHub Releases stable-only, 6h throttle)
+    private val _appUpdateNotice = MutableStateFlow<AppUpdateNotice?>(
+        AppUpdateChecker.loadCachedNotice(application)
+    )
+    val appUpdateNotice: StateFlow<AppUpdateNotice?> = _appUpdateNotice.asStateFlow()
 
-    // Spot Chart Suite State (hydrated synchronously from local ChartPreferencesStorage)
-    private val initialChartPreferences = ChartPreferencesStorage.load(application)
-    private var lastNonLineChartTimeframe: String = initialChartPreferences.lastNonLineTimeframeLabel
+    private val _isCheckingAppUpdate = MutableStateFlow(false)
+    val isCheckingAppUpdate: StateFlow<Boolean> = _isCheckingAppUpdate.asStateFlow()
 
-    private val _selectedChartExchange = MutableStateFlow(ExchangeType.MINTLAYER_DEX)
-    val selectedChartExchange: StateFlow<ExchangeType> = _selectedChartExchange.asStateFlow()
+    fun checkForAppUpdate(force: Boolean = false) {
+        if (_isCheckingAppUpdate.value && !force) return
+        viewModelScope.launch {
+            _isCheckingAppUpdate.value = true
+            try {
+                val notice = withContext(Dispatchers.IO) {
+                    AppUpdateChecker.checkForUpdate(
+                        context = getApplication(),
+                        force = force
+                    )
+                }
+                _appUpdateNotice.value = notice
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Fail-soft: preserve any cached notice without disturbing startup
+            } finally {
+                _isCheckingAppUpdate.value = false
+            }
+        }
+    }
 
-    private val _selectedChartVenueItem = MutableStateFlow<MarketVenueItem?>(null)
-    val selectedChartVenueItem: StateFlow<MarketVenueItem?> = _selectedChartVenueItem.asStateFlow()
-
-    private val _selectedChartStyle = MutableStateFlow(initialChartPreferences.chartStyle)
-    val selectedChartStyle: StateFlow<CanvasChartSeriesStyle> = _selectedChartStyle.asStateFlow()
-
-    private val _selectedChartTimeframe = MutableStateFlow(initialChartPreferences.timeframeLabel)
-    val selectedChartTimeframe: StateFlow<String> = _selectedChartTimeframe.asStateFlow()
-
-    private val _activeChartIndicators = MutableStateFlow(initialChartPreferences.activeIndicators)
-    val activeChartIndicators: StateFlow<Set<String>> = _activeChartIndicators.asStateFlow()
+    fun dismissAppUpdateNotice(versionTag: String) {
+        AppUpdateChecker.dismissVersion(getApplication(), versionTag)
+        val current = _appUpdateNotice.value
+        if (current == null ||
+            AppUpdateChecker.normalizeVersionTag(current.latestVersionTag)
+                .equals(AppUpdateChecker.normalizeVersionTag(versionTag), ignoreCase = true)
+        ) {
+            _appUpdateNotice.value = null
+        }
+    }
 
     private val _isChartFullScreen = MutableStateFlow(false)
     val isChartFullScreen: StateFlow<Boolean> = _isChartFullScreen.asStateFlow()
@@ -262,10 +271,6 @@ class MintlayerSurveillanceViewModel(
     // Global Quick Search Bar State
     private val _globalSearchQuery = MutableStateFlow("")
     val globalSearchQuery: StateFlow<String> = _globalSearchQuery.asStateFlow()
-
-    // Sub-tab within Surveillance Feed (0: All, 1: Trades, 2: Exits)
-    private val _feedSubTab = MutableStateFlow(0)
-    val feedSubTab: StateFlow<Int> = _feedSubTab.asStateFlow()
 
     // Filter criteria
     private val _filters = MutableStateFlow(FilterCriteria())
@@ -303,17 +308,6 @@ class MintlayerSurveillanceViewModel(
 
     private val _isLoadingPoolDelegators = MutableStateFlow(false)
     val isLoadingPoolDelegators: StateFlow<Boolean> = _isLoadingPoolDelegators.asStateFlow()
-
-    private val _stakeFlowWindow = MutableStateFlow("7D")
-    val stakeFlowWindow: StateFlow<String> = _stakeFlowWindow.asStateFlow()
-
-    // Supply Baseline Mode toggle for Market Cap & Cohort Allocation (On-Chain Supply vs Unstaked Float)
-    private val _supplyBaselineMode = MutableStateFlow(SupplyBaselineMode.ON_CHAIN_SUPPLY)
-    val supplyBaselineMode: StateFlow<SupplyBaselineMode> = _supplyBaselineMode.asStateFlow()
-
-    fun setSupplyBaselineMode(mode: SupplyBaselineMode) {
-        _supplyBaselineMode.value = mode
-    }
 
     private val hasCompletedAutoDefaultCleanup: Boolean = run {
         application.getSharedPreferences(AUTO_DEFAULT_MIGRATION_PREFS, Context.MODE_PRIVATE)
@@ -363,7 +357,6 @@ class MintlayerSurveillanceViewModel(
     val pendingMempoolTxs: StateFlow<List<ExchangeFlow>> = repository.pendingMempoolTxs
     val telemetryHeartbeat: StateFlow<TelemetryHeartbeatState> = repository.telemetryHeartbeat
     val liveExchangeOrderBooks: StateFlow<Map<ExchangeType, VenueOrderBookDepthSnapshot>> = repository.liveExchangeOrderBooks
-    val exchangeHistoricalCandles: StateFlow<ExchangeHistoricalCandleSnapshot> = repository.exchangeHistoricalCandles
     val observableVenueReservesMl: StateFlow<Map<ExchangeType, Double>> = repository.observableVenueReservesMl
 
     // HTTP ETag cache for GitHub REST endpoints so RBB Lab auto-sync uses conditional If-None-Match (304 Not Modified)
@@ -415,18 +408,22 @@ class MintlayerSurveillanceViewModel(
         pendingSpentTracker = pendingSpentUtxoTracker
     )
     private val walletStakingTxBuilder = MintlayerStakingTransactionBuilder(
-        apiClient = repository.apiV2Client
+        apiClient = repository.apiV2Client,
+        pendingSpentTracker = pendingSpentUtxoTracker
     )
     private val walletDexTxBuilder = MintlayerDexTransactionBuilder(
-        apiClient = repository.apiV2Client
+        apiClient = repository.apiV2Client,
+        pendingSpentTracker = pendingSpentUtxoTracker
     )
     private val walletHtlcSwapEngine = MintlayerHtlcSwapEngine(
-        apiClient = repository.apiV2Client
+        apiClient = repository.apiV2Client,
+        pendingSpentTracker = pendingSpentUtxoTracker
     )
     private val bridgeApiClient = MintlayerBridgeApiClient()
     private val walletBridgeOrchestrator = MintlayerBridgeOrchestrator(
         bridgeApiClient = bridgeApiClient,
-        apiV2Client = repository.apiV2Client
+        apiV2Client = repository.apiV2Client,
+        pendingSpentTracker = pendingSpentUtxoTracker
     )
     private val bitcoinWalletEngine = BitcoinWalletSyncAndTxEngine(
         pendingSpentTracker = pendingSpentUtxoTracker
@@ -560,15 +557,49 @@ class MintlayerSurveillanceViewModel(
     private val htlcSwapPersistenceStore = HtlcSwapPersistenceStore(application)
     private val bridgeTransferPersistenceStore = BridgeTransferPersistenceStore(application)
 
-    private val _persistedHtlcSwaps = MutableStateFlow<List<PersistedHtlcSwapRecord>>(
-        htlcSwapPersistenceStore.listAll()
-    )
+    private val _persistedHtlcSwaps = MutableStateFlow<List<PersistedHtlcSwapRecord>>(emptyList())
     val persistedHtlcSwaps: StateFlow<List<PersistedHtlcSwapRecord>> = _persistedHtlcSwaps.asStateFlow()
 
-    private val _trackedBridgeTransfers = MutableStateFlow<List<TrackedBridgeTransfer>>(
-        bridgeTransferPersistenceStore.listAll()
-    )
+    private val _htlcRecoveryStorageError = MutableStateFlow<String?>(null)
+    val htlcRecoveryStorageError: StateFlow<String?> = _htlcRecoveryStorageError.asStateFlow()
+
+    private val _trackedBridgeTransfers = MutableStateFlow<List<TrackedBridgeTransfer>>(emptyList())
     val trackedBridgeTransfers: StateFlow<List<TrackedBridgeTransfer>> = _trackedBridgeTransfers.asStateFlow()
+
+    private val _bridgeRecoveryStorageError = MutableStateFlow<String?>(null)
+    val bridgeRecoveryStorageError: StateFlow<String?> = _bridgeRecoveryStorageError.asStateFlow()
+
+    private fun refreshPersistedHtlcSwapsFromStore() {
+        htlcSwapPersistenceStore.listAllResult()
+            .onSuccess { records ->
+                _persistedHtlcSwaps.value = records
+                _htlcRecoveryStorageError.value = null
+            }
+            .onFailure { err ->
+                val msg = err.message
+                    ?: "Unable to unlock encrypted HTLC swap recovery store; preserving encrypted records untouched."
+                _htlcRecoveryStorageError.value = msg
+                if (_nonCustodialStatusMessage.value.isNullOrBlank()) {
+                    _nonCustodialStatusMessage.value = msg
+                }
+            }
+    }
+
+    private fun refreshTrackedBridgeTransfersFromStore() {
+        bridgeTransferPersistenceStore.listAllResult()
+            .onSuccess { transfers ->
+                _trackedBridgeTransfers.value = transfers
+                _bridgeRecoveryStorageError.value = null
+            }
+            .onFailure { err ->
+                val msg = err.message
+                    ?: "Unable to unlock encrypted Bridge transfer recovery store; preserving encrypted records untouched."
+                _bridgeRecoveryStorageError.value = msg
+                if (_nonCustodialStatusMessage.value.isNullOrBlank()) {
+                    _nonCustodialStatusMessage.value = msg
+                }
+            }
+    }
 
     // Dedicated TLS-only OkHttp client for Mintlayer Core GitHub release/commit metadata
     private val githubMetadataHttpClient: OkHttpClient = SharedNetworkPool.baseHttpClient.newBuilder()
@@ -588,6 +619,11 @@ class MintlayerSurveillanceViewModel(
     private val poolOpsClient = PoolOpsCompanionClient()
     private var poolOpsPollJob: Job? = null
     private var poolOpsSseJob: Job? = null
+    private var refreshPoolOpsJob: Job? = null
+    @Volatile
+    private var poolOpsSessionGeneration: Long = 0L
+    @Volatile
+    private var poolOpsForegroundActive: Boolean = true
     private var nonCustodialSyncJob: Job? = null
     private var nonCustodialRetryJob: Job? = null
     private var pendingAutoFocusImportedWallet: Boolean = false
@@ -784,6 +820,7 @@ class MintlayerSurveillanceViewModel(
     private val deferredAppLockListener: () -> Unit = {
         if (_appLockEnabled.value) {
             _isAppLocked.value = true
+            setPoolOpsForegroundActive(false)
         }
     }
 
@@ -793,6 +830,7 @@ class MintlayerSurveillanceViewModel(
         if (!enabled) {
             InAppAuthPromptGuard.clearPendingLock()
             _isAppLocked.value = false
+            setPoolOpsForegroundActive(true)
         }
         val appCtx = getApplication<Application>()
         com.example.widget.MintlayerAioWidgetProvider.pushToAllWidgets(
@@ -804,12 +842,14 @@ class MintlayerSurveillanceViewModel(
     fun lockAppIfEnabled() {
         if (_appLockEnabled.value && !InAppAuthPromptGuard.onHostStoppedWhileAppLockEnabled()) {
             _isAppLocked.value = true
+            setPoolOpsForegroundActive(false)
         }
     }
 
     fun unlockApp() {
         InAppAuthPromptGuard.clearPendingLock()
         _isAppLocked.value = false
+        setPoolOpsForegroundActive(true)
     }
 
     // P1-4: Immediate local pending-spent UTXO eviction preventing accidental BTC BIP-125 RBF
@@ -893,13 +933,33 @@ class MintlayerSurveillanceViewModel(
         }
     }
 
-    // P1-1: CryptoObject hardware-auth vault helpers for explicit user-authorized decryption
+    // P1-1 / P2: Hardware KeyMint CryptoObject vault helpers for explicit user-authorized encryption & decryption
     fun requiresVaultCryptoObjectUnlock(expectedAccountId: String? = null): Boolean {
         return walletVaultManager.requiresCryptoObjectUnlock(expectedAccountId)
     }
 
     fun prepareVaultDecryptCipher(expectedAccountId: String? = null): Result<PreparedVaultDecryptCipher> {
         return walletVaultManager.prepareDecryptCipher(expectedAccountId)
+    }
+
+    fun prepareVaultEncryptCipher(): Result<Cipher> {
+        return walletVaultManager.prepareEncryptCipherForHardwareAuth()
+    }
+
+    fun requiresPoolOperatorCryptoObjectUnlock(role: PoolOperatorWalletRole): Boolean {
+        return vaultForPoolRole(role).requiresCryptoObjectUnlock()
+    }
+
+    fun preparePoolOperatorDecryptCipher(role: PoolOperatorWalletRole): Result<PreparedVaultDecryptCipher> {
+        return vaultForPoolRole(role).prepareDecryptCipher()
+    }
+
+    fun preparePoolOperatorEncryptCipher(role: PoolOperatorWalletRole): Result<Cipher> {
+        return vaultForPoolRole(role).prepareEncryptCipherForHardwareAuth()
+    }
+
+    fun canOfferHardwareVaultBinding(): Boolean {
+        return BiometricAuthHelper.canOfferHardwareVaultBinding(getApplication())
     }
 
     fun deriveBitcoinAccountsWithAuthorization(
@@ -958,6 +1018,8 @@ class MintlayerSurveillanceViewModel(
         passphrase: String? = null,
         walletName: String = role.title,
         backupVerified: Boolean = false,
+        requireHardwareUserAuth: Boolean = false,
+        unlockedEncryptCipher: Cipher? = null,
         onResult: (Result<NonCustodialVaultProfile>) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -1013,7 +1075,9 @@ class MintlayerSurveillanceViewModel(
                     passphrase = cleanPass,
                     walletName = walletName.trim().ifBlank { role.title },
                     backupVerified = backupVerified,
-                    replaceExistingVault = true
+                    replaceExistingVault = true,
+                    requireHardwareUserAuth = requireHardwareUserAuth || (unlockedEncryptCipher != null),
+                    unlockedEncryptCipher = unlockedEncryptCipher
                 )
             }
 
@@ -1109,6 +1173,8 @@ class MintlayerSurveillanceViewModel(
         passphrase: String? = null,
         walletName: String = "Pool Payouts",
         backupVerified: Boolean = false,
+        requireHardwareUserAuth: Boolean = false,
+        unlockedEncryptCipher: Cipher? = null,
         onResult: (Result<NonCustodialVaultProfile>) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -1150,7 +1216,9 @@ class MintlayerSurveillanceViewModel(
                     passphrase = cleanPass,
                     walletName = walletName.trim().ifBlank { "Pool Payouts" },
                     backupVerified = backupVerified,
-                    switchToNewAccount = !hadMainWallet
+                    switchToNewAccount = !hadMainWallet,
+                    requireHardwareUserAuth = requireHardwareUserAuth || (unlockedEncryptCipher != null),
+                    unlockedEncryptCipher = unlockedEncryptCipher
                 )
             }
             res.onSuccess { profile ->
@@ -1178,6 +1246,9 @@ class MintlayerSurveillanceViewModel(
     }
 
     fun migrateLegacyIsolatedPayoutsVaultToMainWallet(
+        unlockedCipher: Cipher? = null,
+        requireHardwareUserAuth: Boolean = false,
+        unlockedEncryptCipher: Cipher? = null,
         onResult: (Result<NonCustodialVaultProfile>) -> Unit = {}
     ) {
         launchSingleFlightTx(
@@ -1191,14 +1262,16 @@ class MintlayerSurveillanceViewModel(
                 return@launchSingleFlightTx
             }
             val res = withContext(Dispatchers.Default) {
-                val migrated = poolPayoutsVaultManager.withDecryptedSecret { mnemonic, passphrase ->
+                val migrated = poolPayoutsVaultManager.withDecryptedSecret(unlockedCipher = unlockedCipher) { mnemonic, passphrase ->
                     val hadMainWallet = walletVaultManager.hasVault()
                     walletVaultManager.createOrImportVault(
                         rawMnemonic = mnemonic,
                         passphrase = passphrase,
                         walletName = "Pool Payouts (Imported)",
                         backupVerified = legacyProfile.backupVerified,
-                        switchToNewAccount = !hadMainWallet
+                        switchToNewAccount = !hadMainWallet,
+                        requireHardwareUserAuth = requireHardwareUserAuth || (unlockedEncryptCipher != null),
+                        unlockedEncryptCipher = unlockedEncryptCipher
                     ).getOrThrow()
                 }
                 migrated.onSuccess { importedProfile ->
@@ -1333,7 +1406,12 @@ class MintlayerSurveillanceViewModel(
                 val currentProfile = targetVault.loadProfile()
                 if (currentProfile?.primaryReceiveAddress != expectedAddr) return@launch
                 // P2-4: Never regress HD indices or clobber verified cached MLS-01 token holdings on partial sync.
-                val snap = reconcilePartialWalletSnapshot(previous = previousRoleSnap, incoming = rawSnap)
+                val reconciledSnap = reconcilePartialWalletSnapshot(previous = previousRoleSnap, incoming = rawSnap)
+                val snap = applyPendingSpentMlFilter(
+                    accountId = role.roleId,
+                    snap = reconciledSnap,
+                    reconcileWithChain = true
+                )
                 computeNonRegressingAddressIndices(
                     existingReceiveIndex = currentProfile.nextUnusedReceiveIndex,
                     existingChangeIndex = currentProfile.nextUnusedChangeIndex,
@@ -1377,12 +1455,13 @@ class MintlayerSurveillanceViewModel(
 
     fun revealPoolOperatorRecoveryPhrase(
         role: PoolOperatorWalletRole,
-        onResult: (Result<String>) -> Unit
+        onResult: (Result<String>) -> Unit,
+        unlockedCipher: Cipher? = null
     ) {
         val targetVault = vaultForPoolRole(role)
         viewModelScope.launch {
             val res = withContext(Dispatchers.Default) {
-                targetVault.withDecryptedSecret { mnemonic, _ -> mnemonic }
+                targetVault.withDecryptedSecret(unlockedCipher = unlockedCipher) { mnemonic, _ -> mnemonic }
             }
             onResult(res)
         }
@@ -1406,6 +1485,7 @@ class MintlayerSurveillanceViewModel(
             coldDecommSyncJob?.cancel()
             coldDecommSyncJob = null
         }
+        pendingSpentUtxoTracker.clearAccount(accountId = role.roleId)
         vaultForPoolRole(role).wipeVault()
         stateFlowForPoolRole(role).value = PoolOperatorRoleWalletUiState(role = role)
     }
@@ -1518,24 +1598,158 @@ class MintlayerSurveillanceViewModel(
             receivePoolOpsColdDecommissionDeepLink(trimmed, fromExternalOrigin = false)
             return
         }
-        val cleanHex = trimmed.removePrefix("0x").removePrefix("0X")
-        val inspected = if (cleanHex.length >= 20) {
-            runCatching { NativeMintlayerCryptoEngine.inspectColdDecommissionRequest(cleanHex) }.getOrNull()
-        } else null
+        val cleanHex = NativeMintlayerCryptoEngine.stripSingleHexPrefix(trimmed)
         // P0-4: NEVER default outputAddress from untrusted decoded hex — always anchor to the active Cold Decommission Vault.
         _pendingColdDecommFromExternalOrigin.value = false
         _pendingColdDecommission.value = ParsedColdDecommissionUri(
-            poolId = inspected?.poolId.orEmpty(),
+            poolId = "",
             outputAddress = coldDecommVaultManager.loadProfile()?.primaryReceiveAddress.orEmpty(),
             unsignedHex = cleanHex,
             callbackUrl = ""
         )
+        if (cleanHex.length >= 20) {
+            viewModelScope.launch {
+                val inspected = inspectColdDecommissionHexAsync(cleanHex).getOrNull()
+                val detectedPoolId = inspected?.poolId?.trim().orEmpty()
+                if (detectedPoolId.isNotEmpty()) {
+                    val current = _pendingColdDecommission.value
+                    if (current != null &&
+                        current.unsignedHex == cleanHex &&
+                        current.poolId.isBlank()
+                    ) {
+                        _pendingColdDecommission.value = current.copy(poolId = detectedPoolId)
+                    }
+                }
+            }
+        }
     }
 
     fun inspectColdDecommissionHex(unsignedHex: String): Result<DecodedColdDecommissionRequest> {
         return runCatching {
             NativeMintlayerCryptoEngine.inspectColdDecommissionRequest(unsignedHex)
         }
+    }
+
+    suspend fun inspectColdDecommissionHexAsync(rawHex: String): Result<DecodedColdDecommissionRequest> =
+        withContext(Dispatchers.Default) {
+            inspectColdDecommissionHex(rawHex)
+        }
+
+    private fun isForbiddenColdDecommissionInputJson(raw: Any?): Boolean {
+        if (raw !is JSONObject) return false
+        val forbiddenKeys = setOf(
+            "Account",
+            "AccountCommand",
+            "OrderAccountCommand",
+            "WithdrawFromDelegation",
+            "FillOrder",
+            "ConcludeOrder",
+            "FreezeOrder",
+            "MintTokens",
+            "UnmintTokens",
+            "LockTokenSupply",
+            "ChangeTokenAuthority",
+            "ChangeTokenMetadataUri",
+            "FreezeToken",
+            "UnfreezeToken"
+        )
+        val keys = raw.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (forbiddenKeys.any { it.equals(key, ignoreCase = true) }) return true
+            val v = raw.opt(key)
+            if (v is String && forbiddenKeys.any { it.equals(v.trim(), ignoreCase = true) }) return true
+            if (v is JSONObject && isForbiddenColdDecommissionInputJson(v)) return true
+        }
+        return false
+    }
+
+    /**
+     * Fail-closed local validation of an externally signed cold-decommission transaction hex before
+     * transmitting it with paired PoolOps credentials and single-use `broadcastNonce`:
+     *  - Enforces bounded, even-length hex and rejects unsigned PTXs (`0x40`).
+     *  - Decodes via native Rust `decodeSignedTransactionToJson(..., Network.MAINNET)`.
+     *  - Verifies exactly 1 non-Account/non-Command input, 1 non-empty witness/signature (when present),
+     *    and 1 `LockThenTransfer` native ML Coin output paying a valid Mainnet `mtc1...` address
+     *    with `ForBlockCount` within `1..MAX_COLD_DECOMMISSION_LOCK_BLOCKS`.
+     */
+    fun validateSignedColdDecommissionHexLocally(
+        signedHex: String,
+        expectedPoolId: String? = null
+    ): Result<String> = runCatching {
+        val cleanHex = NativeMintlayerCryptoEngine.stripSingleHexPrefix(signedHex)
+        require(cleanHex.length >= 20) {
+            "Signed cold-decommission transaction hex is too short."
+        }
+        require(cleanHex.length <= 32_768) {
+            "Signed cold-decommission transaction hex exceeds maximum safe size (16 KB)."
+        }
+        require(cleanHex.length % 2 == 0 && cleanHex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+            "Signed cold-decommission transaction must be valid even-length hexadecimal."
+        }
+        val cleanExpectedPool = expectedPoolId?.trim().orEmpty()
+        if (cleanExpectedPool.isNotEmpty()) {
+            val poolValidation = MintlayerBech32mCodec.validate(cleanExpectedPool)
+            require(poolValidation.isValidMainnet && cleanExpectedPool.startsWith("mpool1", ignoreCase = true)) {
+                "Expected staking pool ID ($cleanExpectedPool) is not a valid Mintlayer Mainnet mpool1... identifier."
+            }
+        }
+        val signedBytes = NativeMintlayerCryptoEngine.hexToBytes(cleanHex)
+        require(signedBytes.isNotEmpty() && (signedBytes[0].toInt() and 0xFF) != 0x40) {
+            "Input appears to be an unsigned PartiallySignedTransaction (0x40); sign it first before broadcasting."
+        }
+        val decodedJsonStr = org.mintlayer.wallet.bindings.decodeSignedTransactionToJson(
+            signedBytes,
+            org.mintlayer.wallet.bindings.Network.MAINNET
+        )
+        val topJson = JSONObject(decodedJsonStr)
+        val root = topJson.optJSONObject("V1") ?: topJson
+        val txObj = (root.optJSONObject("transaction") ?: root.optJSONObject("tx"))
+            ?.let { it.optJSONObject("V1") ?: it }
+            ?: throw IllegalArgumentException("Decoded signed transaction is missing its transaction body.")
+
+        val inputsArr = txObj.optJSONArray("inputs")
+            ?: throw IllegalArgumentException("Decoded signed transaction is missing inputs.")
+        require(inputsArr.length() == 1) {
+            "Signed cold-decommission transaction must contain exactly 1 stake pool input; found ${inputsArr.length()}."
+        }
+        require(!isForbiddenColdDecommissionInputJson(inputsArr.opt(0))) {
+            "Piggybacked Account / AccountCommand / Order input is forbidden in a cold-decommission transaction."
+        }
+
+        val signaturesArr = root.optJSONArray("signatures") ?: root.optJSONArray("witnesses")
+        if (signaturesArr != null) {
+            require(signaturesArr.length() == 1) {
+                "Signed cold-decommission transaction must carry exactly 1 witness; found ${signaturesArr.length()}."
+            }
+            val rawSig = signaturesArr.opt(0)
+            val sigText = rawSig?.toString().orEmpty()
+            require(
+                rawSig != null &&
+                    rawSig !== JSONObject.NULL &&
+                    !sigText.equals("NoSignature", ignoreCase = true) &&
+                    !sigText.contains("\"NoSignature\"", ignoreCase = true)
+            ) {
+                "Cold-decommission transaction input #0 does not carry a valid cryptographic signature."
+            }
+        }
+
+        val outputsArr = txObj.optJSONArray("outputs")
+            ?: throw IllegalArgumentException("Decoded signed transaction is missing outputs.")
+        require(outputsArr.length() == 1) {
+            "Signed cold-decommission transaction must contain exactly 1 LockThenTransfer Coin output; found ${outputsArr.length()}."
+        }
+        val rawOutput = outputsArr.opt(0)
+            ?: throw IllegalArgumentException("Null output at index 0 in signed cold-decommission transaction.")
+        val parsedOut = NativeMintlayerCryptoEngine.parseDecodedDecommissionOutput(rawOutput)
+        require(MintlayerBech32mCodec.validate(parsedOut.destinationAddress).isValidMainnet) {
+            "Signed cold-decommission output destination (${parsedOut.destinationAddress}) is not a valid Mintlayer Mainnet address."
+        }
+        val lockBlocks = parsedOut.lockBlockCount
+        require(lockBlocks != null && lockBlocks in 1L..NativeMintlayerCryptoEngine.MAX_COLD_DECOMMISSION_LOCK_BLOCKS) {
+            "Signed cold-decommission output timelock (${parsedOut.lockSummary}) must be ForBlockCount within 1..${NativeMintlayerCryptoEngine.MAX_COLD_DECOMMISSION_LOCK_BLOCKS} blocks."
+        }
+        cleanHex.lowercase(Locale.US)
     }
 
     /**
@@ -1565,6 +1779,7 @@ class MintlayerSurveillanceViewModel(
     fun signAndBroadcastColdDecommissionWithVault(
         request: ParsedColdDecommissionUri,
         broadcastDirectToMainnet: Boolean = false,
+        unlockedCipher: Cipher? = null,
         onResult: (Result<String>) -> Unit = {}
     ) {
         launchSingleFlightTx(
@@ -1584,7 +1799,7 @@ class MintlayerSurveillanceViewModel(
                 runCatching {
                     val tipHeight = runCatching { repository.apiV2Client.fetchChainTipHeight() }.getOrNull()
                         ?: _poolOpsHealth.value?.sync?.bestBlockHeight?.takeIf { it > 0L }
-                        ?: 750_000L
+                        ?: 810_000L
 
                     // P0-1: Anchor expected destination STRICTLY to addresses owned by this phone's Cold Decommission Vault.
                     // Never trust an external URI/desktop output_address unless it is cryptographically derived from our Cold Vault.
@@ -1606,7 +1821,7 @@ class MintlayerSurveillanceViewModel(
                     val verifiedColdDest = requestedOut.ifBlank { activeColdAddr }
                     val expectedPoolId = request.poolId.trim()
 
-                    val signed = coldDecommVaultManager.withDecryptedSecret { mnemonic, passphrase ->
+                    val signed = coldDecommVaultManager.withDecryptedSecret(unlockedCipher = unlockedCipher) { mnemonic, passphrase ->
                         NativeMintlayerCryptoEngine.signColdDecommissionRequest(
                             mnemonic = mnemonic,
                             passphrase = passphrase,
@@ -1640,35 +1855,35 @@ class MintlayerSurveillanceViewModel(
                     val cfg = poolOpsVaultStore.loadConfig()
                     val token = poolOpsVaultStore.loadDecryptedToken()
                     val effectivePoolId = expectedPoolId.ifBlank { signed.decodedSummary.poolId.trim() }
-                    val cleanCallback = request.callbackUrl.trim().takeUnless { raw ->
-                        val host = runCatching { java.net.URI(raw).host?.lowercase(Locale.US) }.getOrNull()
-                        host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
-                    }.orEmpty()
                     // P0-6: Only route through PoolOps when paired (never post signedTxHex to an arbitrary unpaired callback URL).
                     val hasPoolOpsTarget = cfg != null
 
                     if (!broadcastDirectToMainnet && hasPoolOpsTarget) {
+                        val resolvedCallback = PoolOpsTransportGuard.resolveColdDecommissionCallbackUrl(
+                            callbackUrl = request.callbackUrl,
+                            pairedConfig = cfg
+                        ).getOrThrow()
                         val poolOpsRes = poolOpsClient.broadcastSignedColdDecommission(
                             config = cfg,
                             bearerToken = token,
                             signedTxHex = signed.signedTxHex,
-                            callbackUrlOverride = cleanCallback,
+                            callbackUrlOverride = resolvedCallback.targetBroadcastUrl,
                             expectedPoolId = effectivePoolId,
                             broadcastNonce = request.broadcastNonce
                         )
                         if (poolOpsRes.isSuccess) {
-                            return@runCatching "Signed with Cold Vault & broadcast via ML-PoolOps (tx ${signed.txId.take(12)}…)"
+                            val fallbackNote = if (resolvedCallback.usedPairedBaseUrlFallback) {
+                                " via paired server"
+                            } else {
+                                ""
+                            }
+                            return@runCatching "Signed with Cold Vault & broadcast via ML-PoolOps$fallbackNote (tx ${signed.txId.take(12)}…)"
                         }
                         // P0-5/P0-6/P0-7: Fail CLOSED on any server HTTP status (400/401/403/409/422/429/5xx),
                         // untrusted callback_url (IllegalArgumentException), TLS pin mismatch (SSLException/CertificateException),
                         // or SecurityException. Fall back to direct Mainnet API v2 ONLY on genuine non-TLS reachability IOExceptions.
                         val poolOpsErr = poolOpsRes.exceptionOrNull()
-                        val hasTlsOrSecurityCause = poolOpsErr != null && generateSequence(poolOpsErr) { it.cause }
-                            .any {
-                                it is javax.net.ssl.SSLException ||
-                                    it is java.security.cert.CertificateException ||
-                                    it is SecurityException
-                            }
+                        val hasTlsOrSecurityCause = isPoolOpsTlsOrSecurityError(poolOpsErr)
                         val isPureReachabilityIo = poolOpsErr is java.io.IOException && !hasTlsOrSecurityCause
                         if (poolOpsErr != null && (
                                 poolOpsErr is PoolOpsHttpStatusException ||
@@ -1701,6 +1916,7 @@ class MintlayerSurveillanceViewModel(
                 _poolOpsStatusMessage.value = msg
                 _coldDecommWalletState.value = _coldDecommWalletState.value.copy(statusMessage = msg)
                 _pendingColdDecommission.value = null
+                _pendingColdDecommFromExternalOrigin.value = false
                 syncPoolOperatorWallet(PoolOperatorWalletRole.COLD_DECOMMISSION)
                 if (_poolOpsConfig.value != null) {
                     refreshPoolOpsNow()
@@ -1717,26 +1933,60 @@ class MintlayerSurveillanceViewModel(
         callbackUrlOverride: String = "",
         expectedPoolId: String = "",
         broadcastNonce: String = "",
+        externalOriginConfirmed: Boolean = false,
         onResult: (Result<String>) -> Unit = {}
     ) {
+        if (_pendingColdDecommFromExternalOrigin.value && !externalOriginConfirmed) {
+            val err = SecurityException(
+                "Confirm the external cold-decommission origin checkbox before broadcasting signed transaction hex."
+            )
+            _poolOpsStatusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
         launchSingleFlightTx(
             onBusy = {
                 onResult(Result.failure(IllegalStateException("Another transaction broadcast is already in progress.")))
             }
         ) {
+            val resolvedPoolId = expectedPoolId.trim().ifBlank { _pendingColdDecommission.value?.poolId.orEmpty() }
+            val resolvedNonce = broadcastNonce.trim().ifBlank { _pendingColdDecommission.value?.broadcastNonce.orEmpty() }
+            val validatedHex = withContext(Dispatchers.Default) {
+                validateSignedColdDecommissionHexLocally(
+                    signedHex = signedTxHex,
+                    expectedPoolId = resolvedPoolId.ifBlank { null }
+                )
+            }.getOrElse { err ->
+                _poolOpsStatusMessage.value = err.message ?: "Signed cold-decommission hex failed local validation."
+                onResult(Result.failure(err))
+                return@launchSingleFlightTx
+            }
             val cfg = poolOpsVaultStore.loadConfig()
             val token = poolOpsVaultStore.loadDecryptedToken()
+            val resolvedCallbackUrl = if (cfg != null) {
+                PoolOpsTransportGuard.resolveColdDecommissionCallbackUrl(
+                    callbackUrl = callbackUrlOverride,
+                    pairedConfig = cfg
+                ).getOrElse { err ->
+                    _poolOpsStatusMessage.value = err.message ?: "Untrusted cold-decommission callback URL rejected."
+                    onResult(Result.failure(err))
+                    return@launchSingleFlightTx
+                }.targetBroadcastUrl
+            } else {
+                callbackUrlOverride
+            }
             val res = poolOpsClient.broadcastSignedColdDecommission(
                 config = cfg,
                 bearerToken = token,
-                signedTxHex = signedTxHex,
-                callbackUrlOverride = callbackUrlOverride,
-                expectedPoolId = expectedPoolId.trim().ifBlank { _pendingColdDecommission.value?.poolId.orEmpty() },
-                broadcastNonce = broadcastNonce.trim().ifBlank { _pendingColdDecommission.value?.broadcastNonce.orEmpty() }
+                signedTxHex = validatedHex,
+                callbackUrlOverride = resolvedCallbackUrl,
+                expectedPoolId = resolvedPoolId,
+                broadcastNonce = resolvedNonce
             )
             res.onSuccess { msg ->
                 _poolOpsStatusMessage.value = msg
                 _pendingColdDecommission.value = null
+                _pendingColdDecommFromExternalOrigin.value = false
             }.onFailure { err ->
                 _poolOpsStatusMessage.value = err.message ?: "Cold-decommission broadcast failed."
             }
@@ -1857,6 +2107,7 @@ class MintlayerSurveillanceViewModel(
             _pendingPoolOpsPairUri.value = null
             _pendingPoolOpsPairFromExternalOrigin.value = false
             _poolOpsStatusMessage.value = "Paired with ${normalized.label} • Connecting…"
+            poolOpsForegroundActive = !_isAppLocked.value
             startPoolOpsMonitoringLoops()
         }.onFailure { err ->
             _poolOpsStatusMessage.value = err.message ?: "Unable to pair PoolOps node."
@@ -1864,11 +2115,57 @@ class MintlayerSurveillanceViewModel(
         onResult(saved)
     }
 
-    fun disconnectPoolOps() {
+    private fun isPoolOpsAuthRejected(err: Throwable?): Boolean {
+        return err is PoolOpsHttpStatusException && (err.httpCode == 401 || err.httpCode == 403)
+    }
+
+    private fun isPoolOpsTlsOrSecurityError(err: Throwable?): Boolean {
+        if (err == null) return false
+        return generateSequence(err) { it.cause }.any {
+            it is javax.net.ssl.SSLException ||
+                it is java.security.cert.CertificateException ||
+                it is SecurityException
+        }
+    }
+
+    private fun haltPoolOpsLoopsForAuthFailure(nodeId: String, httpCode: Int) {
         poolOpsPollJob?.cancel()
         poolOpsSseJob?.cancel()
         poolOpsPollJob = null
         poolOpsSseJob = null
+        _poolOpsHealth.value = (_poolOpsHealth.value ?: PoolOpsHealthSnapshot(nodeId = nodeId)).copy(
+            status = PoolOpsNodeStatus.OFFLINE,
+            errorNote = "Pairing token rejected (HTTP $httpCode). Please re-pair with ML-PoolOps."
+        )
+        _poolOpsStatusMessage.value = "ML-PoolOps auth rejected (HTTP $httpCode) — re-pair required."
+    }
+
+    fun setPoolOpsForegroundActive(active: Boolean) {
+        val effectiveActive = active && !_isAppLocked.value
+        if (poolOpsForegroundActive == effectiveActive) return
+        poolOpsForegroundActive = effectiveActive
+        if (!effectiveActive) {
+            poolOpsPollJob?.cancel()
+            poolOpsSseJob?.cancel()
+            refreshPoolOpsJob?.cancel()
+            poolOpsPollJob = null
+            poolOpsSseJob = null
+            refreshPoolOpsJob = null
+            _isSyncingPoolOps.value = false
+        } else if (poolOpsVaultStore.isPaired() && _poolOpsConfig.value != null) {
+            startPoolOpsMonitoringLoops()
+        }
+    }
+
+    fun disconnectPoolOps() {
+        poolOpsSessionGeneration++
+        poolOpsPollJob?.cancel()
+        poolOpsSseJob?.cancel()
+        refreshPoolOpsJob?.cancel()
+        poolOpsPollJob = null
+        poolOpsSseJob = null
+        refreshPoolOpsJob = null
+        _isSyncingPoolOps.value = false
         poolOpsVaultStore.clearPairing()
         _poolOpsConfig.value = null
         _poolOpsHealth.value = null
@@ -1899,11 +2196,20 @@ class MintlayerSurveillanceViewModel(
             _poolOpsStatusMessage.value = msg
             return
         }
-        if (_isSyncingPoolOps.value) return
-        viewModelScope.launch {
+        if (_isSyncingPoolOps.value && refreshPoolOpsJob?.isActive == true) return
+        val sessionGen = poolOpsSessionGeneration
+        val job = viewModelScope.launch {
+            fun isSessionValid(): Boolean =
+                coroutineContext.isActive &&
+                    sessionGen == poolOpsSessionGeneration &&
+                    _poolOpsConfig.value != null &&
+                    poolOpsVaultStore.isPaired()
+
             _isSyncingPoolOps.value = true
             try {
+                var skipPoolsFetch = false
                 val healthRes = poolOpsClient.fetchHealth(config, token)
+                if (!isSessionValid()) return@launch
                 healthRes.onSuccess { health ->
                     _poolOpsHealth.value = health
                     _poolOpsStatusMessage.value = "${health.status.badgeLabel} • ${health.latencyMs} ms"
@@ -1918,26 +2224,57 @@ class MintlayerSurveillanceViewModel(
                         poolOpsHealth = health
                     )
                 }.onFailure { err ->
-                    _poolOpsHealth.value = (_poolOpsHealth.value ?: PoolOpsHealthSnapshot(nodeId = config.nodeId)).copy(
-                        status = PoolOpsNodeStatus.OFFLINE,
-                        errorNote = err.message ?: "Companion unreachable (VPN/network offline)"
-                    )
-                    _poolOpsStatusMessage.value = err.message ?: "PoolOps unreachable — standalone Mainnet API v2 active"
+                    if (isPoolOpsAuthRejected(err)) {
+                        skipPoolsFetch = true
+                        haltPoolOpsLoopsForAuthFailure(
+                            nodeId = config.nodeId,
+                            httpCode = (err as PoolOpsHttpStatusException).httpCode
+                        )
+                    } else {
+                        if (isPoolOpsTlsOrSecurityError(err)) {
+                            skipPoolsFetch = true
+                        }
+                        _poolOpsHealth.value = (_poolOpsHealth.value ?: PoolOpsHealthSnapshot(nodeId = config.nodeId)).copy(
+                            status = PoolOpsNodeStatus.OFFLINE,
+                            errorNote = err.message ?: "Companion unreachable (VPN/network offline)"
+                        )
+                        _poolOpsStatusMessage.value = err.message ?: "PoolOps unreachable — standalone Mainnet API v2 active"
+                    }
                 }
 
-                val poolsRes = poolOpsClient.fetchPools(config, token)
-                poolsRes.onSuccess { pools ->
-                    _poolOpsPools.value = pools
+                if (!skipPoolsFetch && isSessionValid()) {
+                    val poolsRes = poolOpsClient.fetchPools(config, token)
+                    if (!isSessionValid()) return@launch
+                    poolsRes.onSuccess { pools ->
+                        _poolOpsPools.value = pools
+                    }.onFailure { err ->
+                        if (isPoolOpsAuthRejected(err)) {
+                            haltPoolOpsLoopsForAuthFailure(
+                                nodeId = config.nodeId,
+                                httpCode = (err as PoolOpsHttpStatusException).httpCode
+                            )
+                        }
+                    }
                 }
             } finally {
-                _isSyncingPoolOps.value = false
+                if (refreshPoolOpsJob === coroutineContext[Job]) {
+                    _isSyncingPoolOps.value = false
+                }
             }
         }
+        refreshPoolOpsJob = job
     }
 
     private fun startPoolOpsMonitoringLoops() {
         poolOpsPollJob?.cancel()
         poolOpsSseJob?.cancel()
+        refreshPoolOpsJob?.cancel()
+        poolOpsPollJob = null
+        poolOpsSseJob = null
+        refreshPoolOpsJob = null
+        _isSyncingPoolOps.value = false
+        val sessionGen = ++poolOpsSessionGeneration
+        if (!poolOpsForegroundActive || _isAppLocked.value) return
         val config = poolOpsVaultStore.loadConfig() ?: return
         val token = poolOpsVaultStore.loadDecryptedToken() ?: return
         val policyCheck = PoolOpsTransportGuard.validatePairingConfig(
@@ -1952,7 +2289,7 @@ class MintlayerSurveillanceViewModel(
         }
 
         poolOpsPollJob = viewModelScope.launch {
-            while (isActive) {
+            while (isActive && poolOpsForegroundActive && sessionGen == poolOpsSessionGeneration && _poolOpsConfig.value != null) {
                 refreshPoolOpsNow()
                 delay(25_000L)
             }
@@ -1960,13 +2297,14 @@ class MintlayerSurveillanceViewModel(
 
         poolOpsSseJob = viewModelScope.launch(Dispatchers.IO) {
             var backoffMs = 12_000L
-            while (isActive) {
+            while (isActive && poolOpsForegroundActive && sessionGen == poolOpsSessionGeneration && _poolOpsConfig.value != null) {
                 val cursor = poolOpsVaultStore.loadLastSseEventId()
                 val streamRes = poolOpsClient.streamEventsOnce(
                     config = config,
                     bearerToken = token,
                     lastEventId = cursor,
                     onEvent = { event ->
+                        if (sessionGen != poolOpsSessionGeneration || _poolOpsConfig.value == null) return@streamEventsOnce
                         backoffMs = 12_000L
                         poolOpsVaultStore.saveLastSseEventId(event.eventId)
                         val dedupeKey = event.canonicalDedupeKey()
@@ -1997,17 +2335,19 @@ class MintlayerSurveillanceViewModel(
                         }
                     }
                 )
+                if (sessionGen != poolOpsSessionGeneration || !poolOpsForegroundActive || _poolOpsConfig.value == null) {
+                    break
+                }
                 if (streamRes.isSuccess) {
                     backoffMs = 12_000L
                     delay(backoffMs)
                 } else {
                     val err = streamRes.exceptionOrNull()
-                    if (err is PoolOpsHttpStatusException && (err.httpCode == 401 || err.httpCode == 403)) {
-                        _poolOpsHealth.value = (_poolOpsHealth.value ?: PoolOpsHealthSnapshot(nodeId = config.nodeId)).copy(
-                            status = PoolOpsNodeStatus.OFFLINE,
-                            errorNote = "Pairing token rejected (HTTP ${err.httpCode}). Please re-pair with ML-PoolOps."
+                    if (isPoolOpsAuthRejected(err)) {
+                        haltPoolOpsLoopsForAuthFailure(
+                            nodeId = config.nodeId,
+                            httpCode = (err as PoolOpsHttpStatusException).httpCode
                         )
-                        _poolOpsStatusMessage.value = "ML-PoolOps auth rejected (HTTP ${err.httpCode}) — re-pair required."
                         break
                     }
                     backoffMs = if (err is PoolOpsHttpStatusException && err.httpCode == 429) {
@@ -2101,6 +2441,8 @@ class MintlayerSurveillanceViewModel(
         passphrase: String? = null,
         walletName: String = "My Mintlayer Wallet",
         backupVerified: Boolean = false,
+        requireHardwareUserAuth: Boolean = false,
+        unlockedEncryptCipher: Cipher? = null,
         onResult: (Result<NonCustodialVaultProfile>) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -2109,7 +2451,9 @@ class MintlayerSurveillanceViewModel(
                     rawMnemonic = rawMnemonic,
                     passphrase = passphrase,
                     walletName = walletName,
-                    backupVerified = backupVerified
+                    backupVerified = backupVerified,
+                    requireHardwareUserAuth = requireHardwareUserAuth || (unlockedEncryptCipher != null),
+                    unlockedEncryptCipher = unlockedEncryptCipher
                 )
             }
             res.onSuccess { profile ->
@@ -2310,7 +2654,10 @@ class MintlayerSurveillanceViewModel(
                         }?.let { prof ->
                             async {
                                 try {
-                                    bitcoinWalletEngine.syncBitcoinWallet(prof)
+                                    bitcoinWalletEngine.syncBitcoinWallet(
+                                        prof,
+                                        previousSnapshot = _bitcoinSnapshot.value
+                                    )
                                 } catch (ce: kotlinx.coroutines.CancellationException) {
                                     throw ce
                                 } catch (_: Exception) {
@@ -2522,7 +2869,17 @@ class MintlayerSurveillanceViewModel(
                                 if (id.isNotBlank()) add(id)
                             }
                         }
-                        _persistedHtlcSwaps.value = htlcSwapPersistenceStore.reconcileWithConfirmedTxs(confirmedTxIds)
+                        htlcSwapPersistenceStore.reconcileWithConfirmedTxsResult(confirmedTxIds)
+                            .onSuccess { updatedSwaps ->
+                                _persistedHtlcSwaps.value = updatedSwaps
+                                _htlcRecoveryStorageError.value = null
+                            }
+                            .onFailure { err ->
+                                val msg = err.message
+                                    ?: "Unable to unlock encrypted HTLC swap recovery store; preserving encrypted records untouched."
+                                _htlcRecoveryStorageError.value = msg
+                                _nonCustodialStatusMessage.value = msg
+                            }
                     }
 
                     val btcSummary = (btcSnap ?: _bitcoinSnapshot.value)
@@ -2666,7 +3023,7 @@ class MintlayerSurveillanceViewModel(
         }
     }
 
-    fun wipeNonCustodialWallet() {
+    fun wipeNonCustodialWallet(clearRecoveryStores: Boolean = false) {
         if (txExecutionMutex.isLocked) {
             _nonCustodialStatusMessage.value = "Cannot remove wallet account while a transaction broadcast is in progress."
             return
@@ -2691,13 +3048,30 @@ class MintlayerSurveillanceViewModel(
         walletVaultManager.wipeVault()
         pendingSpentUtxoTracker.clearAll()
         NonCustodialSnapshotCacheStore.clearAllWalletCaches(getApplication())
+        val retainedRecoveryStatus: String? = if (clearRecoveryStores) {
+            htlcSwapPersistenceStore.clearAll()
+            bridgeTransferPersistenceStore.clearAll()
+            _persistedHtlcSwaps.value = emptyList()
+            _trackedBridgeTransfers.value = emptyList()
+            _htlcRecoveryStorageError.value = null
+            _bridgeRecoveryStorageError.value = null
+            null
+        } else {
+            val hasHtlcData = htlcSwapPersistenceStore.hasEncryptedData()
+            val hasBridgeData = bridgeTransferPersistenceStore.hasEncryptedData()
+            if (hasHtlcData || hasBridgeData) {
+                "Wallet keys wiped. Encrypted HTLC/Bridge recovery records were retained on device for active swap or bridge recovery."
+            } else {
+                null
+            }
+        }
         BackgroundAlertScheduler.syncSchedule(getApplication())
         _nonCustodialVaultProfile.value = null
         _walletAccounts.value = emptyList()
         _nonCustodialSnapshot.value = null
         _bitcoinSnapshot.value = null
         _nonCustodialTxHistory.value = emptyList()
-        _nonCustodialStatusMessage.value = null
+        _nonCustodialStatusMessage.value = retainedRecoveryStatus
         refreshPoolPayoutsDestinationAccounts(statusOverride = null)
     }
 
@@ -2727,7 +3101,21 @@ class MintlayerSurveillanceViewModel(
 
     fun removeConfirmedHtlcSwap(swapId: String) {
         htlcSwapPersistenceStore.removeIfConfirmedTerminal(swapId)
-        _persistedHtlcSwaps.value = htlcSwapPersistenceStore.listAll()
+        refreshPersistedHtlcSwapsFromStore()
+    }
+
+    fun removeTrackedBridgeTransfer(requestUuid: String) {
+        bridgeTransferPersistenceStore.removeResult(requestUuid)
+            .onSuccess { updated ->
+                _trackedBridgeTransfers.value = updated
+                _bridgeRecoveryStorageError.value = null
+            }
+            .onFailure { err ->
+                val msg = err.message
+                    ?: "Unable to unlock encrypted Bridge transfer recovery store; preserving encrypted records untouched."
+                _bridgeRecoveryStorageError.value = msg
+                _nonCustodialStatusMessage.value = msg
+            }
     }
 
     fun prepareBitcoinHtlcFunding(
@@ -2805,7 +3193,7 @@ class MintlayerSurveillanceViewModel(
                 persistenceStore = htlcSwapPersistenceStore,
                 unlockedCipher = unlockedCipher
             )
-            _persistedHtlcSwaps.value = htlcSwapPersistenceStore.listAll()
+            refreshPersistedHtlcSwapsFromStore()
             res.onSuccess { outcome ->
                 recordAndEvictPendingSpentBtcInputs(plan.accountId, plan.selectedInputs, outcome.txid)
                 _nonCustodialTxHistory.value = WalletTransactionHistoryEngine.mergeAndSortRecords(
@@ -2861,7 +3249,7 @@ class MintlayerSurveillanceViewModel(
                 persistenceStore = htlcSwapPersistenceStore,
                 unlockedCipher = unlockedCipher
             )
-            _persistedHtlcSwaps.value = htlcSwapPersistenceStore.listAll()
+            refreshPersistedHtlcSwapsFromStore()
             res.onSuccess { outcome ->
                 _nonCustodialTxHistory.value = WalletTransactionHistoryEngine.mergeAndSortRecords(
                     primary = listOf(outcome.optimisticRecord),
@@ -2913,7 +3301,7 @@ class MintlayerSurveillanceViewModel(
                 persistenceStore = htlcSwapPersistenceStore,
                 unlockedCipher = unlockedCipher
             )
-            _persistedHtlcSwaps.value = htlcSwapPersistenceStore.listAll()
+            refreshPersistedHtlcSwapsFromStore()
             res.onSuccess { outcome ->
                 _nonCustodialTxHistory.value = WalletTransactionHistoryEngine.mergeAndSortRecords(
                     primary = listOf(outcome.optimisticRecord),
@@ -2960,6 +3348,8 @@ class MintlayerSurveillanceViewModel(
                 if (blocks.isNotEmpty()) {
                     _explorerRecentBlocks.value = blocks
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (_: Exception) {
                 // Keep last known chain pulse & blocks on transient network errors
             } finally {
@@ -3113,7 +3503,8 @@ class MintlayerSurveillanceViewModel(
 
     fun signAndBroadcastStakingPlan(
         plan: PreparedStakingTransactionPlan,
-        onResult: (Result<TransactionDetailRecord>) -> Unit
+        onResult: (Result<TransactionDetailRecord>) -> Unit,
+        unlockedCipher: Cipher? = null
     ) {
         launchSingleFlightTx(
             onBusy = {
@@ -3125,7 +3516,11 @@ class MintlayerSurveillanceViewModel(
                 onResult(Result.failure(err))
                 return@launchSingleFlightTx
             }
-            val res = walletStakingTxBuilder.signAndBroadcast(walletVaultManager, plan)
+            val res = walletStakingTxBuilder.signAndBroadcast(
+                vaultManager = walletVaultManager,
+                plan = plan,
+                unlockedCipher = unlockedCipher
+            )
             res.onSuccess { outcome ->
                 recordAndEvictPendingSpentMlInputs(plan.accountId, plan.selectedCoinInputs, outcome.txId)
                 val updated = WalletTransactionHistoryEngine.mergeAndSortRecords(
@@ -3322,7 +3717,8 @@ class MintlayerSurveillanceViewModel(
 
     fun signAndBroadcastDexPlan(
         plan: PreparedDexTransactionPlan,
-        onResult: (Result<TransactionDetailRecord>) -> Unit
+        onResult: (Result<TransactionDetailRecord>) -> Unit,
+        unlockedCipher: Cipher? = null
     ) {
         launchSingleFlightTx(
             onBusy = {
@@ -3334,7 +3730,11 @@ class MintlayerSurveillanceViewModel(
                 onResult(Result.failure(err))
                 return@launchSingleFlightTx
             }
-            val res = walletDexTxBuilder.signAndBroadcast(walletVaultManager, plan)
+            val res = walletDexTxBuilder.signAndBroadcast(
+                vaultManager = walletVaultManager,
+                plan = plan,
+                unlockedCipher = unlockedCipher
+            )
             res.onSuccess { outcome ->
                 recordAndEvictPendingSpentMlInputs(plan.accountId, plan.selectedInputs, outcome.txId)
                 _nonCustodialTxHistory.value = WalletTransactionHistoryEngine.mergeAndSortRecords(
@@ -3453,7 +3853,8 @@ class MintlayerSurveillanceViewModel(
 
     fun signAndBroadcastHtlcPlan(
         plan: PreparedHtlcTransactionPlan,
-        onResult: (Result<TransactionDetailRecord>) -> Unit
+        onResult: (Result<TransactionDetailRecord>) -> Unit,
+        unlockedCipher: Cipher? = null
     ) {
         launchSingleFlightTx(
             onBusy = {
@@ -3468,9 +3869,10 @@ class MintlayerSurveillanceViewModel(
             val res = walletHtlcSwapEngine.signAndBroadcast(
                 vaultManager = walletVaultManager,
                 plan = plan,
-                persistenceStore = htlcSwapPersistenceStore
+                persistenceStore = htlcSwapPersistenceStore,
+                unlockedCipher = unlockedCipher
             )
-            _persistedHtlcSwaps.value = htlcSwapPersistenceStore.listAll()
+            refreshPersistedHtlcSwapsFromStore()
             res.onSuccess { outcome ->
                 recordAndEvictPendingSpentMlInputs(plan.accountId, plan.selectedCoinInputs, outcome.txId)
                 _nonCustodialTxHistory.value = WalletTransactionHistoryEngine.mergeAndSortRecords(
@@ -3563,7 +3965,8 @@ class MintlayerSurveillanceViewModel(
 
     fun executeBridgeTransfer(
         plan: PreparedBridgeTransferPlan,
-        onResult: (Result<BridgeSubmissionOutcome>) -> Unit
+        onResult: (Result<BridgeSubmissionOutcome>) -> Unit,
+        unlockedCipher: Cipher? = null
     ) {
         launchSingleFlightTx(
             onBusy = {
@@ -3580,18 +3983,24 @@ class MintlayerSurveillanceViewModel(
             val res = walletBridgeOrchestrator.executeBridgeTransfer(
                 vaultManager = if (plan.direction == BridgeDirection.MINTLAYER_TO_EVM) walletVaultManager else null,
                 plan = plan,
-                persistenceStore = bridgeTransferPersistenceStore
+                persistenceStore = bridgeTransferPersistenceStore,
+                unlockedCipher = unlockedCipher
             )
             res.onSuccess { outcome ->
                 if (plan.direction == BridgeDirection.MINTLAYER_TO_EVM) {
                     recordAndEvictPendingSpentMlInputs(plan.accountId, plan.selectedInputs, outcome.transfer.sourceTxId)
                 }
-                val persisted = bridgeTransferPersistenceStore.upsert(outcome.transfer)
-                    .getOrElse {
-                        listOf(outcome.transfer) +
+                bridgeTransferPersistenceStore.upsert(outcome.transfer)
+                    .onSuccess { persisted ->
+                        _trackedBridgeTransfers.value = persisted
+                        _bridgeRecoveryStorageError.value = null
+                    }
+                    .onFailure { persistErr ->
+                        _bridgeRecoveryStorageError.value = persistErr.message
+                            ?: "Unable to persist updated bridge transfer record; keeping active recovery state in memory."
+                        _trackedBridgeTransfers.value = listOf(outcome.transfer) +
                             _trackedBridgeTransfers.value.filterNot { it.requestUuid == outcome.transfer.requestUuid }
                     }
-                _trackedBridgeTransfers.value = persisted
                 outcome.optimisticWalletRecord?.let { rec ->
                     _nonCustodialTxHistory.value = WalletTransactionHistoryEngine.mergeAndSortRecords(
                         primary = listOf(rec),
@@ -3608,6 +4017,7 @@ class MintlayerSurveillanceViewModel(
                     }
                 }
             }.onFailure { err ->
+                refreshTrackedBridgeTransfersFromStore()
                 _nonCustodialStatusMessage.value = err.message ?: "EVM Bridge submission failed."
                 onResult(Result.failure(err))
             }
@@ -3617,23 +4027,27 @@ class MintlayerSurveillanceViewModel(
     fun refreshBridgeTransferStatus(requestUuid: String) {
         viewModelScope.launch {
             bridgeApiClient.fetchBridgeRequestStatus(requestUuid).onSuccess { updated ->
-                val persisted = bridgeTransferPersistenceStore.updateFromStatus(updated)
-                if (persisted.isSuccess) {
-                    _trackedBridgeTransfers.value = persisted.getOrThrow()
-                } else {
-                    _trackedBridgeTransfers.value = _trackedBridgeTransfers.value.map { existing ->
-                        if (existing.requestUuid == requestUuid) {
-                            existing.copy(
-                                stage = updated.stage,
-                                rawApiState = updated.rawApiState,
-                                amountAfterFeesDecimal = updated.amountAfterFeesDecimal,
-                                amountAfterFeesBigDecimal = updated.amountAfterFeesBigDecimal,
-                                destinationTxId = updated.destinationTxId.ifBlank { existing.destinationTxId },
-                                updatedAtMs = System.currentTimeMillis()
-                            )
-                        } else existing
+                bridgeTransferPersistenceStore.updateFromStatus(updated)
+                    .onSuccess { persisted ->
+                        _trackedBridgeTransfers.value = persisted
+                        _bridgeRecoveryStorageError.value = null
                     }
-                }
+                    .onFailure { persistErr ->
+                        _bridgeRecoveryStorageError.value = persistErr.message
+                            ?: "Unable to persist refreshed bridge transfer status."
+                        _trackedBridgeTransfers.value = _trackedBridgeTransfers.value.map { existing ->
+                            if (existing.requestUuid == requestUuid) {
+                                existing.copy(
+                                    stage = updated.stage,
+                                    rawApiState = updated.rawApiState,
+                                    amountAfterFeesDecimal = updated.amountAfterFeesDecimal,
+                                    amountAfterFeesBigDecimal = updated.amountAfterFeesBigDecimal,
+                                    destinationTxId = updated.destinationTxId.ifBlank { existing.destinationTxId },
+                                    updatedAtMs = System.currentTimeMillis()
+                                )
+                            } else existing
+                        }
+                    }
             }
         }
     }
@@ -3894,23 +4308,6 @@ class MintlayerSurveillanceViewModel(
     val bridgedEvmDexPools: StateFlow<List<BridgedEvmDexPoolSnapshot>> = repository.bridgedEvmDexPools
     val venueDiscoveryState: StateFlow<VenueDiscoveryState> = repository.venueDiscoveryState
 
-    val dexBridgeTelemetrySummary: StateFlow<DexBridgeTelemetrySummary> = combine(
-        intelMainnetTrades,
-        intelMainnetWithdrawals,
-        atomicSwapOrders,
-        bridgedEvmDexPools,
-        marketOverview
-    ) { trades, flows, swapOrders, evmPools, market ->
-        computeDexBridgeTelemetrySummary(
-            trades = trades,
-            flows = flows,
-            atomicSwapOrders = swapOrders,
-            evmDexPools = evmPools,
-            spotPriceUsd = market.price
-        )
-    }.flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, DexBridgeTelemetrySummary())
-
     val stakingPoolLeaderboard: StateFlow<List<StakingPoolLeaderboardEntry>> = _liveFetchedPools.asStateFlow()
     private val _isSyncingStakingPools = MutableStateFlow(false)
     val isSyncingStakingPools: StateFlow<Boolean> = _isSyncingStakingPools.asStateFlow()
@@ -3934,14 +4331,13 @@ class MintlayerSurveillanceViewModel(
         marketOverview,
         stakingPoolLeaderboard,
         focusedWalletSummary,
-        _stakeFlowWindow,
         intelMainnetWithdrawals
-    ) { market, pools, focusedWallet, window, flows ->
+    ) { market, pools, focusedWallet, flows ->
         computeStakeAnalyticsSummary(
             market = market,
             pools = pools,
             focusedWallet = focusedWallet,
-            horizonWindow = window,
+            horizonWindow = "7D",
             observedFlows = flows
         )
     }.flowOn(Dispatchers.Default)
@@ -3970,6 +4366,9 @@ class MintlayerSurveillanceViewModel(
 
     init {
         InAppAuthPromptGuard.setDeferredLockListener(deferredAppLockListener)
+        repository.setPoolAlertDedupeClaimer { key -> poolOpsVaultStore.markDedupeKeySeen(key) }
+        refreshPersistedHtlcSwapsFromStore()
+        refreshTrackedBridgeTransfersFromStore()
         MintlayerNotificationHelper.ensureNotificationChannels(application)
         loadPersistedWalletSnapshotsFromPrefs()
         NonCustodialSnapshotCacheStore.loadStakingPoolsCache(application)
@@ -3993,6 +4392,8 @@ class MintlayerSurveillanceViewModel(
         )
         if (autoStartNetworkSync) {
             syncTelemetryCadenceForTab(_currentNavIndex.value)
+            // Non-blocking Mintlayer AIO GitHub Releases app-update check (6h throttle)
+            checkForAppUpdate(force = false)
             // Trigger initial background sync of Mintlayer Core Releases, Roadmap status & Mainnet Staking Pools
             syncRoadmapAndCoreReleases()
             val hasVaultAtStartup = walletVaultManager.hasVault()
@@ -4246,7 +4647,8 @@ class MintlayerSurveillanceViewModel(
             }
         }
 
-        if (poolOpsVaultStore.isPaired()) {
+        poolOpsForegroundActive = !_isAppLocked.value
+        if (poolOpsVaultStore.isPaired() && poolOpsForegroundActive) {
             startPoolOpsMonitoringLoops()
         }
 
@@ -4393,6 +4795,20 @@ class MintlayerSurveillanceViewModel(
         }
     }
 
+    private fun currentStakingTipHeightOrNull(): Long? {
+        val mktTip = repository.marketOverview.value.latestBlockHeight
+        if (mktTip > 0L) return mktTip
+        val poolOpsTip = _poolOpsHealth.value?.sync?.bestBlockHeight ?: 0L
+        if (poolOpsTip > 0L) return poolOpsTip
+        val walletTip = _nonCustodialSnapshot.value?.chainTipHeight ?: 0L
+        return walletTip.takeIf { it > 0L }
+    }
+
+    private fun currentLiveNetworkStakedMlOrNull(): Double? {
+        return repository.marketOverview.value.stakedSupplyMl
+            .takeIf { it.isFinite() && it > 0.0 }
+    }
+
     private fun WalletSummary.hasMeaningfulVerifiedData(): Boolean {
         return !isTestnetExcluded && (
             isAuthoritativeLiveScan ||
@@ -4499,23 +4915,36 @@ class MintlayerSurveillanceViewModel(
                     freshDlg.poolCostPerBlockMl > 0.0 -> freshDlg.poolCostPerBlockMl
                     else -> prevDlg.poolCostPerBlockMl
                 }
+                val liveSubsidyMl = com.example.data.model.MintlayerStakingMath.resolveBlockSubsidyMl(
+                    currentStakingTipHeightOrNull()
+                )
+                val liveNetworkStakedMl = currentLiveNetworkStakedMlOrNull()
                 val resolvedSaturation = if (freshDlg.poolSaturationPercent > 0.0) {
                     freshDlg.poolSaturationPercent
                 } else if (prevDlg.poolSaturationPercent > 0.0) {
                     prevDlg.poolSaturationPercent
                 } else {
-                    com.example.data.model.MintlayerStakingMath.computePoolSaturationPercent(resolvedTotalPoolStake)
+                    com.example.data.model.MintlayerStakingMath.computePoolSaturationPercent(
+                        totalPoolStakedMl = resolvedTotalPoolStake,
+                        operatorPledgeMl = resolvedOperatorPledge
+                    )
                 }
                 val resolvedEffectiveApy = com.example.data.model.MintlayerStakingMath.computePoolEffectiveApyPercent(
                     marginPercent = resolvedMargin,
                     costPerBlockMl = resolvedCost,
-                    isDecommissioned = resolvedDecommissioned
+                    isDecommissioned = resolvedDecommissioned,
+                    blockSubsidyMl = liveSubsidyMl,
+                    poolTotalStakedMl = resolvedTotalPoolStake.takeIf { it > 0.0 },
+                    operatorPledgeMl = resolvedOperatorPledge.takeIf { it > 0.0 },
+                    liveNetworkStakedMl = liveNetworkStakedMl
                 )
                 val resolvedPoolStatus = com.example.data.model.MintlayerStakingMath.resolvePoolStatusLabel(
                     operatorPledgeMl = resolvedOperatorPledge,
                     marginPercent = resolvedMargin,
                     saturationPercent = resolvedSaturation,
-                    isDecommissioned = resolvedDecommissioned
+                    isDecommissioned = resolvedDecommissioned,
+                    costPerBlockMl = resolvedCost,
+                    blockSubsidyMl = liveSubsidyMl
                 )
                 mergedDlgMap[dKey] = freshDlg.copy(
                     poolId = freshDlg.poolId.ifBlank { prevDlg.poolId },
@@ -5072,16 +5501,27 @@ class MintlayerSurveillanceViewModel(
                             val poolTotalVal = d.optDouble("poolTotalStakedMl", stakedVal)
                             val poolPledgeVal = d.optDouble("poolOperatorPledgeMl", 40_000.0)
                             val isDecommVal = d.optBoolean("isPoolDecommissioned", false)
+                            val liveSubsidyMl = com.example.data.model.MintlayerStakingMath.resolveBlockSubsidyMl(
+                                currentStakingTipHeightOrNull()
+                            )
+                            val liveNetworkStakedMl = currentLiveNetworkStakedMlOrNull()
                             val satVal = d.optDouble(
                                 "poolSaturationPercent",
-                                com.example.data.model.MintlayerStakingMath.computePoolSaturationPercent(poolTotalVal)
+                                com.example.data.model.MintlayerStakingMath.computePoolSaturationPercent(
+                                    totalPoolStakedMl = poolTotalVal,
+                                    operatorPledgeMl = poolPledgeVal
+                                )
                             )
                             val apyVal = d.optDouble(
                                 "poolEffectiveApyPercent",
                                 com.example.data.model.MintlayerStakingMath.computePoolEffectiveApyPercent(
                                     marginPercent = marginVal,
                                     costPerBlockMl = costVal,
-                                    isDecommissioned = isDecommVal
+                                    isDecommissioned = isDecommVal,
+                                    blockSubsidyMl = liveSubsidyMl,
+                                    poolTotalStakedMl = poolTotalVal.takeIf { it > 0.0 },
+                                    operatorPledgeMl = poolPledgeVal.takeIf { it > 0.0 },
+                                    liveNetworkStakedMl = liveNetworkStakedMl
                                 )
                             )
                             val statusVal = d.optString(
@@ -5090,7 +5530,9 @@ class MintlayerSurveillanceViewModel(
                                     operatorPledgeMl = poolPledgeVal,
                                     marginPercent = marginVal,
                                     saturationPercent = satVal,
-                                    isDecommissioned = isDecommVal
+                                    isDecommissioned = isDecommVal,
+                                    costPerBlockMl = costVal,
+                                    blockSubsidyMl = liveSubsidyMl
                                 )
                             )
                             delegations.add(
@@ -5562,27 +6004,7 @@ class MintlayerSurveillanceViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     // Precomputed off-main-thread Unified, Buy-Side, and Sell-Side Radar live execution streams (strictly On-Chain DEX & HTLC fills)
-    val radarCombinedFeedItems: StateFlow<List<Trade>> = combine(
-        _feedSubTab,
-        filteredRadarFills
-    ) { rawSubTab, liveFills ->
-        when (rawSubTab.coerceIn(0, 3)) {
-            1 -> liveFills.filter { trade ->
-                trade.dexOrBridgeVenue == DexAndBridgeVenue.NATIVE_DEX ||
-                    trade.exchange == ExchangeType.MINTLAYER_DEX ||
-                    trade.txHash.startsWith("mordr1", ignoreCase = true) ||
-                    (trade.orderIdBech32?.startsWith("mordr1", ignoreCase = true) == true)
-            }
-            2 -> liveFills.filter { trade ->
-                trade.dexOrBridgeVenue != null ||
-                    trade.exchange == ExchangeType.MINTLAYER_DEX ||
-                    (trade.orderIdBech32?.startsWith("mordr1", ignoreCase = true) == true)
-            }
-            3 -> emptyList()
-            else -> liveFills
-        }
-    }.flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val radarCombinedFeedItems: StateFlow<List<Trade>> = filteredRadarFills
 
     val radarBuySideItems: StateFlow<List<Trade>> = radarCombinedFeedItems
         .map { items -> items.filter { it.type == TradeType.BUY } }
@@ -5595,25 +6017,6 @@ class MintlayerSurveillanceViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _isSyncingHeatmap = MutableStateFlow(false)
-    val isSyncingHeatmap: StateFlow<Boolean> = _isSyncingHeatmap.asStateFlow()
-
-    // Precomputed off-main-thread Pure Live Multi-Exchange Order-Book & Stream Fill Density Heatmap
-    val orderBookHeatmapState: StateFlow<OrderBookHeatmapState> = combine(
-        intelMainnetTrades,
-        repository.liveExchangeOrderBooks,
-        atomicSwapOrders,
-        marketOverview,
-        repository.venueDiscoveryState
-    ) { trades, orderBooks, swapOrders, market, discovery ->
-        computeOrderBookDensityHeatmap(
-            trades = trades,
-            orderBooks = orderBooks,
-            fallbackSpotPrice = market.price,
-            activeVenues = discovery.activeVenues.mapNotNull { it.exchangeType },
-            atomicSwapOrders = swapOrders
-        )
-    }.flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, OrderBookHeatmapState())
 
     // Top self-custody recipient wallets on Mainnet strictly from verified external CEX withdrawals
     val topExitWallets: StateFlow<List<Pair<String, Double>>> = intelMainnetWithdrawals
@@ -5698,10 +6101,6 @@ class MintlayerSurveillanceViewModel(
     }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    fun classifyWallet(address: String, categoryOverride: String? = null): WalletClassificationInfo {
-        return MintlayerRepository.classifyAddressHeuristically(address, categoryOverride)
-    }
-
     fun isTestnetAddress(address: String): Boolean {
         return MintlayerNetwork.isTestnetAddress(address)
     }
@@ -5734,20 +6133,22 @@ class MintlayerSurveillanceViewModel(
         repository.setLiveOrderBooksForTest(snapshots)
     }
 
-    internal fun setHistoricalCandlesForTest(
-        snapshot: ExchangeHistoricalCandleSnapshot
-    ) {
-        repository.setHistoricalCandlesForTest(snapshot)
-    }
-
     override fun onCleared() {
         InAppAuthPromptGuard.clearDeferredLockListenerIfSame(deferredAppLockListener)
+        poolOpsPollJob?.cancel()
+        poolOpsSseJob?.cancel()
+        refreshPoolOpsJob?.cancel()
+        repository.setPoolAlertDedupeClaimer(null)
         repository.close()
         super.onCleared()
     }
 
     internal fun closeForTest() {
         InAppAuthPromptGuard.clearDeferredLockListenerIfSame(deferredAppLockListener)
+        poolOpsPollJob?.cancel()
+        poolOpsSseJob?.cancel()
+        refreshPoolOpsJob?.cancel()
+        repository.setPoolAlertDedupeClaimer(null)
         repository.close()
         viewModelScope.cancel()
     }
@@ -5790,7 +6191,6 @@ class MintlayerSurveillanceViewModel(
         // Fast 3,000ms sweeps on Wallet (0), Trade (1), Explorer/Feed (3), and Live API Heartbeat Workspace (6); 12,000ms eco cadence on other tabs
         val fastForeground = (navIndex == 0 || navIndex == 1 || navIndex == 3 || navIndex == 6)
         val swapFocused = (navIndex == 1) ||
-            (navIndex == 0 && _feedSubTab.value == 3) ||
             (navIndex == 3 && _intelHubSubTab.value == 0 && _intelAnalyticsSection.value == 1)
         repository.setTelemetryForegroundFastMode(
             fastMode = fastForeground,
@@ -5803,6 +6203,7 @@ class MintlayerSurveillanceViewModel(
     }
 
     fun ensureOrderBookHeatmapFresh() {
+        if (_isSyncingHeatmap.value) return
         viewModelScope.launch {
             _isSyncingHeatmap.value = true
             try {
@@ -5831,7 +6232,6 @@ class MintlayerSurveillanceViewModel(
         viewModelScope.launch {
             repository.triggerImmediateTelemetrySweep()
             repository.refreshOrderBookSnapshotsIfStale(maxAgeMs = 10_000L)
-            repository.refreshExchangeHistoricalCandlesIfStale(maxAgeMs = 15_000L)
         }
         val activeSubTab = _intelHubSubTab.value
         val activeSection = _intelAnalyticsSection.value
@@ -5855,8 +6255,9 @@ class MintlayerSurveillanceViewModel(
             val targetAddr = _focusedWalletAddress.value.trim()
             if (targetAddr.isNotBlank()) {
                 findLockedSummaryForAddress(targetAddr)?.let { cachedSnap ->
-                    if (_rawFocusedWalletSummary.value == null ||
-                        !_rawFocusedWalletSummary.value!!.address.equals(targetAddr, ignoreCase = true)
+                    val currentRaw = _rawFocusedWalletSummary.value
+                    if (currentRaw == null ||
+                        !currentRaw.address.equals(targetAddr, ignoreCase = true)
                     ) {
                         _rawFocusedWalletSummary.value = cachedSnap
                     }
@@ -5890,8 +6291,9 @@ class MintlayerSurveillanceViewModel(
             val targetAddr = _focusedWalletAddress.value.trim()
             if (targetAddr.isNotBlank()) {
                 findLockedSummaryForAddress(targetAddr)?.let { cachedSnap ->
-                    if (_rawFocusedWalletSummary.value == null ||
-                        !_rawFocusedWalletSummary.value!!.address.equals(targetAddr, ignoreCase = true)
+                    val currentRaw = _rawFocusedWalletSummary.value
+                    if (currentRaw == null ||
+                        !currentRaw.address.equals(targetAddr, ignoreCase = true)
                     ) {
                         _rawFocusedWalletSummary.value = cachedSnap
                     }
@@ -5931,13 +6333,6 @@ class MintlayerSurveillanceViewModel(
         _currentNavIndex.value = 2
         syncTelemetryCadenceForTab(2)
         refreshStakingPoolsNow()
-    }
-
-    fun setStakeFlowWindow(window: String) {
-        val clean = window.uppercase(Locale.US)
-        if (clean in setOf("24H", "7D", "30D")) {
-            _stakeFlowWindow.value = clean
-        }
     }
 
     fun refreshStakingPoolsNow(initialDelayIfWalletSyncing: Boolean = false) {
@@ -6078,71 +6473,6 @@ class MintlayerSurveillanceViewModel(
         _selectedRoadmapFilter.value = status
     }
 
-    fun loadMoreTeamMemberPosts(profileId: String) {
-        val archivePool = buildArchivePostsForMember(profileId)
-        _foundingTeamProfiles.value = _foundingTeamProfiles.value.map { profile ->
-            if (profile.id == profileId) {
-                val existingIds = profile.recentPosts.map { it.id }.toSet()
-                val nextBatch = archivePool.filter { it.id !in existingIds }.take(2)
-                if (nextBatch.isNotEmpty()) {
-                    val merged = profile.recentPosts + nextBatch
-                    val remaining = archivePool.count { candidate -> candidate.id !in merged.map { it.id }.toSet() }
-                    profile.copy(
-                        recentPosts = merged,
-                        hasMoreArchivePosts = remaining > 0,
-                        lastSyncedLabel = "LOADED +${nextBatch.size} DISPATCHES"
-                    )
-                } else {
-                    profile.copy(
-                        hasMoreArchivePosts = false,
-                        lastSyncedLabel = "ALL RECENT POSTS LOADED (${profile.recentPosts.size})"
-                    )
-                }
-            } else {
-                profile
-            }
-        }
-    }
-
-    fun syncTeamMemberXFeed(profileId: String) {
-        val now = System.currentTimeMillis()
-        val timeStr = SimpleDateFormat("HH:mm:ss 'UTC'", Locale.US).format(Date(now))
-        val latestTag = _coreNodeReleaseInfo.value.latestReleaseTag
-        val latestSha = _coreNodeReleaseInfo.value.latestCommitHash
-        val archivePool = buildArchivePostsForMember(profileId)
-
-        _foundingTeamProfiles.value = _foundingTeamProfiles.value.map { profile ->
-            if (profile.id == profileId) {
-                val existingIds = profile.recentPosts.map { it.id }.toSet()
-                val nextNew = archivePool.firstOrNull { it.id !in existingIds }
-                val updatedExisting = profile.recentPosts.mapIndexed { idx, post ->
-                    if (idx == 0) {
-                        post.copy(
-                            metricsSummary = "VERIFIED X STREAM • SYNCED $timeStr ($latestTag #$latestSha)"
-                        )
-                    } else {
-                        post
-                    }
-                }
-                val merged = if (nextNew != null) {
-                    val pinned = updatedExisting.filter { it.isPinned }
-                    val unpinned = updatedExisting.filterNot { it.isPinned }
-                    pinned + listOf(nextNew) + unpinned
-                } else {
-                    updatedExisting
-                }
-                val remaining = archivePool.count { candidate -> candidate.id !in merged.map { it.id }.toSet() }
-                profile.copy(
-                    recentPosts = merged,
-                    hasMoreArchivePosts = remaining > 0,
-                    lastSyncedLabel = "SYNCED $timeStr"
-                )
-            } else {
-                profile
-            }
-        }
-    }
-
     fun syncRoadmapAndCoreReleases() {
         if (_isSyncingRoadmap.value) return
         viewModelScope.launch {
@@ -6168,9 +6498,6 @@ class MintlayerSurveillanceViewModel(
                     _roadmapMilestones.value = _roadmapMilestones.value.map { milestone ->
                         milestone.copy(lastUpdatedLabel = "SYNCED $timeStr")
                     }
-                }
-                _foundingTeamProfiles.value = _foundingTeamProfiles.value.map { profile ->
-                    profile.copy(lastSyncedLabel = "SYNCED $timeStr")
                 }
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
@@ -6234,13 +6561,32 @@ class MintlayerSurveillanceViewModel(
         }.getOrElse { cachedEntry?.second }
     }
 
+    private fun sanitizeTrustedGithubUrl(rawUrl: String?, fallback: String): String {
+        val candidate = rawUrl?.trim().orEmpty()
+        if (candidate.isEmpty() || candidate.any { it.isWhitespace() || it.code < 0x20 }) {
+            return fallback
+        }
+        val parsed = runCatching { java.net.URI(candidate) }.getOrNull() ?: return fallback
+        if (!parsed.scheme.equals("https", ignoreCase = true)) return fallback
+        if (parsed.rawUserInfo != null || parsed.rawAuthority?.contains('@') == true) return fallback
+        val host = parsed.host?.lowercase(Locale.US).orEmpty()
+        val allowedHosts = setOf(
+            "github.com",
+            "docs.mintlayer.org",
+            "mintlayer.org",
+            "www.mintlayer.org",
+            "rbblab.com"
+        )
+        return if (host in allowedHosts) candidate else fallback
+    }
+
     private suspend fun fetchLatestGithubReleaseAndCommit(): Pair<CoreNodeReleaseInfo, List<RoadmapMilestone>>? = coroutineScope {
         try {
             val currentInfo = _coreNodeReleaseInfo.value
 
             // Parallelize all 3 GitHub REST calls concurrently with HTTP ETag conditional caching (304 Not Modified)
             val releasesRawDef = async(Dispatchers.IO) {
-                fetchGithubEndpointWithEtag("https://api.github.com/repos/mintlayer/mintlayer-core/releases?per_page=6")
+                fetchGithubEndpointWithEtag("https://api.github.com/repos/mintlayer/mintlayer-core/releases?per_page=10")
             }
 
             val commitsRawDef = async(Dispatchers.IO) {
@@ -6267,11 +6613,21 @@ class MintlayerSurveillanceViewModel(
             if (!releasesBody.isNullOrBlank()) {
                 val arr = JSONArray(releasesBody)
                 val parsedReleases = mutableListOf<CoreReleaseHistoryItem>()
+                var selectedLatestStable = false
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
+                    if (obj.optBoolean("draft", false)) continue
+                    val isPrereleaseFlag = obj.optBoolean("prerelease", false)
                     val tag = obj.optString("tag_name", "").trim()
+                    if (tag.isBlank()) continue
+                    val hasPrereleaseSuffix = tag.contains('-')
+                    if (isPrereleaseFlag || hasPrereleaseSuffix) continue
+
                     val name = obj.optString("name", "").trim().ifBlank { "Mintlayer Core $tag" }
-                    val htmlUrl = obj.optString("html_url", "https://github.com/mintlayer/mintlayer-core/releases").trim()
+                    val htmlUrl = sanitizeTrustedGithubUrl(
+                        obj.optString("html_url", ""),
+                        "https://github.com/mintlayer/mintlayer-core/releases"
+                    )
                     val pubRaw = obj.optString("published_at", "").trim()
                     val dateStr = if (pubRaw.length >= 10) pubRaw.substring(0, 10) else "2026"
                     val rawBody = obj.optString("body", "").trim()
@@ -6281,25 +6637,25 @@ class MintlayerSurveillanceViewModel(
                         .take(4)
                         .ifEmpty { listOf("Consensus, mempool, P2P networking, and wallet improvements in $tag.") }
 
-                    if (i == 0 && tag.isNotBlank()) {
+                    val isLatestStable = !selectedLatestStable
+                    if (isLatestStable) {
+                        selectedLatestStable = true
                         releaseTag = tag
                         releaseName = name
                         publishedDate = dateStr
                         releaseUrl = htmlUrl
                         releaseSummary = bulletLines.first().take(160)
                     }
-                    if (tag.isNotBlank()) {
-                        parsedReleases.add(
-                            CoreReleaseHistoryItem(
-                                tag = tag,
-                                title = name,
-                                dateLabel = dateStr,
-                                isLatest = (i == 0),
-                                changelogPoints = bulletLines,
-                                releaseUrl = htmlUrl
-                            )
+                    parsedReleases.add(
+                        CoreReleaseHistoryItem(
+                            tag = tag,
+                            title = name,
+                            dateLabel = dateStr,
+                            isLatest = isLatestStable,
+                            changelogPoints = bulletLines,
+                            releaseUrl = htmlUrl
                         )
-                    }
+                    )
                 }
                 if (parsedReleases.isNotEmpty()) {
                     releaseHistoryList = parsedReleases
@@ -6315,7 +6671,10 @@ class MintlayerSurveillanceViewModel(
                     val obj = arr.getJSONObject(i)
                     val fullSha = obj.optString("sha", "").trim()
                     val shortSha = if (fullSha.length >= 7) fullSha.substring(0, 7) else fullSha
-                    val htmlUrl = obj.optString("html_url", "https://github.com/mintlayer/mintlayer-core/commits").trim()
+                    val htmlUrl = sanitizeTrustedGithubUrl(
+                        obj.optString("html_url", ""),
+                        "https://github.com/mintlayer/mintlayer-core/commits"
+                    )
                     val commitObj = obj.optJSONObject("commit")
                     val message = commitObj?.optString("message", "")?.lines()?.firstOrNull()?.trim() ?: "Update mintlayer-core"
                     val authorObj = commitObj?.optJSONObject("author")
@@ -6359,7 +6718,10 @@ class MintlayerSurveillanceViewModel(
                         state == "OPEN" -> "ACTIVE PR"
                         else -> "CLOSED PR"
                     }
-                    val htmlUrl = obj.optString("html_url", "https://github.com/mintlayer/mintlayer-core/pulls").trim()
+                    val htmlUrl = sanitizeTrustedGithubUrl(
+                        obj.optString("html_url", ""),
+                        "https://github.com/mintlayer/mintlayer-core/pulls"
+                    )
                     val userObj = obj.optJSONObject("user")
                     val login = userObj?.optString("login", "mintlayer-dev") ?: "mintlayer-dev"
                     val updatedRaw = obj.optString("updated_at", "").trim()
@@ -6409,7 +6771,7 @@ class MintlayerSurveillanceViewModel(
             val computedTotalPrs = activeDevsList.size.coerceAtLeast(4) + 17
             val computedMilestonePct = ((computedMergedCount.toDouble() / computedTotalPrs.toDouble()) * 100.0)
                 .toInt()
-                .coerceIn(78, 96)
+                .coerceIn(78, 100)
 
             val updatedInfo = CoreNodeReleaseInfo(
                 latestReleaseTag = releaseTag,
@@ -6422,10 +6784,10 @@ class MintlayerSurveillanceViewModel(
                 officialRoadmapUrl = "https://github.com/mintlayer",
                 lastSyncedTimestamp = System.currentTimeMillis(),
                 isLiveSynced = true,
-                currentMilestoneTitle = "RBB Lab Active Track (Post-$releaseTag) • Atlas MWS, Connect SDK & ZK-Thunder",
+                currentMilestoneTitle = "Core $releaseTag Mainnet Consensus (Block #806,500), Babbage Testnet & API v2",
                 milestoneProgressPercent = computedMilestonePct,
-                milestoneStageIndex = 2,
-                milestoneStageLabel = "STAGE 3/4 • RBB LAB RC & FINAL QA",
+                milestoneStageIndex = 3,
+                milestoneStageLabel = "STAGE 4/4 • CORE $releaseTag MAINNET",
                 mergedPrCount = computedMergedCount,
                 totalMilestonePrCount = computedTotalPrs,
                 subsystemProgress = currentInfo.subsystemProgress,
@@ -6435,9 +6797,9 @@ class MintlayerSurveillanceViewModel(
             )
 
             val updatedMilestones = _roadmapMilestones.value.map { milestone ->
-                if (milestone.id == "milestone_core_v1_4_3" || milestone.id == "milestone_core_v1_2_0") {
+                if (milestone.id == "milestone_core_v1_5_0" || milestone.id == "milestone_core_v1_4_3" || milestone.id == "milestone_core_v1_2_0") {
                     milestone.copy(
-                        releaseTag = if (milestone.id == "milestone_core_v1_4_3") releaseTag else milestone.releaseTag,
+                        releaseTag = if (milestone.id == "milestone_core_v1_5_0") releaseTag else milestone.releaseTag,
                         lastUpdatedLabel = "GITHUB LIVE ($releaseTag)"
                     )
                 } else {
@@ -6445,66 +6807,11 @@ class MintlayerSurveillanceViewModel(
                 }
             }
             Pair(updatedInfo, updatedMilestones)
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (_: Exception) {
             null
         }
-    }
-
-    fun setChartExchange(exchange: ExchangeType) {
-        _selectedChartExchange.value = exchange
-        val matched = venueDiscoveryState.value.activeVenues.firstOrNull { it.exchangeType == exchange }
-        _selectedChartVenueItem.value = matched
-    }
-
-    fun setChartVenue(venue: MarketVenueItem) {
-        _selectedChartVenueItem.value = venue
-        _selectedChartExchange.value = venue.exchangeType ?: ExchangeType.DYNAMIC_LISTING
-    }
-
-    fun setChartTimeframe(timeframeLabel: String) {
-        val clean = timeframeLabel.trim()
-        if (clean.isEmpty()) return
-        _selectedChartTimeframe.value = clean
-        if (!clean.equals("Line", ignoreCase = true)) {
-            lastNonLineChartTimeframe = clean
-        }
-        ChartPreferencesStorage.saveChartTimeframe(
-            context = getApplication(),
-            timeframeLabel = clean,
-            lastNonLineTimeframeLabel = lastNonLineChartTimeframe
-        )
-    }
-
-    fun setChartStyle(style: CanvasChartSeriesStyle) {
-        _selectedChartStyle.value = style
-        ChartPreferencesStorage.saveChartStyle(getApplication(), style)
-        if (style != CanvasChartSeriesStyle.AREA &&
-            _selectedChartTimeframe.value.equals("Line", ignoreCase = true)
-        ) {
-            val restoredTf = lastNonLineChartTimeframe.ifBlank {
-                ChartPreferencesStorage.DEFAULT_TIMEFRAME_LABEL
-            }
-            _selectedChartTimeframe.value = restoredTf
-            ChartPreferencesStorage.saveChartTimeframe(
-                context = getApplication(),
-                timeframeLabel = restoredTf,
-                lastNonLineTimeframeLabel = restoredTf
-            )
-        }
-    }
-
-    fun toggleChartIndicator(indicatorKey: String) {
-        val canonical = ChartPreferencesStorage.canonicalizeIndicatorKey(indicatorKey)
-        if (canonical.isBlank()) return
-        val oscillators = setOf("MACD", "RSI", "KDJ", "WR")
-        val current = _activeChartIndicators.value
-        val updated = when {
-            canonical in current -> current - canonical
-            canonical in oscillators -> (current - oscillators) + canonical
-            else -> current + canonical
-        }
-        _activeChartIndicators.value = updated
-        ChartPreferencesStorage.saveActiveIndicators(getApplication(), updated)
     }
 
     fun setChartFullScreen(fullScreen: Boolean) {
@@ -6513,129 +6820,6 @@ class MintlayerSurveillanceViewModel(
 
     fun setGlobalSearchQuery(query: String) {
         _globalSearchQuery.value = query
-    }
-
-    fun submitGlobalSearch(query: String = _globalSearchQuery.value) {
-        val clean = query.trim()
-        if (clean.isBlank()) return
-        val resolved = resolveSearchedWalletAddress(clean, trackedWallets.value).ifBlank { clean }
-        focusWalletForTracking(resolved)
-        _walletsHubSubTab.value = 0
-        _currentNavIndex.value = 2
-        syncTelemetryCadenceForTab(2)
-    }
-
-    fun setFeedSubTab(tab: Int) {
-        val cleanTab = tab.coerceIn(0, 3)
-        val previousTab = _feedSubTab.value
-        _feedSubTab.value = cleanTab
-        syncTelemetryCadenceForTab(_currentNavIndex.value)
-        if (cleanTab == 3 && previousTab != 3) {
-            refreshAtomicSwapOrdersNow()
-        }
-    }
-
-    fun setFilterExchange(exchange: ExchangeType?) {
-        _filters.value = _filters.value.copy(
-            selectedExchange = exchange,
-            selectedVenueId = exchange?.name?.lowercase(Locale.US),
-            selectedDexBridgeVenue = null
-        )
-    }
-
-    fun setFilterVenue(venue: MarketVenueItem?) {
-        _filters.value = _filters.value.copy(
-            selectedExchange = venue?.exchangeType,
-            selectedVenueId = venue?.venueId,
-            selectedDexBridgeVenue = null
-        )
-    }
-
-    fun setFilterDexBridgeVenue(venue: DexAndBridgeVenue?) {
-        _filters.value = _filters.value.copy(
-            selectedDexBridgeVenue = venue,
-            selectedExchange = if (venue != null) null else _filters.value.selectedExchange,
-            selectedVenueId = if (venue != null) null else _filters.value.selectedVenueId
-        )
-    }
-
-    fun setFilterWalletLabel(labelType: WalletLabelType?) {
-        _filters.value = _filters.value.copy(selectedWalletLabel = labelType)
-    }
-
-    fun setTradeTypeFilter(tradeType: TradeType?) {
-        _filters.value = _filters.value.copy(
-            tradeTypeFilter = tradeType,
-            sideBySideBuysAndSells = false
-        )
-    }
-
-    fun toggleTradeDirectionSelection(targetType: TradeType) {
-        val cur = _filters.value
-        when {
-            cur.sideBySideBuysAndSells -> {
-                // Both BUYS and SELLS are currently selected -> deselect targetType, keep the other
-                val remaining = if (targetType == TradeType.BUY) TradeType.SELL else TradeType.BUY
-                _filters.value = cur.copy(
-                    tradeTypeFilter = remaining,
-                    sideBySideBuysAndSells = false
-                )
-            }
-            cur.tradeTypeFilter == null -> {
-                // Currently on ALL -> select targetType
-                _filters.value = cur.copy(
-                    tradeTypeFilter = targetType,
-                    sideBySideBuysAndSells = false
-                )
-            }
-            cur.tradeTypeFilter == targetType -> {
-                // Only targetType was selected -> deselect back to ALL
-                _filters.value = cur.copy(
-                    tradeTypeFilter = null,
-                    sideBySideBuysAndSells = false
-                )
-            }
-            else -> {
-                // The opposite tradeType was selected -> selecting this one activates BOTH (side-by-side mode!)
-                _filters.value = cur.copy(
-                    tradeTypeFilter = null,
-                    sideBySideBuysAndSells = true
-                )
-            }
-        }
-    }
-
-    fun setSideBySideBuysAndSells(enabled: Boolean) {
-        _filters.value = _filters.value.copy(
-            tradeTypeFilter = if (enabled) null else _filters.value.tradeTypeFilter,
-            sideBySideBuysAndSells = enabled
-        )
-    }
-
-    fun setMinAmountFilter(minAmount: Double) {
-        _filters.value = _filters.value.copy(
-            minAmountMl = minAmount.coerceAtLeast(0.0),
-            minAmountUsd = 0.0
-        )
-    }
-
-    fun setMinAmountUsdFilter(minUsd: Double) {
-        _filters.value = _filters.value.copy(
-            minAmountUsd = minUsd.coerceAtLeast(0.0),
-            minAmountMl = 0.0
-        )
-    }
-
-    fun toggleOnlySavedWallets() {
-        _filters.value = _filters.value.copy(onlySavedWallets = !_filters.value.onlySavedWallets)
-    }
-
-    fun setSearchQuery(query: String) {
-        _filters.value = _filters.value.copy(searchQuery = query)
-    }
-
-    fun resetFilters() {
-        _filters.value = FilterCriteria()
     }
 
     fun toggleStream() {
@@ -6658,10 +6842,6 @@ class MintlayerSurveillanceViewModel(
             WalletScopeMode.HD_CLUSTER
         }
         setWalletScopeMode(next)
-    }
-
-    fun setWalletTrackerSearchQuery(query: String) {
-        _walletTrackerSearchQuery.value = query
     }
 
     fun focusWalletForTracking(address: String) {
@@ -6864,20 +7044,11 @@ class MintlayerSurveillanceViewModel(
         }
     }
 
-    fun toggleTrackedWalletAlerts(address: String) {
-        val currentEntity = trackedWallets.value.firstOrNull {
-            it.address.equals(address.trim(), ignoreCase = true)
-        }
-        val currentlyEnabled = currentEntity?.let { it.alertOnWithdrawal || it.alertOnTrade } ?: true
-        setTrackedWalletAlertsEnabled(address, !currentlyEnabled)
-    }
-
     fun removeTrackedWallet(address: String) {
         val clean = address.trim()
         viewModelScope.launch {
             repository.removeTrackedWallet(clean)
             purgeAutoFilledAddressSnapshot(clean)
-            com.example.data.local.SavedAddressFolderStore.assignAddressToFolder(getApplication(), clean, null)
             val remainingWallets = trackedWallets.value.filterNot { it.address.equals(clean, ignoreCase = true) }
             if (_notificationPreferences.value.primaryWalletAddress.equals(clean, ignoreCase = true)) {
                 val nextPrimary = remainingWallets.firstOrNull()?.address.orEmpty()
@@ -7017,12 +7188,6 @@ class MintlayerSurveillanceViewModel(
         updateAndSaveNotificationPrefs { it.copy(visualTheme = theme) }
     }
 
-    fun cycleVisualTheme() {
-        val all = AppVisualTheme.entries
-        val nextIdx = (all.indexOf(_notificationPreferences.value.visualTheme) + 1) % all.size
-        setVisualTheme(all[nextIdx])
-    }
-
     fun setPhoneNotificationsEnabled(enabled: Boolean) {
         updateAndSaveNotificationPrefs { it.copy(phoneNotificationsEnabled = enabled) }
     }
@@ -7140,10 +7305,6 @@ class MintlayerSurveillanceViewModel(
         }
     }
 
-    fun toggleSmartRefresh() {
-        setSmartRefreshEnabled(!_notificationPreferences.value.smartRefreshEnabled)
-    }
-
     fun setBech32mDisplayMode(mode: com.example.data.model.Bech32mDisplayMode) {
         updateAndSaveNotificationPrefs { it.copy(bech32mDisplayMode = mode) }
     }
@@ -7166,15 +7327,6 @@ class MintlayerSurveillanceViewModel(
             cur.copy(
                 floatingMenuXFraction = clampedX,
                 floatingMenuYFraction = clampedY
-            )
-        }
-    }
-
-    fun resetFloatingMenuPosition() {
-        updateAndSaveNotificationPrefs { cur ->
-            cur.copy(
-                floatingMenuXFraction = NotificationPreferences.DEFAULT_FLOATING_MENU_X_FRACTION,
-                floatingMenuYFraction = NotificationPreferences.DEFAULT_FLOATING_MENU_Y_FRACTION
             )
         }
     }
@@ -7256,42 +7408,6 @@ class MintlayerSurveillanceViewModel(
         }
     }
 
-    fun triggerPriceTargetTestNotification(): Boolean {
-        val prefs = _notificationPreferences.value
-        val spot = marketOverview.value.price
-        val targetAddr = prefs.primaryWalletAddress.ifBlank {
-            trackedWallets.value.firstOrNull()?.address
-                ?: _focusedWalletAddress.value.ifBlank { "Unconfigured Wallet (Test Alert)" }
-        }
-        val testAlert = SurveillanceAlert(
-            id = "price_target_test_${System.currentTimeMillis()}",
-            timestamp = System.currentTimeMillis(),
-            title = "ML/USD Price Target Alert ($${String.format(Locale.US, "%.4f", prefs.priceTargetHighUsd)})",
-            message = "Mintlayer spot price ($${String.format(Locale.US, "%.4f", spot)}) crossed your configured USD target band [Low $${String.format(Locale.US, "%.4f", prefs.priceTargetLowUsd)} — High $${String.format(Locale.US, "%.4f", prefs.priceTargetHighUsd)}].",
-            walletAddress = targetAddr,
-            walletLabel = WalletLabelType.RETAIL,
-            amountMl = 100_000.0,
-            totalUsd = 100_000.0 * spot,
-            exchange = ExchangeType.MINTLAYER_DEX,
-            isWithdrawal = false,
-            isSavedWallet = true,
-            isSearchedWallet = true,
-            transactionType = AlertTransactionType.BUYING_COINS
-        )
-        repository.emitCustomAlert(testAlert)
-        val posted = MintlayerNotificationHelper.postPhoneNotificationForAlert(
-            context = getApplication(),
-            alert = testAlert,
-            prefs = prefs,
-            forceBypassFilters = true
-        )
-        if (posted) {
-            markAlertPostedIfNew(testAlert.id)
-            _phoneNotificationsSentCount.value += 1
-        }
-        return posted
-    }
-
     fun triggerTestPhoneNotification(transactionType: AlertTransactionType): Boolean {
         val targetAddr = trackedWallets.value.firstOrNull()?.address
             ?: _focusedWalletAddress.value.ifBlank { "Unconfigured Wallet (Test Alert)" }
@@ -7315,10 +7431,6 @@ class MintlayerSurveillanceViewModel(
             _phoneNotificationsSentCount.value += 1
         }
         return posted
-    }
-
-    fun triggerVolumeThresholdTestNotification(): Boolean {
-        return triggerTestPhoneNotification(AlertTransactionType.VOLUME_THRESHOLD_EXCEEDED)
     }
 
     private fun loadDelegationFilterFromPrefs(): DelegationFilterConfig {
@@ -7400,17 +7512,25 @@ class MintlayerSurveillanceViewModel(
 
         fun buildInitialCoreNodeReleaseInfo(): CoreNodeReleaseInfo {
             return CoreNodeReleaseInfo(
-                latestReleaseTag = "v1.4.5",
-                releaseTitle = "Mintlayer Core v1.4.5 — P2P Fork Budgeting, Nested Wallet CLI & Read-Only MCP Server",
-                publishedDateLabel = "2026-11-24",
-                latestCommitHash = "e41c79a",
-                latestCommitMessage = "v1.4.5: P2P fork-download budgeting, nested wallet-cli wizards, stdio MCP server & API server sorting fix",
-                releaseNotesSummary = "Latest RBB Lab Mainnet release (v1.4.5, no hard fork or resync required): P2P fork-download budgeting hardening, nested Wallet CLI grammar with interactive wizards, read-only stdio MCP server inside wallet RPC daemon, API server top-holder token sorting fix, plus UniFFI Kotlin/Swift Mobile SDKs.",
-                githubReleaseUrl = "https://github.com/mintlayer/mintlayer-core/releases",
+                latestReleaseTag = "v1.5.0",
+                releaseTitle = "Mintlayer Core v1.5.0 — Block #806,500 Consensus, Babbage Testnet & API Server v2",
+                publishedDateLabel = "2026-12",
+                latestCommitHash = "v1.5.0",
+                latestCommitMessage = "v1.5.0: Block #806,500 consensus activation, Babbage testnet, coupled daemon TimestampSearchData & API v2 schema v28->v31",
+                releaseNotesSummary = "Mintlayer Core v1.5.0 Mainnet upgrade (consensus activation at Block #806,500): closes mismatched PoS kernel/proof pool ID edge cases, enforces ZeroTokenTransferForbidden and token metadata URI rules, launches Babbage testnet, couples node-daemon/wallet-rpc-daemon upgrades, and advances API Server v2 schema v28->v31 with capped {items, truncated} listings.",
+                githubReleaseUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.0",
                 officialRoadmapUrl = "https://github.com/mintlayer",
                 lastSyncedTimestamp = System.currentTimeMillis(),
                 isLiveSynced = true,
                 recentCommits = listOf(
+                    CoreGitCommitItem(
+                        sha = "v1.5.0",
+                        message = "consensus & api-server: Core v1.5.0 Block #806,500 activation, ZeroTokenTransferForbidden, Babbage testnet & API v2 schema v31",
+                        authorName = "RBB Lab Core",
+                        dateLabel = "2026-12",
+                        subsystemTag = "CONSENSUS",
+                        commitUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.0"
+                    ),
                     CoreGitCommitItem(
                         sha = "e41c79a",
                         message = "mobile-bindings: ship UniFFI Kotlin (.aar) & Swift (.xcframework) native mobile wallet SDK (3,400 differential tests)",
@@ -7450,29 +7570,34 @@ class MintlayerSurveillanceViewModel(
                         dateLabel = "2026-10-11",
                         subsystemTag = "EXPLORER v2",
                         commitUrl = "https://github.com/mintlayer/mintlayer-core/commits/master"
-                    ),
-                    CoreGitCommitItem(
-                        sha = "5f72a1e",
-                        message = "p2p: harden peer scoring, orphan transaction pool eviction & block relay latency",
-                        authorName = "RBB Lab Core",
-                        dateLabel = "2026-09-29",
-                        subsystemTag = "P2P NET",
-                        commitUrl = "https://github.com/mintlayer/mintlayer-core/commits/master"
                     )
                 ),
                 releaseHistory = listOf(
                     CoreReleaseHistoryItem(
+                        tag = "v1.5.0",
+                        title = "Mintlayer Core v1.5.0 — Block #806,500 Consensus, Babbage Testnet & API v2 Schema v31",
+                        dateLabel = "2026-12",
+                        isLatest = true,
+                        changelogPoints = listOf(
+                            "Mainnet Consensus Fork (Block #806,500): Rejects mismatched PoS kernel/proof pool IDs, enforces ZeroTokenTransferForbidden, and tightens MLS-01 token metadata URI validation.",
+                            "Babbage Testnet & Coupled Daemons: Introduces Babbage testnet replacing Lovelace and requires matched node-daemon & wallet-rpc-daemon upgrades (TimestampSearchData).",
+                            "API Server v2 (Schema v28 -> v31): Adds 1,000-row capped {items, truncated} listings, HTTP 503 CatchupInProgress, HTTP 429 Retry-After, and offset <= 1,000,000 bounds.",
+                            "Staking & Security Hardening: Enforces stable Core v1.5.x compatibility, PSBT vector length consistency, and generic broadcast rejection safety."
+                        ),
+                        releaseUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.0"
+                    ),
+                    CoreReleaseHistoryItem(
                         tag = "v1.4.5",
                         title = "Mintlayer Core v1.4.5 — P2P Fork Budgeting, Nested Wallet CLI & Stdio MCP Server",
                         dateLabel = "2026-11-24",
-                        isLatest = true,
+                        isLatest = false,
                         changelogPoints = listOf(
                             "P2P Hardening: Fork-download budgeting post-initial sync bounds adversarial fork announcements.",
                             "Wallet CLI Redesign: Nested command grammar with interactive wizards and stricter password handling.",
                             "Read-Only MCP Server: Integrated stdio Model Context Protocol (MCP) server inside wallet RPC daemon.",
-                            "API Server Fix: Resolved PostgreSQL sorting for top-holder token rankings (no hard fork or resync required)."
+                            "API Server Fix: Resolved PostgreSQL sorting for top-holder token rankings."
                         ),
-                        releaseUrl = "https://github.com/mintlayer/mintlayer-core/releases"
+                        releaseUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.4.5"
                     ),
                     CoreReleaseHistoryItem(
                         tag = "Mobile SDK v1.0",
@@ -7498,7 +7623,7 @@ class MintlayerSurveillanceViewModel(
                             "Improved Hash Time-Locked Contract (HTLC) swap settlement via Mintlayer Connect SDK for AI agents & DEXs.",
                             "Completed native ML tokenomics transition (ERC-20 migration portal closed Nov 1, 2026)."
                         ),
-                        releaseUrl = "https://github.com/mintlayer/mintlayer-core/releases"
+                        releaseUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.4.3"
                     ),
                     CoreReleaseHistoryItem(
                         tag = "v1.4.0",
@@ -7510,7 +7635,7 @@ class MintlayerSurveillanceViewModel(
                             "Added Model Context Protocol (MCP) server framework in wallet-cli (PR #1521) for AI agent automation.",
                             "Expanded multi-language SDK parity across Go SDK (CGO-free), Rust SDK, Python SDK & Connect SDK."
                         ),
-                        releaseUrl = "https://github.com/mintlayer/mintlayer-core/releases"
+                        releaseUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.4.0"
                     ),
                     CoreReleaseHistoryItem(
                         tag = "v1.2.0",
@@ -7526,6 +7651,19 @@ class MintlayerSurveillanceViewModel(
                     )
                 ),
                 activeDevelopments = listOf(
+                    CoreDevelopmentItem(
+                        id = "dev_core_v150_mainnet",
+                        prNumber = "CORE v1.5.0",
+                        title = "Mintlayer Core v1.5.0 Consensus (Block #806,500), Babbage Testnet & API v2 Schema v31",
+                        statusTag = "LIVE / RELEASED",
+                        subsystemTag = "CONSENSUS",
+                        authorHandle = "@mintlayer",
+                        updatedLabel = "2026-12",
+                        summary = "Block #806,500 consensus activation (PoS kernel/proof pool ID verification, ZeroTokenTransferForbidden, token URI rules), Babbage testnet, and API Server v2 schema v28->v31.",
+                        url = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.0",
+                        progressPercent = 100,
+                        pipelineStageLabel = "STAGE 4/4 • CORE v1.5.0 MAINNET"
+                    ),
                     CoreDevelopmentItem(
                         id = "dev_mobile_sdk_uniffi",
                         prNumber = "MOBILE SDK",
@@ -7564,34 +7702,28 @@ class MintlayerSurveillanceViewModel(
                         url = "https://github.com/mintlayer/mintlayer-core/pulls",
                         progressPercent = 88,
                         pipelineStageLabel = "STAGE 3/4 • RBB LAB RC & QA"
-                    ),
-                    CoreDevelopmentItem(
-                        id = "dev_zk_thunder_bridge",
-                        prNumber = "PR #1989",
-                        title = "ZK Thunder L3 State Anchor & Multi-Language SDK Parity (Kotlin / Swift / Go / Rust / JS)",
-                        statusTag = "ACTIVE PR",
-                        subsystemTag = "CONNECT SDK",
-                        authorHandle = "@erubboli",
-                        updatedLabel = "LIVE 2026",
-                        summary = "Synchronizes ZK Thunder L3 rollup state anchors with Kotlin/Swift UniFFI Mobile SDKs, CGO-free Go SDK, Rust SDK, Python SDK, and Mintlayer Connect SDK.",
-                        url = "https://github.com/mintlayer/mintlayer-core/pulls",
-                        progressPercent = 88,
-                        pipelineStageLabel = "STAGE 3/4 • RBB LAB RC & QA"
                     )
                 ),
-                currentMilestoneTitle = "v1.5.0 RBB Lab Native Mobile SDKs, MCP AI Agents, Atlas MWS & ZK-Thunder",
-                milestoneProgressPercent = 92,
-                milestoneStageIndex = 2,
-                milestoneStageLabel = "STAGE 3/4 • RBB LAB RC & FINAL QA",
-                mergedPrCount = 23,
-                totalMilestonePrCount = 25,
+                currentMilestoneTitle = "v1.5.0 Mainnet Consensus (Block #806,500), Babbage Testnet & API v2 Schema v31",
+                milestoneProgressPercent = 100,
+                milestoneStageIndex = 3,
+                milestoneStageLabel = "STAGE 4/4 • CORE v1.5.0 MAINNET",
+                mergedPrCount = 24,
+                totalMilestonePrCount = 24,
                 subsystemProgress = listOf(
                     CoreSubsystemProgress(
                         id = "sub_consensus_pos",
-                        name = "Rust Core v1.4.5 Consensus, P2P Fork Budgeting & Mempool Limits",
+                        name = "Rust Core v1.5.0 Consensus (Block #806,500) & Babbage Testnet",
                         subsystemTag = "CONSENSUS",
-                        progressPercent = 98,
-                        statusSummary = "v1.4.5 Live • P2P fork-download budgeting & mempool cluster limits active on Mainnet"
+                        progressPercent = 100,
+                        statusSummary = "v1.5.0 Live • Block #806,500 fork rules, ZeroTokenTransferForbidden & coupled daemons active"
+                    ),
+                    CoreSubsystemProgress(
+                        id = "sub_explorer_sdks_mws",
+                        name = "API Server v2 (Schema v28 -> v31), Capped Listings & Explorer v2",
+                        subsystemTag = "EXPLORER v2",
+                        progressPercent = 100,
+                        statusSummary = "{items, truncated} 1,000-row caps, HTTP 503 CatchupInProgress & HTTP 429 Retry-After live"
                     ),
                     CoreSubsystemProgress(
                         id = "sub_mobile_uniffi_sdks",
@@ -7606,13 +7738,6 @@ class MintlayerSurveillanceViewModel(
                         subsystemTag = "MCP & HW",
                         progressPercent = 95,
                         statusSummary = "docs/mcp, llms.txt & wallet-cli stdio MCP live"
-                    ),
-                    CoreSubsystemProgress(
-                        id = "sub_explorer_sdks_mws",
-                        name = "Explorer v2, Indexer API v2, Go/Rust/Python/Connect SDKs & Atlas MWS",
-                        subsystemTag = "SDKS & MWS",
-                        progressPercent = 90,
-                        statusSummary = "Explorer v2 & multi-language SDKs live • Atlas MWS in RC"
                     )
                 )
             )
@@ -7670,23 +7795,39 @@ class MintlayerSurveillanceViewModel(
                 ),
                 RoadmapMilestone(
                     id = "milestone_core_v1_4_3",
-                    phaseTag = "DELIVERABLE #4 • 2026 H2 CORE v1.4.3",
-                    title = "Core v1.4.0–v1.4.3: Ledger HW Wallet, MCP Server CLI, Explorer v2 & Native ML Finalization",
+                    phaseTag = "DELIVERABLE #4 • 2026 H2 CORE v1.4.x",
+                    title = "Core v1.4.0–v1.4.5: Ledger HW Wallet, MCP Server CLI, P2P Budgeting & Native ML",
                     subtitle = "Retired Website Roadmap in Favor of Live RBB Lab GitHub Releases",
                     status = RoadmapMilestoneStatus.COMPLETED,
                     progressPercent = 100,
                     keyDeliverables = listOf(
-                        "Shipped Mintlayer Core v1.4.0–v1.4.3 with Ledger Hardware Wallet (Beta) and Model Context Protocol (MCP) AI CLI server.",
+                        "Shipped Mintlayer Core v1.4.0–v1.4.5 with Ledger Hardware Wallet (Beta), stdio MCP server, and P2P fork-download budgeting.",
                         "Deployed modernized Mainnet/Testnet Block Explorers (mintlayer/explorer) & Mintlayer Connect SDK HTLC upgrades.",
-                        "Finalized 100% native Mainnet ML tokenomics (official ERC-20 to native ML migration portal closed Nov 1, 2026) and retired static website roadmap."
+                        "Finalized 100% native Mainnet ML tokenomics (official ERC-20 to native ML migration portal closed Nov 1, 2026)."
                     ),
-                    sourceUrl = "https://github.com/mintlayer/mintlayer-core/releases",
-                    releaseTag = "v1.4.3",
-                    lastUpdatedLabel = "GITHUB LIVE (v1.4.3)"
+                    sourceUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.4.5",
+                    releaseTag = "v1.4.5",
+                    lastUpdatedLabel = "RBB LAB VERIFIED • MAINNET"
+                ),
+                RoadmapMilestone(
+                    id = "milestone_core_v1_5_0",
+                    phaseTag = "DELIVERABLE #5 • CORE v1.5.0 MAINNET",
+                    title = "Core v1.5.0: Block #806,500 Consensus Fork, Babbage Testnet & API v2 Schema v31",
+                    subtitle = "PoS Kernel/Proof Pool Verification • ZeroTokenTransferForbidden • Capped API v2 Listings",
+                    status = RoadmapMilestoneStatus.COMPLETED,
+                    progressPercent = 100,
+                    keyDeliverables = listOf(
+                        "Mainnet consensus activation at Block #806,500 closing mismatched PoS kernel/proof pool ID edge cases, forbidding zero-amount token transfers, and validating token metadata URIs.",
+                        "Launched Babbage testnet replacing Lovelace and coupled node-daemon / wallet-rpc-daemon upgrades with TimestampSearchData safety.",
+                        "Upgraded API Server v2 schema v28 -> v31 with 1,000-row {items, truncated} capped listings, HTTP 503 CatchupInProgress, and HTTP 429 Retry-After headers."
+                    ),
+                    sourceUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.0",
+                    releaseTag = "v1.5.0",
+                    lastUpdatedLabel = "GITHUB LIVE (v1.5.0)"
                 ),
                 RoadmapMilestone(
                     id = "milestone_mcp_ai_agents_2026",
-                    phaseTag = "DELIVERABLE #5 • AI AGENTS & MCP STACK",
+                    phaseTag = "DELIVERABLE #6 • AI AGENTS & MCP STACK",
                     title = "Mintlayer MCP Servers, llms.txt & Accountable AI Agent Finance on Bitcoin",
                     subtitle = "docs.mintlayer.org/mcp • wallet-cli MCP • AI Agent Guardrails",
                     status = RoadmapMilestoneStatus.COMPLETED,
@@ -7702,7 +7843,7 @@ class MintlayerSurveillanceViewModel(
                 ),
                 RoadmapMilestone(
                     id = "milestone_mobile_sdk_uniffi_2026",
-                    phaseTag = "DELIVERABLE #6 • NATIVE MOBILE SDK",
+                    phaseTag = "DELIVERABLE #7 • NATIVE MOBILE SDK",
                     title = "Mintlayer Kotlin & Swift UniFFI Mobile SDK (Android .aar & iOS .xcframework)",
                     subtitle = "org.mintlayer.wallet.bindings • MintlayerWalletBindings • 100% WASM Parity",
                     status = RoadmapMilestoneStatus.COMPLETED,
@@ -7718,7 +7859,7 @@ class MintlayerSurveillanceViewModel(
                 ),
                 RoadmapMilestone(
                     id = "milestone_atlas_mws_2026",
-                    phaseTag = "ACTIVE RBB LAB TRACK • 2026 Q4",
+                    phaseTag = "ACTIVE RBB LAB TRACK • POST-v1.5.0",
                     title = "Mintlayer Atlas, Web Services (MWS) & ZK Thunder L3 Mainnet",
                     subtitle = "Enterprise RWA Lifecycle Infrastructure & Layer-3 Rollup Mainnet",
                     status = RoadmapMilestoneStatus.IN_PROGRESS,
@@ -7729,7 +7870,7 @@ class MintlayerSurveillanceViewModel(
                         "Expanded Connect SDK dApp & MCP provider tooling across native mobile and desktop clients."
                     ),
                     sourceUrl = "https://github.com/mintlayer",
-                    releaseTag = "v1.5-RC",
+                    releaseTag = "v1.5+",
                     lastUpdatedLabel = "RBB LAB ACTIVE R&D"
                 ),
                 RoadmapMilestone(
@@ -7749,375 +7890,6 @@ class MintlayerSurveillanceViewModel(
                     lastUpdatedLabel = "RBB LAB SPEC & QA"
                 )
             )
-        }
-
-        fun buildFoundingTeamProfiles(): List<FoundingTeamMemberProfile> {
-            return listOf(
-                FoundingTeamMemberProfile(
-                    id = "founder_enrico_rubboli",
-                    name = "Enrico Rubboli",
-                    roleTitle = "Founder & CEO (Mintlayer & RBB Lab)",
-                    badgeTag = "FOUNDER",
-                    xHandle = "@enricorubboli",
-                    xProfileUrl = "https://x.com/enricorubboli",
-                    githubHandle = "@erubboli",
-                    githubUrl = "https://github.com/erubboli",
-                    websiteUrl = "https://enrico.rubbo.li",
-                    bioSummary = "Founder & CEO of Mintlayer and RBB Lab. Former Bitfinex & Tether core software architect leading Bitcoin Layer-2 scalability, UniFFI Kotlin/Swift Mobile SDKs, MCP AI agent tooling, native HTLC atomic swaps, and Rust core v1.4.3.",
-                    focusAreas = listOf("Kotlin/Swift Mobile SDK", "MCP & AI Agent Stack", "Rust Core v1.4.3"),
-                    recentPosts = listOf(
-                        TeamSocialPost(
-                            id = "enrico_post_0_mobile_sdk",
-                            dateLabel = "Pinned • Kotlin & Swift Mobile SDK",
-                            content = "Native mobile wallet primitives are now live for Android & iOS! Generated with UniFFI directly from our Rust SDK, org.mintlayer.wallet.bindings (.aar) and MintlayerWalletBindings (.xcframework) bring 100% @mintlayer/wasm-lib parity (3,400 differential test cases) with zero WebAssembly required.",
-                            postUrl = "https://docs.mintlayer.org/docs/build/sdks/mobile-bindings/",
-                            tagLabel = "MOBILE SDK",
-                            isPinned = true,
-                            threadReplies = listOf(
-                                "1/2 React Native's Hermes engine lacks a WebAssembly global, which previously blocked cross-platform builders. Native UniFFI bindings give Android 6.0+, iOS 15+, and Expo/React Native apps full Mintlayer cryptography & transaction encoding.",
-                                "2/2 Every error is cleanly typed (BindingsException / BindingsError) with zero panics across the FFI and full connect-sdk blob compatibility: https://docs.mintlayer.org/docs/build/sdks/mobile-bindings/"
-                            ),
-                            metricsSummary = "PINNED FOUNDER DISPATCH • KOTLIN & SWIFT UNIFFI SDK"
-                        ),
-                        TeamSocialPost(
-                            id = "enrico_post_1",
-                            dateLabel = "2026-11 • MCP & AI Agents",
-                            content = "AI agents are moving from chat assistants to autonomous financial actors. With Mintlayer's Model Context Protocol (MCP) servers (docs.mintlayer.org/mcp & wallet-cli MCP), AI agents can query UTXOs and execute deterministic native BTC HTLC swaps safely.",
-                            postUrl = "https://x.com/enricorubboli/status/1891001",
-                            tagLabel = "AI AGENTS & MCP",
-                            isPinned = false,
-                            threadReplies = listOf(
-                                "1/2 When AI agents gain financial authority, opaque smart contracts are a liability. Mintlayer's Bitcoin-anchored UTXO model and HTLC atomic swaps enforce cryptographic accountability on every single input and output.",
-                                "2/2 Developers can connect any LLM or autonomous agent to https://docs.mintlayer.org/mcp and https://docs.mintlayer.org/llms.txt right now."
-                            ),
-                            metricsSummary = "FOUNDER DISPATCH • AI AGENTS & MCP"
-                        ),
-                        TeamSocialPost(
-                            id = "enrico_post_2",
-                            dateLabel = "2026-10-28 • Core v1.4.3 & MCP CLI",
-                            content = "Mintlayer Core v1.4.3 is live on Mainnet. RBB Lab shipped the integrated wallet-cli MCP Server (PR #1521), modernized Block Explorers, Connect SDK HTLC atomic swap upgrades, Ledger hardware wallet support, and mempool cluster hardening.",
-                            postUrl = "https://x.com/enricorubboli/status/1891002",
-                            tagLabel = "CORE v1.4.3",
-                            threadReplies = listOf(
-                                "1/2 Combined with our Kotlin/Swift Mobile SDKs, CGO-free Go SDK, Rust SDK, Python SDK, and JS Connect SDK, developers and AI agents can integrate native Bitcoin L2 settlement in any stack.",
-                                "2/2 With the ERC-20 migration portal closed as of Nov 1, 2026, Mintlayer operates on 100% native Mainnet ML with local non-custodial signing."
-                            ),
-                            metricsSummary = "CORE ENGINEERING THREAD • v1.4.3 & MCP CLI"
-                        ),
-                        TeamSocialPost(
-                            id = "enrico_post_3",
-                            dateLabel = "2026-10-14 • Architecture",
-                            content = "With ZK Thunder L3 and Mintlayer Web Services (MWS), institutions and autonomous funds can issue and trade compliant MLS-01 real-world assets settled directly against native BTC liquidity with 5,200 TPS rollup throughput.",
-                            postUrl = "https://x.com/enricorubboli/status/1891003",
-                            tagLabel = "BTC DEFI",
-                            threadReplies = listOf(
-                                "1/2 Layer-2 UTXO finality anchors the state roots of ZK Thunder Layer-3, giving EVM developers and AI agents sub-second execution while inheriting Bitcoin-aligned security."
-                            ),
-                            metricsSummary = "ARCHITECTURE NOTE • ZK THUNDER L3"
-                        )
-                    ),
-                    hasMoreArchivePosts = true,
-                    lastSyncedLabel = "LIVE IN-APP STREAM"
-                ),
-                FoundingTeamMemberProfile(
-                    id = "founder_anna_macmillan",
-                    name = "Anna A. MacMillan",
-                    roleTitle = "Co-Founder & Chief Operating Officer (COO)",
-                    badgeTag = "CO-FOUNDER",
-                    xHandle = "@AnnaMacMillan",
-                    xProfileUrl = "https://x.com/AnnaMacMillan",
-                    githubHandle = "@mintlayer",
-                    githubUrl = "https://github.com/mintlayer",
-                    websiteUrl = "https://annamacmillan.com",
-                    bioSummary = "Co-Founder & COO of Mintlayer and RBB Lab co-founder driving institutional Real-World Asset (RWA) tokenization, accountable AI agent financial guardrails, Mintlayer Atlas & Web Services (MWS), and global capital partnerships.",
-                    focusAreas = listOf("RWA & AI Guardrails", "Mintlayer Atlas & MWS", "Global Operations"),
-                    recentPosts = listOf(
-                        TeamSocialPost(
-                            id = "anna_post_1",
-                            dateLabel = "Pinned • 2026 Strategy",
-                            content = "As AI agents gain financial authority across global markets, cryptographic accountability is non-negotiable. Mintlayer combines Bitcoin-native settlement, MLS-01 programmable compliance, native Mobile SDKs, and MCP AI servers across Core v1.4.3 and Atlas MWS.",
-                            postUrl = "https://x.com/AnnaMacMillan/status/1892001",
-                            tagLabel = "RWA & AI AGENTS",
-                            isPinned = true,
-                            threadReplies = listOf(
-                                "1/2 Institutional asset issuers and autonomous AI funds require protocol-level guardrails (allowlists, timelocks, atomic HTLC settlement) without smart-contract vulnerability surfaces.",
-                                "2/2 Projects like AI Copernicus show how autonomous AI-native funds can settle verifiable financial decisions on Bitcoin via Mintlayer."
-                            ),
-                            metricsSummary = "PINNED CO-FOUNDER DISPATCH • RWA & AI STRATEGY"
-                        ),
-                        TeamSocialPost(
-                            id = "anna_post_2",
-                            dateLabel = "2026-10-22 • Atlas MWS",
-                            content = "Connecting institutional capital networks, compliant MLS-01 asset issuance, and decentralized Bitcoin liquidity with Mintlayer Atlas and Mintlayer Web Services (MWS).",
-                            postUrl = "https://x.com/AnnaMacMillan/status/1892002",
-                            tagLabel = "OPERATIONS",
-                            threadReplies = listOf(
-                                "1/1 Enterprise partners can deploy managed Mintlayer nodes, indexers, MCP endpoints, and RWA issuance workflows in minutes through Atlas MWS."
-                            ),
-                            metricsSummary = "INSTITUTIONAL ROLLOUT • ATLAS MWS"
-                        ),
-                        TeamSocialPost(
-                            id = "anna_post_3",
-                            dateLabel = "2026-10-08 • Capital Markets",
-                            content = "Deepening global exchange liquidity and institutional market-making across ML/USDT venues and RioSwap while completing the 100% native Mainnet ML transition.",
-                            postUrl = "https://x.com/AnnaMacMillan/status/1892003",
-                            tagLabel = "LIQUIDITY",
-                            threadReplies = listOf(
-                                "1/1 Healthy two-sided liquidity across CEX spot venues and native HTLC atomic swap order books strengthens the entire Bitcoin L2 ecosystem."
-                            ),
-                            metricsSummary = "GLOBAL MARKETS • ECOSYSTEM GROWTH"
-                        ),
-                        TeamSocialPost(
-                            id = "anna_post_4",
-                            dateLabel = "2026-09-21 • Token Factory",
-                            content = "From tokenized treasury bills to carbon credits and equity instruments, Mintlayer Token Factory empowers regulated issuers to launch on Bitcoin Layer-2 with zero smart-contract vulnerability surface.",
-                            postUrl = "https://x.com/AnnaMacMillan/status/1892004",
-                            tagLabel = "RWA & BTC L2",
-                            threadReplies = listOf(
-                                "1/1 Protocol-native MLS-01 tokens eliminate Solidity re-entrancy risks while preserving full auditability."
-                            ),
-                            metricsSummary = "TOKENIZATION STANDARD • MLS-01"
-                        )
-                    ),
-                    hasMoreArchivePosts = true,
-                    lastSyncedLabel = "LIVE IN-APP STREAM"
-                ),
-                FoundingTeamMemberProfile(
-                    id = "team_mintlayer_official",
-                    name = "Mintlayer Official (@mintlayer)",
-                    roleTitle = "Official Protocol X Feed & Release Dispatches",
-                    badgeTag = "OFFICIAL X",
-                    xHandle = "@mintlayer",
-                    xProfileUrl = "https://x.com/mintlayer",
-                    githubHandle = "@mintlayer",
-                    githubUrl = "https://github.com/mintlayer",
-                    websiteUrl = "https://www.mintlayer.org",
-                    bioSummary = "Official X (Twitter) account for the Mintlayer Bitcoin Layer-2 protocol. Publishes real-time RBB Lab Core releases (v1.4.3), Kotlin & Swift UniFFI Mobile SDKs, AI Agent & MCP server updates, and native ML dispatches.",
-                    focusAreas = listOf("Kotlin & Swift Mobile SDK", "AI Agents & MCP Servers", "Core v1.4.3 Releases"),
-                    recentPosts = listOf(
-                        TeamSocialPost(
-                            id = "ml_post_0_mobile_sdk",
-                            dateLabel = "Pinned • Introducing Mintlayer Kotlin & Swift SDK",
-                            content = "Introducing the Mintlayer Kotlin & Swift SDK! Native mobile wallet primitives are now available for Android (org.mintlayer.wallet.bindings via .aar, Android 6.0+) and iOS (MintlayerWalletBindings via .xcframework, iOS 15+) generated with UniFFI directly from our Rust SDK—no WebAssembly required.",
-                            postUrl = "https://docs.mintlayer.org/docs/build/sdks/mobile-bindings/",
-                            tagLabel = "MOBILE SDK",
-                            isPinned = true,
-                            threadReplies = listOf(
-                                "1/3 Solves the React Native / Expo Gap: Because React Native's Hermes engine lacks a WebAssembly global, these native bindings give cross-platform and native mobile builders full wallet functionality.",
-                                "2/3 100% WASM Parity: Byte-for-byte identical outputs to @mintlayer/wasm-lib, verified against a 3,400-case differential test suite. Blobs work seamlessly with connect-sdk.",
-                                "3/3 Clean & Safe: Pure cryptography and encoding with typed errors (BindingsException / BindingsError) and zero panics across the FFI. Docs: https://docs.mintlayer.org/docs/build/sdks/mobile-bindings/"
-                            ),
-                            metricsSummary = "PINNED PROTOCOL ANNOUNCEMENT • KOTLIN & SWIFT SDK"
-                        ),
-                        TeamSocialPost(
-                            id = "ml_post_1",
-                            dateLabel = "2026-11 • AI Agents & MCP Update",
-                            content = "When AI agents gain financial authority, who holds them accountable? Mintlayer's Model Context Protocol (MCP) servers (docs.mintlayer.org/mcp & wallet-cli MCP) and deterministic Bitcoin L2 UTXO guardrails bring verifiable AI agent finance to Bitcoin.",
-                            postUrl = "https://x.com/mintlayer/status/1893001",
-                            tagLabel = "AI AGENTS & MCP",
-                            isPinned = false,
-                            threadReplies = listOf(
-                                "1/3 Autonomous AI agents can now query Mintlayer protocol docs via https://docs.mintlayer.org/mcp (list_docs, search_docs, get_doc_page) and https://docs.mintlayer.org/llms.txt.",
-                                "2/3 Ecosystem highlight: AI Copernicus is pioneering an autonomous AI-native fund where investment and HTLC swap decisions settle transparently on Bitcoin via Mintlayer.",
-                                "3/3 Every transaction constructed via wallet-cli MCP is bounded by UTXO coin conservation, HTLC timelocks (mordr1), and MLS-01 compliance rules."
-                            ),
-                            metricsSummary = "PROTOCOL UPDATE • AI AGENTS & MCP"
-                        ),
-                        TeamSocialPost(
-                            id = "ml_post_2",
-                            dateLabel = "2026-10-28 • Core v1.4.3 & Tokenomics",
-                            content = "Mintlayer Core v1.4.3 is live on Mainnet alongside our 100% native ML tokenomics completion (ERC-20 migration portal closed Nov 1, 2026). Includes Explorer v2, Connect SDK HTLC upgrades, Ledger HW support, and MCP Server CLI.",
-                            postUrl = "https://x.com/mintlayer/status/1893002",
-                            tagLabel = "CORE v1.4.3",
-                            threadReplies = listOf(
-                                "1/2 Note: The legacy static roadmap page on mintlayer.org has been retired—all core milestones and MCP AI tools are live on Mainnet and tracked via github.com/mintlayer.",
-                                "2/2 Stake native ML via mdelg1 delegations, issue MLS-01/MLS-03 assets, and execute native BTC atomic swaps on Mainnet."
-                            ),
-                            metricsSummary = "MAINNET RELEASE • CORE v1.4.3"
-                        ),
-                        TeamSocialPost(
-                            id = "ml_post_3",
-                            dateLabel = "2026-10-18 • Atomic Swaps",
-                            content = "Why wrap your Bitcoin when you—or your autonomous AI agent—can swap native BTC directly with Mintlayer MLS-01 assets using Hash Time-Locked Contracts (HTLC)? Zero bridges, zero custodians, 100% self-custody.",
-                            postUrl = "https://x.com/mintlayer/status/1893003",
-                            tagLabel = "HTLC DEX",
-                            threadReplies = listOf(
-                                "1/1 Native BTC atomic swaps settle directly on-chain powered by Mintlayer Connect SDK and HTLC Orders V2."
-                            ),
-                            metricsSummary = "NATIVE BTC SWAPS • HTLC ENGINE"
-                        )
-                    ),
-                    hasMoreArchivePosts = true,
-                    lastSyncedLabel = "LIVE IN-APP STREAM"
-                ),
-                FoundingTeamMemberProfile(
-                    id = "team_rbb_lab",
-                    name = "RBB Lab (@rbblab)",
-                    roleTitle = "Founding Core Engineering Studio (mintlayer-core & SDKs)",
-                    badgeTag = "CORE LAB",
-                    xHandle = "@rbblab",
-                    xProfileUrl = "https://x.com/rbblab",
-                    githubHandle = "@mintlayer",
-                    githubUrl = "https://github.com/mintlayer",
-                    websiteUrl = "https://rbblab.com",
-                    bioSummary = "The software research & development studio behind Mintlayer Core, co-founded by Enrico Rubboli and Anna MacMillan. Maintains mintlayer-core (v1.4.5), UniFFI Kotlin/Swift Mobile SDKs, Docs & wallet-cli MCP servers, Go/Rust/Python/Connect SDKs, and Explorer v2.",
-                    focusAreas = listOf("Kotlin/Swift UniFFI SDK", "MCP AI Servers & llms.txt", "mintlayer-core v1.4.3"),
-                    recentPosts = listOf(
-                        TeamSocialPost(
-                            id = "rbb_post_0_mobile_sdk",
-                            dateLabel = "Pinned • UniFFI Mobile Bindings Architecture",
-                            content = "Shipped Mintlayer Mobile Bindings via UniFFI directly from our Rust SDK: org.mintlayer.wallet.bindings (.aar, Android API 23+) & MintlayerWalletBindings (.xcframework, iOS 15+). Verified byte-for-byte against @mintlayer/wasm-lib across 3,400 differential test cases with zero panics across the FFI.",
-                            postUrl = "https://docs.mintlayer.org/docs/build/sdks/mobile-bindings/",
-                            tagLabel = "MOBILE SDK",
-                            isPinned = true,
-                            threadReplies = listOf(
-                                "1/2 Exposes native key derivation, BIP-350 Bech32m address encoding, signing, and connect-sdk compatible transaction blobs with typed BindingsException / BindingsError.",
-                                "2/2 Full Android Gradle & iOS Xcode integration docs: https://docs.mintlayer.org/docs/build/sdks/mobile-bindings/"
-                            ),
-                            metricsSummary = "PINNED CORE LAB DISPATCH • UNIFFI MOBILE SDK"
-                        ),
-                        TeamSocialPost(
-                            id = "rbb_post_1",
-                            dateLabel = "2026-11 • MCP & RBB Lab Stack",
-                            content = "RBB Lab's open-source Mintlayer & AI Agent stack is live: mintlayer-core v1.4.5 (wallet-cli stdio MCP server), docs.mintlayer.org/mcp, docs.mintlayer.org/llms.txt, mintlayer-connect-sdk, go-sdk, rust-sdk, python-sdk, and explorer v2.",
-                            postUrl = "https://x.com/rbblab/status/1894001",
-                            tagLabel = "RBB LAB & MCP",
-                            isPinned = false,
-                            threadReplies = listOf(
-                                "1/2 Our Documentation MCP Server (https://docs.mintlayer.org/mcp) exposes list_docs, search_docs, and get_doc_page so AI coding and trading agents never hallucinate Mintlayer Bech32m prefixes or UTXO structures.",
-                                "2/2 Combined with wallet-cli MCP (PR #1521), AI agents can inspect Mainnet UTXOs, mpool1 pools, mdelg1 delegations, and mordr1 Orders V2 in real time."
-                            ),
-                            metricsSummary = "CORE LAB DISPATCH • v1.4.3 & MCP STACK"
-                        ),
-                        TeamSocialPost(
-                            id = "rbb_post_2",
-                            dateLabel = "2026-10-24 • Multi-Language SDKs",
-                            content = "Updated Mintlayer Connect SDK (TypeScript/JS) and Go SDK (pure Go without CGO) for seamless HTLC atomic swap order construction, AI agent tool execution, and dApp wallet signing.",
-                            postUrl = "https://x.com/rbblab/status/1894002",
-                            tagLabel = "CONNECT SDK",
-                            threadReplies = listOf(
-                                "1/1 Enables web, backend, and autonomous agent services to verify Bech32m addresses, query API Server v2, and sign Orders V2 transactions out of the box."
-                            ),
-                            metricsSummary = "SDK RELEASE • GO, RUST, PYTHON & JS"
-                        ),
-                        TeamSocialPost(
-                            id = "rbb_post_3",
-                            dateLabel = "2026-10-11 • Explorer & Indexer v2",
-                            content = "Deployed modernized Mainnet and Testnet Block Explorers (mintlayer/explorer) with enhanced API Server v2 PostgreSQL caching for HD wallet cluster and HTLC swap inspection.",
-                            postUrl = "https://x.com/rbblab/status/1894003",
-                            tagLabel = "EXPLORER v2",
-                            threadReplies = listOf(
-                                "1/1 Sub-second REST queries across /api/v2/statistics/coin, /api/v2/chain/tip, /api/v2/transaction, /api/v2/address, /spendable-utxos & /all-utxos."
-                            ),
-                            metricsSummary = "INFRASTRUCTURE RELEASE • EXPLORER v2"
-                        )
-                    ),
-                    hasMoreArchivePosts = true,
-                    lastSyncedLabel = "LIVE IN-APP STREAM"
-                )
-            )
-        }
-
-        fun buildArchivePostsForMember(profileId: String): List<TeamSocialPost> {
-            return when (profileId) {
-                "founder_enrico_rubboli" -> listOf(
-                    TeamSocialPost(
-                        id = "enrico_post_5",
-                        dateLabel = "2026-08-16 • Consensus",
-                        content = "Why Rust for Mintlayer Core? Eliminating undefined behavior and data races at compile time is essential when securing Bitcoin Layer-2 UTXO value and MCP AI agent execution across v1.4.3.",
-                        postUrl = "https://x.com/enricorubboli/status/1891005",
-                        tagLabel = "CORE v1.4.3",
-                        threadReplies = listOf(
-                            "1/1 Every subsystem in mintlayer-core—from chainstate to p2p, mempool, and wallet-cli MCP—is modularized with deterministic unit and property tests."
-                        ),
-                        metricsSummary = "ARCHIVE DISPATCH • RUST ENGINEERING"
-                    ),
-                    TeamSocialPost(
-                        id = "enrico_post_6",
-                        dateLabel = "2026-07-05 • HTLC Vision",
-                        content = "True Bitcoin DeFi does not need wrapped custodian IOU tokens. Hash Time-Locked Contracts let Bitcoin remain on Bitcoin Layer-1 until the exact moment of atomic settlement.",
-                        postUrl = "https://x.com/enricorubboli/status/1891006",
-                        tagLabel = "AI AGENTS & MCP",
-                        threadReplies = listOf(
-                            "1/1 This architecture protects liquidity providers, autonomous AI agents, and institutional desks from systemic bridge risk."
-                        ),
-                        metricsSummary = "ARCHIVE DISPATCH • NATIVE BTC DEFI"
-                    )
-                )
-                "founder_anna_macmillan" -> listOf(
-                    TeamSocialPost(
-                        id = "anna_post_5",
-                        dateLabel = "2026-08-12 • Global Partnerships",
-                        content = "Expanding Mintlayer's institutional footprint across European and Asian capital markets with compliant MLS-01 real-world asset issuance frameworks.",
-                        postUrl = "https://x.com/AnnaMacMillan/status/1892005",
-                        tagLabel = "OPERATIONS",
-                        threadReplies = listOf(
-                            "1/1 Regulated financial institutions can now onboard directly through Mintlayer Atlas."
-                        ),
-                        metricsSummary = "ARCHIVE DISPATCH • GLOBAL STRATEGY"
-                    ),
-                    TeamSocialPost(
-                        id = "anna_post_6",
-                        dateLabel = "2026-07-03 • Ecosystem",
-                        content = "Sovereign Bitcoin Layer-2 utility combines institutional RWA compliance with open, permissionless HTLC atomic swap liquidity and accountable AI agent execution.",
-                        postUrl = "https://x.com/AnnaMacMillan/status/1892006",
-                        tagLabel = "RWA & AI AGENTS",
-                        threadReplies = listOf(
-                            "1/1 Thank you to our global community of node operators, developers, and delegators."
-                        ),
-                        metricsSummary = "ARCHIVE DISPATCH • 2026 OUTLOOK"
-                    )
-                )
-                "team_mintlayer_official" -> listOf(
-                    TeamSocialPost(
-                        id = "ml_post_5",
-                        dateLabel = "2026-08-14 • ZK Thunder L3",
-                        content = "ZK Thunder Layer-3 Rollup brings 5,200 TPS EVM execution anchored directly to Mintlayer & Bitcoin finality.",
-                        postUrl = "https://x.com/mintlayer/status/1893005",
-                        tagLabel = "CORE v1.4.3",
-                        threadReplies = listOf(
-                            "1/1 Deploy high-frequency order books, AI agent strategies, and DeFi primitives with sub-second ZK proofs."
-                        ),
-                        metricsSummary = "ARCHIVE DISPATCH • LAYER-3 SCALING"
-                    ),
-                    TeamSocialPost(
-                        id = "ml_post_6",
-                        dateLabel = "2026-07-04 • Token Factory",
-                        content = "Launch your own MLS-01 token on Mintlayer Mainnet in minutes using the no-code Token Factory—complete with customizable supply and access controls.",
-                        postUrl = "https://x.com/mintlayer/status/1893006",
-                        tagLabel = "HTLC DEX",
-                        threadReplies = listOf(
-                            "1/1 All MLS-01 tokens are immediately compatible with native BTC atomic swap orders."
-                        ),
-                        metricsSummary = "ARCHIVE DISPATCH • TOKEN FACTORY"
-                    )
-                )
-                "team_rbb_lab" -> listOf(
-                    TeamSocialPost(
-                        id = "rbb_post_4",
-                        dateLabel = "2026-08-15 • Node Web GUI & MCP",
-                        content = "Built the browser-based Node Web GUI server mode and MCP CLI server in Rust so operators and AI agents can monitor block height, peer connections, and staking margins.",
-                        postUrl = "https://x.com/rbblab/status/1894004",
-                        tagLabel = "RBB LAB & MCP",
-                        threadReplies = listOf(
-                            "1/1 Shipped across Mintlayer Core v1.2.0 through v1.4.3."
-                        ),
-                        metricsSummary = "ARCHIVE DISPATCH • NODE WEB GUI & MCP"
-                    ),
-                    TeamSocialPost(
-                        id = "rbb_post_5",
-                        dateLabel = "2026-07-06 • Cryptography",
-                        content = "Verifiable Random Function (VRF) consensus keys (mvrfpk1) ensure unpredictable, manipulation-resistant PoS slot leader election on Mainnet.",
-                        postUrl = "https://x.com/rbblab/status/1894005",
-                        tagLabel = "CONNECT SDK",
-                        threadReplies = listOf(
-                            "1/1 Cryptographic fairness for every staking pool regardless of size."
-                        ),
-                        metricsSummary = "ARCHIVE DISPATCH • VRF CONSENSUS"
-                    )
-                )
-                else -> emptyList()
-            }
         }
 
         /**
@@ -8209,8 +7981,3 @@ class MintlayerSurveillanceViewModel(
         }
     }
 }
-
-
-
-
-

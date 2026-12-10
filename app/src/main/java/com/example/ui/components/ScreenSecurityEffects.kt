@@ -238,6 +238,117 @@ object InAppAuthPromptGuard {
             finishOnce(succeeded = false) { onError(t.message ?: "Authentication failed.") }
         }
     }
+
+    /**
+     * Unified guarded authentication entry point for signing transactions, revealing recovery
+     * phrases, or decrypting any vault slot:
+     *  - When [requiresHardwareCryptoObject] is `true`, prepares the vault's AES-GCM decrypt
+     *    `Cipher` via [prepareDecryptCipher] and enforces hardware KeyMint `CryptoObject` unlock,
+     *    failing closed if cipher preparation or hardware authentication fails.
+     *  - When `false` (legacy non-hardware-bound vault), enforces standard fail-closed OS
+     *    biometric/credential authentication and returns `null` for `unlockedCipher`.
+     */
+    fun authenticateForVaultOperationGuarded(
+        context: Context,
+        title: String,
+        subtitle: String,
+        requiresHardwareCryptoObject: Boolean,
+        prepareDecryptCipher: () -> Result<com.example.wallet.PreparedVaultDecryptCipher>,
+        allowDeviceCredentialOnApi30Plus: Boolean = true,
+        onSuccess: (Cipher?) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        if (!requiresHardwareCryptoObject) {
+            authenticateGuarded(
+                context = context,
+                title = title,
+                subtitle = subtitle,
+                onSuccess = { onSuccess(null) },
+                onError = onError
+            )
+            return
+        }
+        val prepared = prepareDecryptCipher().getOrElse { err ->
+            onError(err.message ?: "Unable to initialize hardware-protected wallet decryption cipher.")
+            return
+        }
+        authenticateWithCryptoObjectGuarded(
+            context = context,
+            title = title,
+            subtitle = subtitle,
+            cryptoObject = prepared.toCryptoObject(),
+            allowDeviceCredentialOnApi30Plus = allowDeviceCredentialOnApi30Plus,
+            onSuccess = { unlockedCipher ->
+                if (unlockedCipher == null) {
+                    onError("Hardware authentication did not return an unlocked decryption cipher.")
+                } else {
+                    onSuccess(unlockedCipher)
+                }
+            },
+            onError = onError
+        )
+    }
+
+    /**
+     * Unified guarded authentication entry point for creating, importing, or migrating a vault
+     * slot to hardware user-authenticated Keystore (`setUserAuthenticationRequired(true)`):
+     *  - When the device supports `BiometricPrompt.CryptoObject` binding, initializes the
+     *    hardware-auth AES-GCM encrypt `Cipher` via [prepareEncryptCipher] and prompts the user
+     *    with a `CryptoObject`. On success, returns `(unlockedEncryptCipher, true)`.
+     *  - On devices without strong `CryptoObject` hardware (or if OEM KeyMint rejects user-auth
+     *    keygen), falls back to standard OS authentication when configured (or skips hardware
+     *    binding ONLY if [allowUnauthenticatedFallbackWhenNoDeviceLock] is explicitly `true` for
+     *    brand-new vault creation on an unlocked emulator/device without PIN).
+     */
+    fun authenticateForVaultEncryptGuarded(
+        context: Context,
+        title: String,
+        subtitle: String,
+        prepareEncryptCipher: () -> Result<Cipher>,
+        allowDeviceCredentialOnApi30Plus: Boolean = true,
+        allowUnauthenticatedFallbackWhenNoDeviceLock: Boolean = false,
+        onSuccess: (unlockedEncryptCipher: Cipher?, hardwareAuthEnabled: Boolean) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        if (com.example.wallet.BiometricAuthHelper.canOfferHardwareVaultBinding(
+                context = context,
+                allowDeviceCredentialOnApi30Plus = allowDeviceCredentialOnApi30Plus
+            )
+        ) {
+            val encryptCipher = prepareEncryptCipher().getOrNull()
+            if (encryptCipher != null) {
+                authenticateWithCryptoObjectGuarded(
+                    context = context,
+                    title = title,
+                    subtitle = subtitle,
+                    cryptoObject = BiometricPrompt.CryptoObject(encryptCipher),
+                    allowDeviceCredentialOnApi30Plus = allowDeviceCredentialOnApi30Plus,
+                    onSuccess = { unlocked ->
+                        if (unlocked == null) {
+                            onError("Hardware authentication did not return an unlocked encryption cipher.")
+                        } else {
+                            onSuccess(unlocked, true)
+                        }
+                    },
+                    onError = onError
+                )
+                return
+            }
+        }
+        if (com.example.wallet.BiometricAuthHelper.canAuthenticate(context)) {
+            authenticateGuarded(
+                context = context,
+                title = title,
+                subtitle = subtitle,
+                onSuccess = { onSuccess(null, false) },
+                onError = onError
+            )
+        } else if (allowUnauthenticatedFallbackWhenNoDeviceLock) {
+            onSuccess(null, false)
+        } else {
+            onError("Set a device screen lock (PIN, pattern, or fingerprint) in Android Settings to enable hardware-protected wallet keys.")
+        }
+    }
 }
 
 /**

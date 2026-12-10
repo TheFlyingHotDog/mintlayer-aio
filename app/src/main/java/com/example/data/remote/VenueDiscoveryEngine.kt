@@ -1,4 +1,4 @@
-﻿package com.example.data.remote
+package com.example.data.remote
 
 import com.example.data.local.DiscoveredVenueEntity
 import com.example.data.model.AtomicSwapOrder
@@ -7,9 +7,9 @@ import com.example.data.model.DiscoveredVenueKind
 import com.example.data.model.ExchangeType
 import com.example.data.model.MintlayerNetwork
 import com.example.data.model.OrderBookPriceLevel
-import com.example.data.model.Trade
 import com.example.data.model.VenueOrderBookDepthSnapshot
 import com.example.util.readBoundedUtf8
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.supervisorScope
@@ -229,6 +229,8 @@ object VenueDiscoveryEngine {
                 )
             }
             Pair(snapshots.distinctBy { it.pairAddress.lowercase(Locale.US) }, rejected)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             Pair(emptyList(), 0)
         }
@@ -251,6 +253,8 @@ object VenueDiscoveryEngine {
                     ?: return@use emptyList()
                 parseDexScreenerBridgedPoolsJson(body, referenceSpotPriceUsd, nowMs).first
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             emptyList()
         }
@@ -307,6 +311,8 @@ object VenueDiscoveryEngine {
                 }
                 Pair(verified, rejected)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             null
         }
@@ -419,33 +425,5 @@ object VenueDiscoveryEngine {
             asks = asks.sortedBy { it.price }.take(20),
             timestampMs = nowMs
         )
-    }
-
-    /**
-     * CEX spot trade polling is deprecated and removed.
-     * Native Mintlayer DEX (`mordr1`) and HTLC swap fills are emitted directly by `MintlayerRepository`
-     * from on-chain fill deltas and Mainnet API v2 transactions.
-     */
-    fun fetchDiscoveredVenueRecentTrades(
-        httpClient: OkHttpClient,
-        venue: DiscoveredVenueEntity,
-        liveDexOrders: List<AtomicSwapOrder>,
-        nowMs: Long = System.currentTimeMillis()
-    ): List<Trade> {
-        return fetchDiscoveredVenueRecentTradesOrNull(
-            httpClient = httpClient,
-            venue = venue,
-            liveDexOrders = liveDexOrders,
-            nowMs = nowMs
-        ) ?: emptyList()
-    }
-
-    fun fetchDiscoveredVenueRecentTradesOrNull(
-        @Suppress("UNUSED_PARAMETER") httpClient: OkHttpClient,
-        @Suppress("UNUSED_PARAMETER") venue: DiscoveredVenueEntity,
-        @Suppress("UNUSED_PARAMETER") liveDexOrders: List<AtomicSwapOrder>,
-        @Suppress("UNUSED_PARAMETER") nowMs: Long = System.currentTimeMillis()
-    ): List<Trade>? {
-        return null
     }
 }

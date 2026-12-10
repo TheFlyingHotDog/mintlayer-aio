@@ -8,6 +8,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -17,22 +18,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.Bech32mDisplayMode
-import com.example.data.model.ExchangeFlow
-import com.example.data.model.ExchangeType
-import com.example.data.model.FlowType
 import com.example.data.model.PoolDelegatorItem
 import com.example.data.model.StakingPoolLeaderboardEntry
-import com.example.data.model.Trade
-import com.example.data.model.TradeType
-import com.example.data.model.WalletDelegationInfo
-import com.example.data.model.WalletLabelType
-import com.example.data.model.WalletSummary
 import com.example.ui.components.DropdownOverlayHost
 import com.example.ui.components.LocalBech32mDisplayMode
 import com.example.ui.components.TapToCopyIdentifier
-import com.example.ui.components.TradeCard
-import com.example.ui.components.WalletLiveFlowTrackerCard
-import com.example.ui.components.WithdrawalFlowCard
 import com.example.ui.dialogs.StakingPoolDetailBottomSheet
 import com.example.ui.theme.MyApplicationTheme
 import org.junit.Assert.assertEquals
@@ -52,60 +42,22 @@ class TapToCopyIdentifiersRobolectricTest {
     val composeTestRule = createComposeRule()
 
     @Test
-    fun `tappingAddressCopiesRawIdentifierWithoutTriggeringCardInspectWhileCardTapInspects`() {
+    fun `tappingAddressAndTxHashCopiesRawIdentifierWithZeroCopyIcons`() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 
-        val rawTradeWallet = "mtc1q8z97u2c48m7k3p1v0x5w8j9h2g6f5d4s3a2q1w"
-        val rawFlowSource = "mtc1qgatevault0d0707963952f2fba59dd06zkthn5"
-        val rawFlowDest = "mtc1qwhalesinkhole9x8v7c6b5n4m3l2k1j0h9g8f7"
+        val rawWalletAddr = "mtc1q8z97u2c48m7k3p1v0x5w8j9h2g6f5d4s3a2q1w"
         val rawTxHash = "9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0"
-
-        var inspectedWallet: String? = null
-
-        val sampleTrade = Trade(
-            id = "trade_1",
-            exchange = ExchangeType.GATE_IO,
-            type = TradeType.BUY,
-            price = 0.0412,
-            amount = 75_000.0,
-            totalUsd = 3_090.0,
-            timestamp = System.currentTimeMillis(),
-            txHash = rawTxHash,
-            makerTakerWallet = rawTradeWallet,
-            walletLabel = WalletLabelType.RETAIL,
-            isWhale = true
-        )
-
-        val sampleFlow = ExchangeFlow(
-            id = "flow_1",
-            exchange = ExchangeType.MEXC,
-            flowType = FlowType.WITHDRAWAL,
-            amount = 120_000.0,
-            totalUsd = 4_944.0,
-            sourceAddress = rawFlowSource,
-            destinationAddress = rawFlowDest,
-            sourceWalletLabel = WalletLabelType.EXCHANGE_WALLET,
-            destinationWalletLabel = WalletLabelType.RETAIL,
-            txHash = rawTxHash,
-            timestamp = System.currentTimeMillis()
-        )
 
         composeTestRule.setContent {
             MyApplicationTheme {
                 CompositionLocalProvider(LocalBech32mDisplayMode provides Bech32mDisplayMode.COMPACT) {
                     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                        TradeCard(
-                            trade = sampleTrade,
-                            isSaved = false,
-                            onInspectWallet = { inspectedWallet = it },
-                            onToggleSaveWallet = {}
-                        )
-                        WithdrawalFlowCard(
-                            flow = sampleFlow,
-                            isSaved = false,
-                            onInspectWallet = { inspectedWallet = it },
-                            onToggleSaveWallet = {}
+                        TapToCopyIdentifier(
+                            rawValue = rawWalletAddr,
+                            copyLabel = "Wallet Address",
+                            isBech32m = true,
+                            modifier = Modifier.testTag("copy_wallet_addr_row")
                         )
                         TapToCopyIdentifier(
                             rawValue = rawTxHash,
@@ -125,85 +77,37 @@ class TapToCopyIdentifiersRobolectricTest {
                 .fetchSemanticsNodes().isEmpty()
         )
 
-        // 1. Tap TradeCard address in COMPACT mode -> copies full raw mtc1 address WITHOUT opening wallet inspect
-        composeTestRule.onNodeWithTag("copy_trade_wallet_trade_1")
+        // 1. Tap wallet address in COMPACT mode -> copies full raw mtc1 address
+        composeTestRule.onNodeWithTag("copy_wallet_addr_row")
             .performScrollTo()
             .performClick()
         composeTestRule.waitForIdle()
 
-        assertEquals(rawTradeWallet, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
-        assertNull("Tapping address must copy only and not trigger card inspection", inspectedWallet)
+        assertEquals(rawWalletAddr, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
         assertTrue(
             composeTestRule.onAllNodesWithText("✓ COPIED", substring = true, useUnmergedTree = true)
                 .fetchSemanticsNodes().isNotEmpty()
         )
 
-        // 2. Tap WithdrawalFlowCard destination address in COMPACT mode -> copies full raw destination address
-        composeTestRule.onNodeWithTag("copy_flow_dest_flow_1")
-            .performScrollTo()
-            .performClick()
-        composeTestRule.waitForIdle()
-
-        assertEquals(rawFlowDest, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
-        assertNull(inspectedWallet)
-
-        // 3. Tap raw Transaction Hash -> copies full 64-char hex hash
+        // 2. Tap raw Transaction Hash -> copies full 64-char hex hash
         composeTestRule.onNodeWithText(rawTxHash)
             .performScrollTo()
             .performClick()
         composeTestRule.waitForIdle()
 
         assertEquals(rawTxHash, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
-
-        // 4. Tap card header label ("TO (SELF-CUSTODY)") -> triggers wallet inspection cleanly!
-        composeTestRule.onNodeWithText("TO (", substring = true)
-            .performScrollTo()
-            .performClick()
-        composeTestRule.waitForIdle()
-
-        assertEquals(rawFlowDest, inspectedWallet)
     }
 
     @Test
-    fun `walletTrackerAndPoolSheetCopyAllKeysAndExportReportWithZeroCopyIcons`() {
+    fun `poolSheetCopiesAllKeysAndTracksDelegatorWithZeroCopyIcons`() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 
-        val rawWalletAddr = "mtc1qprimaryseed0000111122223333444455556666"
         val rawPoolId = "mpool1q9x8v7c6b5n4m3l2k1j0h9g8f7d6s5a4atlas01"
         val rawVrfKey = "mvrfpk1q9x8v7c6b5n4m3l2k1j0h9g8f7d6s5a4atlasvrf"
         val rawDecomm = "mtc1qatlasoperator00001111222233334444555566"
         val rawDlgId = "mdelg1qdelegatoralpha000011112222333344440099"
         val rawSpendDest = "mtc1qspenddestination0000111122223333444477"
-
-        val wallet = WalletSummary(
-            address = rawWalletAddr,
-            nickname = "Alpha Staker",
-            category = "Self-Custody & Staker",
-            walletLabel = WalletLabelType.RETAIL,
-            classificationConfidence = 100,
-            classificationReason = "Verified self-custody staker",
-            estimatedBalance = 200_000.0,
-            liquidBalanceMl = 50_000.0,
-            stakedBalanceMl = 150_000.0,
-            lockedBalanceMl = 0.0,
-            totalControlledMl = 200_000.0,
-            totalReceivedMl = 200_000.0,
-            totalSentMl = 0.0,
-            hasStakedCoins = true,
-            delegationCount = 1,
-            delegatedPoolCount = 1,
-            delegations = listOf(
-                WalletDelegationInfo(
-                    delegationId = rawDlgId,
-                    poolId = rawPoolId,
-                    poolName = "Atlas Pool",
-                    stakedAmountMl = 150_000.0,
-                    poolEffectiveApyPercent = 18.4,
-                    spendDestination = rawSpendDest
-                )
-            )
-        )
 
         var trackedFromSheet: String? = null
 
@@ -211,16 +115,6 @@ class TapToCopyIdentifiersRobolectricTest {
             MyApplicationTheme {
                 CompositionLocalProvider(LocalBech32mDisplayMode provides Bech32mDisplayMode.COMPACT) {
                     DropdownOverlayHost {
-                        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                            WalletLiveFlowTrackerCard(
-                                wallet = wallet,
-                                currentPriceUsd = 0.04,
-                                isStreaming = false,
-                                onSelectCounterpartyWallet = {},
-                                onToggleSaveWallet = {},
-                                focusedSection = -1
-                            )
-                        }
                         StakingPoolDetailBottomSheet(
                             pool = StakingPoolLeaderboardEntry(
                                 rank = 1,
@@ -259,7 +153,7 @@ class TapToCopyIdentifiersRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // Verify zero Copy icons exist anywhere in WalletLiveFlowTrackerCard or StakingPoolDetailBottomSheet
+        // Verify zero Copy icons exist anywhere in StakingPoolDetailBottomSheet
         assertTrue(
             composeTestRule.onAllNodes(hasContentDescription("Copy", substring = true, ignoreCase = true), useUnmergedTree = true)
                 .fetchSemanticsNodes().isEmpty()

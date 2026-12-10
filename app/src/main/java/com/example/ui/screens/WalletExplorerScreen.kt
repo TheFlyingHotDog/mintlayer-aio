@@ -1,13 +1,9 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,23 +18,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.FilterList
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Star
@@ -48,7 +34,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,43 +54,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.local.SavedAddressFolder
-import com.example.data.local.SavedAddressFolderStore
 import com.example.data.local.TrackedWalletEntity
 import com.example.data.model.Bech32mValidationStatus
 import com.example.data.model.MintlayerBech32mCodec
 import com.example.data.model.MintlayerNetwork
 import com.example.data.model.WalletLabelType
 import com.example.data.model.WalletSummary
-import com.example.data.model.computeNetworkStakingStats
-import com.example.data.model.computeStakeAnalyticsSummary
-import com.example.data.model.formatBech32mIdentifier
 import com.example.data.model.formatEmbeddedBech32mInText
-import com.example.data.repository.MintlayerRepository
-import com.example.ui.components.ActiveStakingPositionsHost
-import com.example.ui.components.DropdownMenu
-import com.example.ui.components.DropdownMenuItem
 import com.example.ui.components.LocalBech32mDisplayMode
-import com.example.ui.components.NetworkStakingStatusStrip
-import com.example.ui.components.StakingPoolLeaderboardAndCalculatorCard
-import com.example.ui.components.StakingPoolStatusExplorerCard
 import com.example.ui.components.TapToCopyIdentifier
-import com.example.ui.components.TrackedWalletYieldBenchmarkCard
-import com.example.ui.components.WalletLabelBadge
 import com.example.ui.components.currentCardSpacing
-import com.example.ui.components.fitToSingleLine
 import com.example.ui.theme.AppThemeBorderWidth
-import com.example.ui.theme.AppThemeCardShape
 import com.example.ui.theme.AppThemeFlushCardShape
 import com.example.ui.theme.BorderSubtle
-import com.example.ui.theme.appThemeTactileSurface
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
@@ -119,6 +86,7 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WhaleGold
+import com.example.ui.theme.appThemeTactileSurface
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
 
 private enum class AddressBookTypeFilter {
@@ -130,36 +98,18 @@ private enum class AddressBookTypeFilter {
 @Composable
 fun WalletExplorerScreen(
     viewModel: MintlayerSurveillanceViewModel,
-    selectedSectionIndex: Int = 0,
     selectedEntityFilter: WalletLabelType? = null,
-    onClearEntityFilter: () -> Unit = {},
     requestAddWalletCounter: Int = 0,
     onAddWalletRequestConsumed: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val trackedWallets by viewModel.trackedWallets.collectAsState()
-    val topExitWallets by viewModel.topExitWallets.collectAsState()
     val focusedWalletSummary by viewModel.focusedWalletSummary.collectAsState()
     val verifiedSummaries by viewModel.verifiedSummariesFlow.collectAsState()
     val poolLeaderboard by viewModel.stakingPoolLeaderboard.collectAsState()
-    val market by viewModel.marketOverview.collectAsState()
-    val allMainnetWithdrawals by viewModel.allMainnetWithdrawals.collectAsState()
-    val bech32mMode = LocalBech32mDisplayMode.current
-    val networkStakingStats = remember(market, poolLeaderboard) {
-        market.computeNetworkStakingStats(poolLeaderboard)
-    }
-    val stakeAnalyticsSummary = remember(market, poolLeaderboard, focusedWalletSummary, allMainnetWithdrawals) {
-        computeStakeAnalyticsSummary(
-            market = market,
-            pools = poolLeaderboard,
-            focusedWallet = focusedWalletSummary,
-            observedFlows = allMainnetWithdrawals
-        )
-    }
 
     var showAddDialog by remember { mutableStateOf(false) }
-    var selectedCalculatorPoolId by remember { mutableStateOf<String?>(null) }
     var typeFilter by remember { mutableStateOf(AddressBookTypeFilter.ALL) }
 
     val poolCount = remember(trackedWallets) {
@@ -219,8 +169,7 @@ fun WalletExplorerScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(spacing.cardVerticalGap)
             ) {
-                // Section 1: Clean Flat Address Book & Watched Pools (Zero Duplicate Wallet Card, Zero Folders)
-                if (selectedSectionIndex == 0) {
+                // Clean Flat Address Book & Watched Pools (Zero Duplicate Wallet Card, Zero Folders)
                 item {
                     Column(
                         modifier = Modifier
@@ -386,217 +335,6 @@ fun WalletExplorerScreen(
                             },
                             onInspect = openInspection,
                             onDelete = { viewModel.removeTrackedWallet(wallet.address) }
-                        )
-                    }
-                }
-                }
-
-                // Section 2: Top Exchange Exit Wallets (Classified by Entity Type, Zero Truncation)
-                if (selectedSectionIndex == 1) {
-                item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(SurfaceElevated)
-                    ) {
-                        @OptIn(ExperimentalLayoutApi::class)
-                        FlowRow(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(end = 6.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(MintlayerGreen)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "NOTABLE ADDRESSES",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = TextPrimary,
-                                    fontFamily = RobotoMonoFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    softWrap = true
-                                )
-                            }
-
-                            Text(
-                                text = "Standard / Pool",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextMuted,
-                                softWrap = true
-                            )
-                        }
-                        HorizontalDivider(color = BorderSubtle, thickness = 0.5.dp)
-                    }
-                }
-
-                items(topExitWallets) { (address, volume) ->
-                    val savedEntity = trackedWallets.firstOrNull { it.address.equals(address, ignoreCase = true) }
-                    val isAlreadySaved = savedEntity != null
-                    val classification = remember(address, savedEntity?.category) {
-                        MintlayerRepository.classifyAddressHeuristically(address, savedEntity?.category)
-                    }
-
-                    if (selectedEntityFilter == null || classification.labelType == selectedEntityFilter) {
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .appThemeTactileSurface(shape = AppThemeFlushCardShape)
-                                .clickable { viewModel.openWalletInLiveTracker(address) },
-                            shape = AppThemeFlushCardShape,
-                            colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-                            border = CardDefaults.outlinedCardBorder().copy(
-                                width = AppThemeBorderWidth,
-                                brush = SolidColor(BorderSubtle)
-                            )
-                        ) {
-                            @OptIn(ExperimentalLayoutApi::class)
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(spacing.cardInternalPadding)
-                            ) {
-                                FlowRow(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    WalletLabelBadge(
-                                        labelType = classification.labelType,
-                                        compact = false
-                                    )
-
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = "+${String.format("%,.2f", volume)} ML",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = MintlayerGreen,
-                                            fontFamily = RobotoMonoFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            softWrap = true
-                                        )
-
-                                        IconButton(
-                                            onClick = {
-                                                if (isAlreadySaved) {
-                                                    viewModel.removeTrackedWallet(address)
-                                                } else {
-                                                    viewModel.saveTrackedWallet(
-                                                        address = address,
-                                                        nickname = classification.subTag,
-                                                        category = classification.labelType.displayName,
-                                                        notes = classification.reason
-                                                    )
-                                                }
-                                            },
-                                            modifier = Modifier.size(48.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = if (isAlreadySaved) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                                                contentDescription = "Track",
-                                                tint = if (isAlreadySaved) WhaleGold else TextMuted,
-                                                modifier = Modifier.size(19.dp)
-                                            )
-                                        }
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.height(6.dp))
-
-                                TapToCopyIdentifier(
-                                    rawValue = address,
-                                    copyLabel = "Sinkhole Wallet Address",
-                                    color = if (isAlreadySaved) WhaleGold else NeonCyan,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.testTag("copy_sinkhole_wallet_$address")
-                                )
-
-                                Spacer(modifier = Modifier.height(4.dp))
-
-                                Text(
-                                    text = "${classification.subTag} • ${formatEmbeddedBech32mInText(classification.reason, bech32mMode)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TextSecondary
-                                )
-                            }
-                        }
-                    }
-                }
-                }
-
-                // Section 3: Mainnet Staking Pools, Yield Benchmark, Calculator & Status Explorer
-                if (selectedSectionIndex == 2) {
-                    item {
-                        NetworkStakingStatusStrip(stats = networkStakingStats)
-                    }
-                    item {
-                        ActiveStakingPositionsHost(
-                            viewModel = viewModel,
-                            pools = poolLeaderboard
-                        )
-                    }
-                    item {
-                        TrackedWalletYieldBenchmarkCard(
-                            benchmark = stakeAnalyticsSummary.walletBenchmark,
-                            onInspectOptimalPool = {
-                                val optId = stakeAnalyticsSummary.walletBenchmark.topOptimalPoolId
-                                poolLeaderboard.firstOrNull { it.poolId.equals(optId, ignoreCase = true) }
-                                    ?.let { viewModel.inspectStakingPool(it) }
-                            },
-                            onOpenFullAnalytics = { viewModel.openStakingPoolsAnalyticsHub() }
-                        )
-                    }
-                    item {
-                        val hideBalances by viewModel.hideBalances.collectAsState()
-                        StakingPoolLeaderboardAndCalculatorCard(
-                            pools = poolLeaderboard,
-                            spotPriceUsd = market.price,
-                            initialStakeMl = (focusedWalletSummary?.totalControlledMl ?: 120_000.0).coerceAtLeast(40_000.0),
-                            focusedWalletLabel = focusedWalletSummary?.nickname,
-                            onInspectWallet = { viewModel.inspectWallet(it) },
-                            showLeaderboard = false,
-                            networkStakingStats = null,
-                            selectedPoolIdOverride = selectedCalculatorPoolId,
-                            onSelectPoolId = { selectedCalculatorPoolId = it },
-                            hideBalances = hideBalances
-                        )
-                    }
-                    item {
-                        val watchedPoolIds by viewModel.watchedStakingPoolIds.collectAsState()
-                        val vaultProfile by viewModel.nonCustodialVaultProfile.collectAsState()
-                        StakingPoolStatusExplorerCard(
-                            pools = poolLeaderboard,
-                            spotPriceUsd = market.price,
-                            selectedCalculatorPoolId = selectedCalculatorPoolId,
-                            onInspectPool = { viewModel.inspectStakingPool(it) },
-                            onTrackOperatorWallet = { viewModel.openWalletInLiveTracker(it) },
-                            onSelectForCalculator = { selectedCalculatorPoolId = it.poolId },
-                            onRefreshPools = { viewModel.refreshStakingPoolsNow() },
-                            watchedPoolIds = watchedPoolIds,
-                            onToggleWatchPool = { viewModel.toggleWatchedStakingPool(it) },
-                            onCreateDelegation = { pool ->
-                                if (!viewModel.openCreateDelegationSheet(pool)) {
-                                    val msg = if (vaultProfile == null) {
-                                        "Create or import a non-custodial wallet in the Wallet tab to delegate ML."
-                                    } else {
-                                        "Syncing HD wallet UTXOs… tap Create Delegation again in a moment."
-                                    }
-                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                }
-                            }
                         )
                     }
                 }

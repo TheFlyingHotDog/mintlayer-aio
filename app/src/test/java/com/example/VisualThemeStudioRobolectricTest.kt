@@ -25,7 +25,6 @@ import com.example.ui.screens.MainScreen
 import com.example.ui.theme.ActiveVisualThemeState
 import com.example.ui.theme.AppThemeBorderWidth
 import com.example.ui.theme.AppThemeCardCornerRadius
-import com.example.ui.theme.AppThemeShadowElevation
 import com.example.ui.theme.BundledChakraPetchFontFamily
 import com.example.ui.theme.BundledIbmPlexMonoFontFamily
 import com.example.ui.theme.BundledJetBrainsMonoFontFamily
@@ -182,7 +181,7 @@ class VisualThemeStudioRobolectricTest {
             assertEquals(Color(0xFF000000), ObsidianBackground)
             assertEquals(10.dp, AppThemeCardCornerRadius)
             assertEquals(1.35.dp, AppThemeBorderWidth)
-            assertEquals(8.dp, AppThemeShadowElevation)
+            assertEquals(8.dp, ActiveVisualThemeState.currentTheme.tactileSpec().shadowElevation)
             assertEquals(BundledJetBrainsMonoFontFamily, AppVisualTheme.OLED_MINT_CHROME.primaryFontFamily())
             assertEquals(BundledJetBrainsMonoFontFamily, RobotoMonoFontFamily)
 
@@ -197,13 +196,13 @@ class VisualThemeStudioRobolectricTest {
 
             vm.setVisualTheme(AppVisualTheme.MIDNIGHT_SAPPHIRE_GEL)
             assertEquals(12.dp, AppThemeCardCornerRadius)
-            assertEquals(12.dp, AppThemeShadowElevation)
+            assertEquals(12.dp, ActiveVisualThemeState.currentTheme.tactileSpec().shadowElevation)
             assertEquals(BundledChakraPetchFontFamily, AppVisualTheme.MIDNIGHT_SAPPHIRE_GEL.primaryFontFamily())
             assertEquals(BundledSoraFontFamily, RobotoMonoFontFamily)
 
             vm.setVisualTheme(AppVisualTheme.MINT_ENAMEL_ICON)
             assertEquals(11.dp, AppThemeCardCornerRadius)
-            assertEquals(10.dp, AppThemeShadowElevation)
+            assertEquals(10.dp, ActiveVisualThemeState.currentTheme.tactileSpec().shadowElevation)
             assertEquals(BundledOutfitFontFamily, AppVisualTheme.MINT_ENAMEL_ICON.primaryFontFamily())
 
             vm.setVisualTheme(AppVisualTheme.DIAMOND_ICE_CRYSTAL)
@@ -217,7 +216,7 @@ class VisualThemeStudioRobolectricTest {
 
             vm.setVisualTheme(AppVisualTheme.RUBY_FACET_ICON)
             assertEquals(11.dp, AppThemeCardCornerRadius)
-            assertEquals(12.dp, AppThemeShadowElevation)
+            assertEquals(12.dp, ActiveVisualThemeState.currentTheme.tactileSpec().shadowElevation)
             assertEquals(BundledSyneFontFamily, AppVisualTheme.RUBY_FACET_ICON.primaryFontFamily())
 
             vm.setVisualTheme(AppVisualTheme.SOLAR_QUARTZ_CHROME)
@@ -360,7 +359,7 @@ class VisualThemeStudioRobolectricTest {
             composeTestRule.onNodeWithTag("theme_option_COBALT_LACQUER_DOME").performClick()
             composeTestRule.waitForIdle()
             assertEquals(AppVisualTheme.COBALT_LACQUER_DOME, ActiveVisualThemeState.currentTheme)
-            assertEquals(12.dp, AppThemeShadowElevation)
+            assertEquals(12.dp, ActiveVisualThemeState.currentTheme.tactileSpec().shadowElevation)
 
             composeTestRule.onNodeWithTag("theme_studio_screen")
                 .performScrollToNode(hasTestTag("theme_filter_LIQUID_GLASS"))

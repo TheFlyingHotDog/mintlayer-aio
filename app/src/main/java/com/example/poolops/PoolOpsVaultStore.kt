@@ -170,7 +170,7 @@ class PoolOpsVaultStore internal constructor(
     fun loadLastSseEventId(): String? = prefs.getString(KEY_LAST_SSE_EVENT_ID, null)?.takeIf { it.isNotBlank() }
 
     fun saveLastSseEventId(eventId: String) {
-        val clean = eventId.trim()
+        val clean = PoolOpsCompanionClient.sanitizeSseLastEventId(eventId)
         if (clean.isNotEmpty()) {
             prefs.edit().putString(KEY_LAST_SSE_EVENT_ID, clean).apply()
         }
@@ -221,7 +221,10 @@ class PoolOpsVaultStore internal constructor(
             .toByteArray(Charsets.UTF_8)
     }
 
-    private fun generateKeystoreAesKey(preferStrongBox: Boolean): SecretKey {
+    private fun generateKeystoreAesKey(
+        preferStrongBox: Boolean,
+        requireUnlockedDevice: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+    ): SecretKey {
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         val builder = KeyGenParameterSpec.Builder(
             keyStoreAlias,
@@ -231,8 +234,13 @@ class PoolOpsVaultStore internal constructor(
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256)
             .setRandomizedEncryptionRequired(true)
-        if (preferStrongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            builder.setIsStrongBoxBacked(true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            if (preferStrongBox) {
+                builder.setIsStrongBoxBacked(true)
+            }
+            if (requireUnlockedDevice) {
+                builder.setUnlockedDeviceRequired(true)
+            }
         }
         gen.init(builder.build())
         return gen.generateKey()
@@ -248,10 +256,11 @@ class PoolOpsVaultStore internal constructor(
             if (existing != null) return existing
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                runCatching { generateKeystoreAesKey(preferStrongBox = true) }
-                    .getOrElse { generateKeystoreAesKey(preferStrongBox = false) }
+                runCatching { generateKeystoreAesKey(preferStrongBox = true, requireUnlockedDevice = true) }
+                    .recoverCatching { generateKeystoreAesKey(preferStrongBox = false, requireUnlockedDevice = true) }
+                    .getOrElse { generateKeystoreAesKey(preferStrongBox = false, requireUnlockedDevice = false) }
             } else {
-                generateKeystoreAesKey(preferStrongBox = false)
+                generateKeystoreAesKey(preferStrongBox = false, requireUnlockedDevice = false)
             }
         }
         return ksResult.getOrNull() ?: throw SecurityException(

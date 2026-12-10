@@ -8,6 +8,7 @@ import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.RoundingMode
 import java.util.Locale
+import javax.crypto.Cipher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -68,7 +69,8 @@ data class PreparedDexTransactionPlan(
  */
 class MintlayerDexTransactionBuilder(
     private val cryptoEngine: MintlayerCryptoEngine = NativeMintlayerCryptoEngine,
-    private val apiClient: MintlayerApiV2Client? = null
+    private val apiClient: MintlayerApiV2Client? = null,
+    val pendingSpentTracker: PendingSpentUtxoTracker? = null
 ) {
 
     suspend fun prepareCreateOrder(
@@ -114,10 +116,12 @@ class MintlayerDexTransactionBuilder(
             concludeAddress = cleanConclude
         )
 
+        val availableCreateUtxos = pendingSpentTracker?.filterUnspentMl(accountId, snapshot.spendableUtxos)
+            ?: snapshot.spendableUtxos
         val selectedTokens = ArrayList<SpendableUtxoInputSpec>()
         var tokenSum = BigInteger.ZERO
         if (!giveAsset.isNativeMl) {
-            val tokenUtxos = snapshot.spendableUtxos
+            val tokenUtxos = availableCreateUtxos
                 .filter {
                     !it.isUntransferredIssueNft &&
                         it.tokenId.equals(giveAsset.tokenId, ignoreCase = true) &&
@@ -139,7 +143,7 @@ class MintlayerDexTransactionBuilder(
         }
         val tokenChangeAtoms = if (!giveAsset.isNativeMl) (tokenSum - giveAmountAtoms).max(BigInteger.ZERO) else BigInteger.ZERO
 
-        val coinUtxos = snapshot.spendableUtxos
+        val coinUtxos = availableCreateUtxos
             .filter { it.tokenId.isNullOrBlank() && it.coinAtoms > BigInteger.ZERO }
             .sortedByDescending { it.coinAtoms }
         val mlRequiredForOrder = if (giveAsset.isNativeMl) giveAmountAtoms else BigInteger.ZERO
@@ -171,12 +175,28 @@ class MintlayerDexTransactionBuilder(
         }
 
         if (coinSum < mlRequiredForOrder + feeAtoms) {
-            val needAtoms = mlRequiredForOrder + feeAtoms
-            return@withContext Result.failure(
-                IllegalStateException(
-                    "Insufficient spendable ML for order + network fee. Need ${formatMl(needAtoms)} ML (incl. ${formatMl(feeAtoms)} ML fee), available ${formatMl(coinSum)} ML."
+            // Retry exact no-ML-change size when sweeping max ML into CreateOrder near 1 KB boundaries
+            val noMlChangeInputs = selectedTokens + selectedCoins
+            val noMlChangeOutputs = buildList {
+                add(createOrderOut)
+                if (tokenChangeAtoms > BigInteger.ZERO && !giveAsset.isNativeMl) {
+                    add(TransferOutputSpec.TokenTransfer(changeAddr, giveAsset.tokenId!!, tokenChangeAtoms))
+                }
+            }
+            val noMlChangeBytes = runCatching {
+                cryptoEngine.estimateTransferSizeBytes(noMlChangeInputs, noMlChangeOutputs)
+            }.getOrDefault(230L + noMlChangeInputs.size * 115L + noMlChangeOutputs.size * 56L)
+            val noMlChangeFee = MintlayerTransactionBuilder.computeFeeAtoms(noMlChangeBytes, feeRate)
+            if (coinSum < mlRequiredForOrder + noMlChangeFee) {
+                val needAtoms = mlRequiredForOrder + noMlChangeFee
+                return@withContext Result.failure(
+                    IllegalStateException(
+                        "Insufficient spendable ML for order + network fee. Need ${formatMl(needAtoms)} ML (incl. ${formatMl(noMlChangeFee)} ML fee), available ${formatMl(coinSum)} ML."
+                    )
                 )
-            )
+            }
+            estBytes = noMlChangeBytes
+            feeAtoms = coinSum - mlRequiredForOrder
         }
 
         val finalInputs = selectedTokens + selectedCoins
@@ -286,10 +306,12 @@ class MintlayerDexTransactionBuilder(
         val changeAddr = snapshot.nextUnusedChangeAddress.ifBlank { snapshot.primaryReceiveAddress }
 
         // Select taker's ask-currency UTXOs to pay `fillAmountInAskAtoms`
+        val availableFillUtxos = pendingSpentTracker?.filterUnspentMl(accountId, snapshot.spendableUtxos)
+            ?: snapshot.spendableUtxos
         val selectedTokens = ArrayList<SpendableUtxoInputSpec>()
         var tokenSum = BigInteger.ZERO
         if (!parsed.askAsset.isNativeMl) {
-            val tokenUtxos = snapshot.spendableUtxos
+            val tokenUtxos = availableFillUtxos
                 .filter {
                     !it.isUntransferredIssueNft &&
                         it.tokenId.equals(parsed.askAsset.tokenId, ignoreCase = true) &&
@@ -312,7 +334,7 @@ class MintlayerDexTransactionBuilder(
         val tokenChangeAtoms = if (!parsed.askAsset.isNativeMl) (tokenSum - fillAmountInAskAtoms).max(BigInteger.ZERO) else BigInteger.ZERO
 
         // Select ML coin UTXOs to cover ask payment (if asking ML) + network fee
-        val coinUtxos = snapshot.spendableUtxos
+        val coinUtxos = availableFillUtxos
             .filter { it.tokenId.isNullOrBlank() && it.coinAtoms > BigInteger.ZERO }
             .sortedByDescending { it.coinAtoms }
         val mlRequiredForFill = if (parsed.askAsset.isNativeMl) fillAmountInAskAtoms else BigInteger.ZERO
@@ -351,12 +373,31 @@ class MintlayerDexTransactionBuilder(
         }
 
         if (coinSum < mlRequiredForFill + feeAtoms) {
-            val needAtoms = mlRequiredForFill + feeAtoms
-            return@withContext Result.failure(
-                IllegalStateException(
-                    "Insufficient spendable ML to fill order + fee. Need ${formatMl(needAtoms)} ML (incl. ${formatMl(feeAtoms)} ML fee), available ${formatMl(coinSum)} ML."
-                )
+            // Retry exact no-ML-change size when sweeping max ML into FillOrder near 1 KB boundaries
+            val noMlChangeInputs = selectedTokens + selectedCoins
+            val noMlChangeOutputs = buildFillOutputs(
+                giveAsset = parsed.giveAsset,
+                receivedGiveAtoms = receivedGiveAtoms,
+                askAsset = parsed.askAsset,
+                tokenChangeAtoms = tokenChangeAtoms,
+                mlChangeAtoms = BigInteger.ZERO,
+                destinationAddress = cleanDest,
+                changeAddress = changeAddr
             )
+            val noMlChangeBytes = runCatching {
+                cryptoEngine.estimateOrderActionSizeBytes(fillInputSpec, noMlChangeInputs, noMlChangeOutputs, inclusionHeight)
+            }.getOrDefault(250L + noMlChangeInputs.size * 115L + noMlChangeOutputs.size * 56L)
+            val noMlChangeFee = MintlayerTransactionBuilder.computeFeeAtoms(noMlChangeBytes, feeRate)
+            if (coinSum < mlRequiredForFill + noMlChangeFee) {
+                val needAtoms = mlRequiredForFill + noMlChangeFee
+                return@withContext Result.failure(
+                    IllegalStateException(
+                        "Insufficient spendable ML to fill order + fee. Need ${formatMl(needAtoms)} ML (incl. ${formatMl(noMlChangeFee)} ML fee), available ${formatMl(coinSum)} ML."
+                    )
+                )
+            }
+            estBytes = noMlChangeBytes
+            feeAtoms = coinSum - mlRequiredForFill
         }
 
         val finalInputs = selectedTokens + selectedCoins
@@ -484,7 +525,9 @@ class MintlayerDexTransactionBuilder(
         }
 
         if (orderMlPool <= feeAtoms) {
-            val coinUtxos = snapshot.spendableUtxos
+            val availableConcludeUtxos = pendingSpentTracker?.filterUnspentMl(accountId, snapshot.spendableUtxos)
+                ?: snapshot.spendableUtxos
+            val coinUtxos = availableConcludeUtxos
                 .filter { it.tokenId.isNullOrBlank() && it.coinAtoms > BigInteger.ZERO }
                 .sortedByDescending { it.coinAtoms }
             for (u in coinUtxos) {
@@ -578,7 +621,8 @@ class MintlayerDexTransactionBuilder(
 
     suspend fun signAndBroadcast(
         vaultManager: WalletVaultManager,
-        plan: PreparedDexTransactionPlan
+        plan: PreparedDexTransactionPlan,
+        unlockedCipher: Cipher? = null
     ): Result<BroadcastTransactionOutcome> = withContext(Dispatchers.IO) {
         val client = apiClient
             ?: return@withContext Result.failure(IllegalStateException("Mintlayer API v2 client not configured."))
@@ -586,7 +630,8 @@ class MintlayerDexTransactionBuilder(
             .onFailure { return@withContext Result.failure(it) }
 
         val signedResult = vaultManager.withDecryptedSecret(
-            expectedAccountId = plan.accountId.takeIf { it.isNotBlank() }
+            expectedAccountId = plan.accountId.takeIf { it.isNotBlank() },
+            unlockedCipher = unlockedCipher
         ) { mnemonic, passphrase ->
             val ordIn = plan.orderInput
             if (ordIn == null) {
@@ -620,6 +665,11 @@ class MintlayerDexTransactionBuilder(
         }
 
         val effectiveTxId = broadcastTxId.ifBlank { signedResult.txId }
+        pendingSpentTracker?.markMlSpent(
+            accountId = plan.accountId,
+            inputs = plan.selectedInputs,
+            spendingTxId = effectiveTxId
+        )
         val effectiveOrderId = signedResult.predictedOrderId?.takeIf { it.isNotBlank() } ?: plan.orderId
         val nowMs = System.currentTimeMillis()
 
@@ -1013,7 +1063,7 @@ class MintlayerDexTransactionBuilder(
     private suspend fun resolveInclusionHeight(snapshot: NonCustodialWalletSnapshot): Long {
         val tip = snapshot.chainTipHeight.takeIf { it > 0L }
             ?: apiClient?.fetchChainTipHeight()
-            ?: 700_000L
+            ?: 810_000L
         return tip + 1L
     }
 

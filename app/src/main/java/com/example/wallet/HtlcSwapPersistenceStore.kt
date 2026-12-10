@@ -91,28 +91,40 @@ class HtlcSwapPersistenceStore(
     private val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
     private val storeLock = Any()
 
-    fun listAll(): List<PersistedHtlcSwapRecord> = synchronized(storeLock) {
-        loadRecordsUnlocked().sortedByDescending { it.updatedAtMs }
+    fun hasEncryptedData(): Boolean = synchronized(storeLock) {
+        prefs.contains(KEY_BLOB_IV) || prefs.contains(KEY_BLOB_CT)
     }
 
-    fun listActive(): List<PersistedHtlcSwapRecord> = synchronized(storeLock) {
-        loadRecordsUnlocked()
-            .filter { !it.status.isTerminal }
-            .sortedByDescending { it.updatedAtMs }
+    fun listAllResult(): Result<List<PersistedHtlcSwapRecord>> = synchronized(storeLock) {
+        runCatching { loadRecordsUnlockedStrict().sortedByDescending { it.updatedAtMs } }
     }
+
+    fun listActiveResult(): Result<List<PersistedHtlcSwapRecord>> = synchronized(storeLock) {
+        runCatching {
+            loadRecordsUnlockedStrict()
+                .filter { !it.status.isTerminal }
+                .sortedByDescending { it.updatedAtMs }
+        }
+    }
+
+    fun listAll(): List<PersistedHtlcSwapRecord> = listAllResult().getOrDefault(emptyList())
+
+    fun listActive(): List<PersistedHtlcSwapRecord> = listActiveResult().getOrDefault(emptyList())
 
     fun getById(swapId: String): PersistedHtlcSwapRecord? = synchronized(storeLock) {
         val cleanId = swapId.trim()
         if (cleanId.isEmpty()) return null
-        loadRecordsUnlocked().firstOrNull { it.swapId == cleanId }
+        runCatching { loadRecordsUnlockedStrict().firstOrNull { it.swapId == cleanId } }.getOrNull()
     }
 
     fun findBySecretHash(secretHashHex: String): List<PersistedHtlcSwapRecord> = synchronized(storeLock) {
         val cleanHash = secretHashHex.trim().removePrefix("0x").removePrefix("0X").lowercase(Locale.US)
         if (cleanHash.isEmpty()) return emptyList()
-        loadRecordsUnlocked()
-            .filter { it.secretHashHex.equals(cleanHash, ignoreCase = true) }
-            .sortedByDescending { it.updatedAtMs }
+        runCatching {
+            loadRecordsUnlockedStrict()
+                .filter { it.secretHashHex.equals(cleanHash, ignoreCase = true) }
+                .sortedByDescending { it.updatedAtMs }
+        }.getOrDefault(emptyList())
     }
 
     /**
@@ -128,7 +140,7 @@ class HtlcSwapPersistenceStore(
                 "HTLC secretHashHex must be a 64-hex SHA-256 digest."
             }
             val now = System.currentTimeMillis()
-            val current = loadRecordsUnlocked().toMutableList()
+            val current = loadRecordsUnlockedStrict().toMutableList()
             val existingIdx = current.indexOfFirst { it.swapId == cleanId }
             val existing = if (existingIdx >= 0) current[existingIdx] else null
 
@@ -197,7 +209,7 @@ class HtlcSwapPersistenceStore(
         runCatching {
             val cleanId = swapId.trim()
             if (cleanId.isEmpty()) return@runCatching null
-            val current = loadRecordsUnlocked().toMutableList()
+            val current = loadRecordsUnlockedStrict().toMutableList()
             val idx = current.indexOfFirst { it.swapId == cleanId }
             if (idx < 0) return@runCatching null
             val existing = current[idx]
@@ -215,46 +227,55 @@ class HtlcSwapPersistenceStore(
     }
 
     /**
-     * Advances persisted HTLC lifecycle statuses when matching funding or settlement txids are
-     * observed as CONFIRMED on-chain. Never deletes records automatically.
+     * Fail-closed variant of [reconcileWithConfirmedTxs] returning [Result.failure] if stored
+     * ciphertext cannot be decrypted, without overwriting encrypted disk state.
      */
-    fun reconcileWithConfirmedTxs(confirmedTxIds: Set<String>): List<PersistedHtlcSwapRecord> = synchronized(storeLock) {
-        if (confirmedTxIds.isEmpty()) return loadRecordsUnlocked().sortedByDescending { it.updatedAtMs }
-        val lowerConfirmed = confirmedTxIds.mapTo(HashSet(confirmedTxIds.size)) { it.trim().lowercase(Locale.US) }
-        val current = loadRecordsUnlocked().toMutableList()
-        var changed = false
-        val now = System.currentTimeMillis()
-        for (i in current.indices) {
-            val rec = current[i]
-            val newStatus = when {
-                rec.settlementTxId.isNotBlank() && rec.settlementTxId.lowercase(Locale.US) in lowerConfirmed -> {
-                    when (rec.status) {
-                        HtlcSwapLifecycleStatus.CLAIM_BROADCAST_MEMPOOL,
-                        HtlcSwapLifecycleStatus.CLAIMED_CONFIRMED -> HtlcSwapLifecycleStatus.CLAIMED_CONFIRMED
-                        HtlcSwapLifecycleStatus.REFUND_BROADCAST_MEMPOOL,
-                        HtlcSwapLifecycleStatus.REFUNDED_CONFIRMED -> HtlcSwapLifecycleStatus.REFUNDED_CONFIRMED
-                        else -> rec.status
+    fun reconcileWithConfirmedTxsResult(confirmedTxIds: Set<String>): Result<List<PersistedHtlcSwapRecord>> = synchronized(storeLock) {
+        runCatching {
+            val current = loadRecordsUnlockedStrict().toMutableList()
+            if (confirmedTxIds.isEmpty()) return@runCatching current.sortedByDescending { it.updatedAtMs }
+            val lowerConfirmed = confirmedTxIds.mapTo(HashSet(confirmedTxIds.size)) { it.trim().lowercase(Locale.US) }
+            var changed = false
+            val now = System.currentTimeMillis()
+            for (i in current.indices) {
+                val rec = current[i]
+                val newStatus = when {
+                    rec.settlementTxId.isNotBlank() && rec.settlementTxId.lowercase(Locale.US) in lowerConfirmed -> {
+                        when (rec.status) {
+                            HtlcSwapLifecycleStatus.CLAIM_BROADCAST_MEMPOOL,
+                            HtlcSwapLifecycleStatus.CLAIMED_CONFIRMED -> HtlcSwapLifecycleStatus.CLAIMED_CONFIRMED
+                            HtlcSwapLifecycleStatus.REFUND_BROADCAST_MEMPOOL,
+                            HtlcSwapLifecycleStatus.REFUNDED_CONFIRMED -> HtlcSwapLifecycleStatus.REFUNDED_CONFIRMED
+                            else -> rec.status
+                        }
                     }
+                    rec.fundingTxId.isNotBlank() &&
+                        rec.fundingTxId.lowercase(Locale.US) in lowerConfirmed &&
+                        (rec.status == HtlcSwapLifecycleStatus.PREPARED_PRE_BROADCAST ||
+                            rec.status == HtlcSwapLifecycleStatus.BROADCAST_MEMPOOL ||
+                            rec.status == HtlcSwapLifecycleStatus.BROADCAST_FAILED) -> {
+                        HtlcSwapLifecycleStatus.FUNDED_CONFIRMED
+                    }
+                    else -> rec.status
                 }
-                rec.fundingTxId.isNotBlank() &&
-                    rec.fundingTxId.lowercase(Locale.US) in lowerConfirmed &&
-                    (rec.status == HtlcSwapLifecycleStatus.PREPARED_PRE_BROADCAST ||
-                        rec.status == HtlcSwapLifecycleStatus.BROADCAST_MEMPOOL ||
-                        rec.status == HtlcSwapLifecycleStatus.BROADCAST_FAILED) -> {
-                    HtlcSwapLifecycleStatus.FUNDED_CONFIRMED
+                if (newStatus != rec.status) {
+                    current[i] = rec.copy(status = newStatus, updatedAtMs = now)
+                    changed = true
                 }
-                else -> rec.status
             }
-            if (newStatus != rec.status) {
-                current[i] = rec.copy(status = newStatus, updatedAtMs = now)
-                changed = true
+            if (changed) {
+                saveRecordsUnlocked(current)
             }
+            current.sortedByDescending { it.updatedAtMs }
         }
-        if (changed) {
-            runCatching { saveRecordsUnlocked(current) }
-        }
-        current.sortedByDescending { it.updatedAtMs }
     }
+
+    /**
+     * Advances persisted HTLC lifecycle statuses when matching funding or settlement txids are
+     * observed as CONFIRMED on-chain. Never deletes records or overwrites unreadable ciphertext.
+     */
+    fun reconcileWithConfirmedTxs(confirmedTxIds: Set<String>): List<PersistedHtlcSwapRecord> =
+        reconcileWithConfirmedTxsResult(confirmedTxIds).getOrDefault(emptyList())
 
     /**
      * Removes a record ONLY if it has reached a confirmed terminal state ([CLAIMED_CONFIRMED] or
@@ -262,7 +283,7 @@ class HtlcSwapPersistenceStore(
      */
     fun removeIfConfirmedTerminal(swapId: String): Boolean = synchronized(storeLock) {
         val cleanId = swapId.trim()
-        val current = loadRecordsUnlocked().toMutableList()
+        val current = runCatching { loadRecordsUnlockedStrict().toMutableList() }.getOrNull() ?: return false
         val existing = current.firstOrNull { it.swapId == cleanId } ?: return false
         if (!existing.status.isTerminal) return false
         current.removeAll { it.swapId == cleanId }
@@ -292,22 +313,47 @@ class HtlcSwapPersistenceStore(
         return active + terminal.take(remainingSlots)
     }
 
-    private fun loadRecordsUnlocked(): List<PersistedHtlcSwapRecord> {
-        val ivB64 = prefs.getString(KEY_BLOB_IV, null) ?: return emptyList()
-        val ctB64 = prefs.getString(KEY_BLOB_CT, null) ?: return emptyList()
-        val plain = runCatching {
+    /**
+     * Fail-closed decryption of persisted HTLC records: returns [emptyList] ONLY when no encrypted
+     * blob has ever been stored. If stored ciphertext exists and decryption or JSON parsing fails,
+     * throws [SecurityException] so callers NEVER overwrite existing HTLC secrets/witness scripts.
+     */
+    private fun loadRecordsUnlockedStrict(): List<PersistedHtlcSwapRecord> {
+        val hasIv = prefs.contains(KEY_BLOB_IV)
+        val hasCt = prefs.contains(KEY_BLOB_CT)
+        if (!hasIv && !hasCt) return emptyList()
+
+        val ivB64 = prefs.getString(KEY_BLOB_IV, null)?.takeIf { it.isNotBlank() }
+        val ctB64 = prefs.getString(KEY_BLOB_CT, null)?.takeIf { it.isNotBlank() }
+        if (ivB64 == null || ctB64 == null) {
+            throw SecurityException(
+                "Encrypted HTLC swap store is incomplete; refusing to overwrite existing records."
+            )
+        }
+
+        val plain = try {
             decrypt(
                 Base64.decode(ivB64, Base64.NO_WRAP),
                 Base64.decode(ctB64, Base64.NO_WRAP),
                 buildAad()
             )
-        }.getOrNull() ?: return emptyList()
+        } catch (se: SecurityException) {
+            throw se
+        } catch (err: Exception) {
+            throw SecurityException(
+                "Unable to decrypt persisted HTLC swap records; preserving stored ciphertext untouched.",
+                err
+            )
+        }
 
         return try {
             val json = String(plain, Charsets.UTF_8)
             parseJsonArray(json)
-        } catch (_: Exception) {
-            emptyList()
+        } catch (err: Exception) {
+            throw SecurityException(
+                "Unable to parse decrypted HTLC swap records; preserving stored ciphertext untouched.",
+                err
+            )
         } finally {
             plain.fill(0)
         }
@@ -408,7 +454,10 @@ class HtlcSwapPersistenceStore(
 
     private fun buildAad(): ByteArray = "htlc_swap_store_v1:$prefsName".toByteArray(Charsets.UTF_8)
 
-    private fun generateKeystoreAesKey(preferStrongBox: Boolean): SecretKey {
+    private fun generateKeystoreAesKey(
+        preferStrongBox: Boolean,
+        requireUnlockedDevice: Boolean = true
+    ): SecretKey {
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         val builder = KeyGenParameterSpec.Builder(
             keyStoreAlias,
@@ -418,8 +467,13 @@ class HtlcSwapPersistenceStore(
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256)
             .setRandomizedEncryptionRequired(true)
-        if (preferStrongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            builder.setIsStrongBoxBacked(true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            if (requireUnlockedDevice) {
+                builder.setUnlockedDeviceRequired(true)
+            }
+            if (preferStrongBox) {
+                builder.setIsStrongBoxBacked(true)
+            }
         }
         gen.init(builder.build())
         return gen.generateKey()
@@ -432,10 +486,11 @@ class HtlcSwapPersistenceStore(
             val existing = ks.getKey(keyStoreAlias, null) as? SecretKey
             if (existing != null) return existing
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                runCatching { generateKeystoreAesKey(preferStrongBox = true) }
-                    .getOrElse { generateKeystoreAesKey(preferStrongBox = false) }
+                runCatching { generateKeystoreAesKey(preferStrongBox = true, requireUnlockedDevice = true) }
+                    .recoverCatching { generateKeystoreAesKey(preferStrongBox = false, requireUnlockedDevice = true) }
+                    .getOrElse { generateKeystoreAesKey(preferStrongBox = false, requireUnlockedDevice = false) }
             } else {
-                generateKeystoreAesKey(preferStrongBox = false)
+                generateKeystoreAesKey(preferStrongBox = false, requireUnlockedDevice = false)
             }
         }
         ksResult.getOrNull()?.let { key ->

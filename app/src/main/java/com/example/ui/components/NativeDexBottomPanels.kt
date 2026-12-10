@@ -16,12 +16,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,7 +31,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -42,8 +39,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.AtomicSwapOrder
-import com.example.data.model.MarketOverview
-import com.example.data.model.MarketVenueItem
 import com.example.data.model.Trade
 import com.example.data.model.TradeType
 import com.example.data.model.VenueOrderBookDepthSnapshot
@@ -437,131 +432,6 @@ fun NativeDexRecentFillsSection(
                         )
                     }
                     HorizontalDivider(color = BorderSubtle.copy(alpha = 0.45f), thickness = 0.5.dp)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun NativeDexVenueMatrixSection(
-    market: MarketOverview,
-    activeVenues: List<MarketVenueItem>,
-    selectedVenueId: String,
-    onSelectVenue: (MarketVenueItem) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val spacing = currentCardSpacing()
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
-            .testTag("chart_hub_venue_comparison_card"),
-        shape = AppThemeFlushCardShape,
-        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-        border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(BorderSubtle))
-    ) {
-        Column(modifier = Modifier.padding(spacing.cardInternalPadding)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                    Text(
-                        text = "ON-CHAIN DEX & SWAP VENUES",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = TextPrimary,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Tap any verified on-chain venue to inspect depth & price",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextSecondary,
-                        fontSize = 13.sp
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(MintlayerGreen.copy(alpha = 0.14f))
-                        .border(1.dp, MintlayerGreen.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = "${activeVenues.size} ACTIVE",
-                        color = MintlayerGreen,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            activeVenues.forEach { venue ->
-                val isSelected = venue.venueId.equals(selectedVenueId, ignoreCase = true)
-                val accent = Color(venue.colorHex)
-                val px = venue.lastPriceUsd.takeIf { it > 0.00001 } ?: market.price
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (isSelected) accent.copy(alpha = 0.14f) else ObsidianBackground)
-                        .border(
-                            1.dp,
-                            if (isSelected) accent else BorderSubtle,
-                            RoundedCornerShape(8.dp)
-                        )
-                        .clickable { onSelectVenue(venue) }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(accent)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text(
-                                text = "${venue.displayName} (${venue.pairLabel})",
-                                color = TextPrimary,
-                                fontFamily = RobotoMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
-                            )
-                            Text(
-                                text = venue.sourceLabel,
-                                color = TextMuted,
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = String.format(Locale.US, "$%.5f", px),
-                            color = accent,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
-                        )
-                        Text(
-                            text = "Liq ${String.format(Locale.US, "$%,.0f", venue.liquidityUsd)}",
-                            color = TextSecondary,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontSize = 12.sp
-                        )
-                    }
                 }
             }
         }

@@ -27,7 +27,6 @@ import com.example.ui.components.DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS
 import com.example.ui.components.PoolOpsPairingDialog
 import com.example.ui.components.SensitiveClipboardGuard
 import com.example.ui.components.WindowSecurityGuard
-import com.example.ui.components.computeExchangeHourlyVelocityMap
 import com.example.ui.components.copySensitiveToClipboard
 import com.example.ui.components.purgeTempQrCaptureFiles
 import com.example.ui.dialogs.ActiveTradeSheetRequest
@@ -518,13 +517,13 @@ class Wave3UiSecurityAndWidgetTest {
         val cexGateAlert = SurveillanceAlert(
             id = "cex_1",
             timestamp = 1_760_000_000_000L,
-            title = "Gate Deposit",
+            title = "Exchange Deposit",
             message = "Legacy CEX alert",
             walletAddress = "mtc1qtest",
             walletLabel = WalletLabelType.RETAIL,
             transactionType = AlertTransactionType.SENDING_TO_EXCHANGE,
             amountMl = 5_000.0,
-            exchange = ExchangeType.GATE_IO,
+            exchange = ExchangeType.DYNAMIC_LISTING,
             isWithdrawal = false
         )
         val nativeDexAlert = cexGateAlert.copy(
@@ -543,28 +542,5 @@ class Wave3UiSecurityAndWidgetTest {
         assertFalse(isNativeOnChainAlertVisible(cexGateAlert))
         assertTrue(isNativeOnChainAlertVisible(nativeDexAlert))
         assertTrue(isNativeOnChainAlertVisible(nativeStakingAlert))
-
-        // Native MINTLAYER_DEX flows must be bucketed by computeExchangeHourlyVelocityMap
-        val nowMs = 1_760_500_000_000L
-        val dexFlows = listOf(
-            ExchangeFlow(
-                id = "dex_flow_1",
-                timestamp = nowMs - 2 * 60_000L,
-                flowType = FlowType.WITHDRAWAL,
-                exchange = ExchangeType.MINTLAYER_DEX,
-                sourceAddress = "mtc1qsrc",
-                sourceWalletLabel = WalletLabelType.RETAIL,
-                destinationAddress = "mtc1qdst",
-                destinationWalletLabel = WalletLabelType.RETAIL,
-                amount = 1_500.0,
-                totalUsd = 60.0,
-                txHash = "a".repeat(64),
-                network = NetworkType.MAINNET
-            )
-        )
-        val velMap = computeExchangeHourlyVelocityMap(trades = emptyList(), flows = dexFlows, nowTimestampMs = nowMs)
-        val dexSnap = velMap.getValue(ExchangeType.MINTLAYER_DEX)
-        assertEquals(1_500.0, dexSnap.totalOutflow1hMl, 0.01)
-        assertTrue(dexSnap.hasActivity1h)
     }
 }

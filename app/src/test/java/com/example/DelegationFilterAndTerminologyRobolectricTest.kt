@@ -30,7 +30,6 @@ import com.example.data.model.WalletLabelType
 import com.example.data.model.WalletSummary
 import com.example.data.model.projectForDelegationFilter
 import com.example.ui.components.DropdownOverlayHost
-import com.example.ui.components.WalletLiveFlowTrackerCard
 import com.example.ui.screens.GuideScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
@@ -337,81 +336,6 @@ class DelegationFilterAndTerminologyRobolectricTest {
         val vm3 = MintlayerSurveillanceViewModel(app)
         assertFalse(vm3.delegationFilterConfig.value.isActive)
         assertFalse(vm3.delegationFilterConfig.value.hideZeroBalance)
-    }
-
-    @Test
-    fun `liveTrackerRendersDelegationFilterChipsCustomInputAndOfficialMintlayerTerminology`() {
-        val wallet = buildSampleStakingWallet()
-        var filterState by mutableStateOf(DelegationFilterConfig())
-
-        composeTestRule.setContent {
-            MyApplicationTheme {
-                DropdownOverlayHost {
-                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                        WalletLiveFlowTrackerCard(
-                            wallet = wallet,
-                            currentPriceUsd = 0.04,
-                            isStreaming = false,
-                            onSelectCounterpartyWallet = {},
-                            onToggleSaveWallet = {},
-                            focusedSection = -1,
-                            delegationFilterConfig = filterState,
-                            onUpdateDelegationMinMl = { minMl ->
-                                filterState = DelegationFilterConfig(
-                                    minAmountMl = minMl,
-                                    hideZeroBalance = minMl > 0.0
-                                )
-                            },
-                            onSetHideZeroDelegations = { hideZero ->
-                                filterState = DelegationFilterConfig(
-                                    minAmountMl = 0.0,
-                                    hideZeroBalance = hideZero
-                                )
-                            },
-                            onResetDelegationFilter = {
-                                filterState = DelegationFilterConfig()
-                            }
-                        )
-                    }
-                }
-            }
-        }
-        composeTestRule.waitForIdle()
-
-        // Verify official Mintlayer labels and filter bar render
-        composeTestRule.onNodeWithTag("delegation_filter_bar", useUnmergedTree = true).assertExists()
-        assertTrue(composeTestRule.onAllNodesWithText("Delegation #1", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
-        assertTrue(composeTestRule.onAllNodesWithText("Staking Pool Pledge #2", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
-        assertTrue(composeTestRule.onAllNodesWithText("Withdrawn Delegation #5", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
-        assertTrue(composeTestRule.onAllNodesWithText("STAKED TO POOL (POOL ID)", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
-        assertTrue(composeTestRule.onAllNodesWithText("SPEND DESTINATION", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
-        assertTrue(composeTestRule.onAllNodesWithText("DELEGATED + POOL PLEDGE", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
-        assertTrue(composeTestRule.onAllNodesWithText("LOCKED ML (MATURITY LOCK)", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
-
-        // Tap < 10 ML quick threshold chip -> hides 3 small/withdrawn delegations while keeping exact Total Controlled ML
-        composeTestRule.onNodeWithTag("delegation_filter_chip_lt_10").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-
-        assertEquals(10.0, filterState.minAmountMl, 0.001)
-        composeTestRule.onNodeWithTag("delegation_hidden_notice_pill").assertExists()
-        assertTrue(composeTestRule.onAllNodesWithText("Withdrawn Delegation", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
-        assertTrue(composeTestRule.onAllNodesWithText("105,505.75 ML", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
-
-        // Tap CUSTOM chip and apply 60000 ML -> triggers empty filtered state with 1-tap reset button
-        composeTestRule.onNodeWithTag("delegation_filter_chip_custom").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("delegation_custom_min_input").performScrollTo().performTextReplacement("60000")
-        composeTestRule.onNodeWithTag("delegation_custom_apply_btn").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-
-        assertEquals(60_000.0, filterState.minAmountMl, 0.001)
-        composeTestRule.onNodeWithTag("delegation_empty_filter_reset_btn").assertExists()
-
-        // Tap reset button -> restores ALL 5 delegations
-        composeTestRule.onNodeWithTag("delegation_empty_filter_reset_btn").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        assertFalse(filterState.isActive)
-        assertTrue(composeTestRule.onAllNodesWithText("Withdrawn Delegation #5", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
     }
 
     @Test

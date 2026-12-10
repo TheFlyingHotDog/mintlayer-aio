@@ -86,7 +86,7 @@ class MintlayerTransactionBuilder(
 
         val tipHeight = (snapshot.chainTipHeight.takeIf { it > 0L }
             ?: apiClient?.fetchChainTipHeight()
-            ?: 700_000L)
+            ?: 810_000L)
         val inclusionHeight = tipHeight + 1L
         val changeAddr = snapshot.nextUnusedChangeAddress.ifBlank { snapshot.primaryReceiveAddress }
 

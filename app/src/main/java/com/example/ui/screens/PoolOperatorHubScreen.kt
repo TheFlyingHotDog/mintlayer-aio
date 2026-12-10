@@ -3,8 +3,6 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.Color as AndroidColor
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -65,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -89,6 +88,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.MintlayerNetwork
+import com.example.data.remote.MintlayerApiV2Client
 import com.example.ui.components.ClearSecretsOnBackgroundEffect
 import com.example.ui.components.InAppAuthPromptGuard
 import com.example.ui.components.LocalSecureDialogPolicy
@@ -112,17 +112,18 @@ import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WhaleGold
 import com.example.ui.theme.appThemeTactileSurface
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
+import com.example.util.QrBitmapUtil
 import com.example.wallet.BiometricAuthHelper
 import com.example.wallet.MintlayerTransactionBuilder
 import com.example.wallet.PoolOperatorRoleWalletUiState
 import com.example.wallet.PoolOperatorWalletRole
 import com.example.wallet.PoolPayoutsDestinationUiState
 import com.example.wallet.PreparedSendTransactionPlan
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.EncodeHintType
-import com.google.zxing.qrcode.QRCodeWriter
+import com.example.wallet.PreparedVaultDecryptCipher
 import java.math.BigInteger
 import java.util.Locale
+import javax.crypto.Cipher
+import kotlinx.coroutines.CancellationException
 
 @Composable
 fun PoolOperatorHubScreen(
@@ -176,33 +177,63 @@ fun PoolOperatorHubScreen(
                 onMigrateLegacyVault = {
                     if (isMigratingLegacyVault) return@StreamlinedPoolPayoutsMainWalletCard
                     isMigratingLegacyVault = true
-                    InAppAuthPromptGuard.authenticateGuarded(
-                        context = context,
-                        title = "Import Legacy Pool Payouts Wallet",
-                        subtitle = "Move your legacy Pool Payouts phrase into Main Wallet",
-                        onSuccess = {
-                            viewModel.migrateLegacyIsolatedPayoutsVaultToMainWallet { res ->
-                                isMigratingLegacyVault = false
-                                res.onSuccess { prof ->
-                                    Toast.makeText(
-                                        context,
-                                        "Imported ${prof.walletName} into Main Wallet",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                }.onFailure { err ->
-                                    Toast.makeText(
-                                        context,
-                                        err.message ?: "Legacy import failed",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                }
-                            }
-                        },
-                        onError = { err ->
-                            isMigratingLegacyVault = false
-                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                    val legacyRequiresHwDecrypt = viewModel.requiresPoolOperatorCryptoObjectUnlock(PoolOperatorWalletRole.PAYOUTS)
+                    val handleMigrateResult: (Result<com.example.wallet.NonCustodialVaultProfile>) -> Unit = { res ->
+                        isMigratingLegacyVault = false
+                        res.onSuccess { prof ->
+                            Toast.makeText(
+                                context,
+                                "Imported ${prof.walletName} into Main Wallet",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }.onFailure { err ->
+                            Toast.makeText(
+                                context,
+                                err.message ?: "Legacy import failed",
+                                Toast.LENGTH_LONG
+                            ).show()
                         }
-                    )
+                    }
+                    if (legacyRequiresHwDecrypt) {
+                        InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
+                            context = context,
+                            title = "Import Legacy Pool Payouts Wallet",
+                            subtitle = "Authenticate to move your legacy Pool Payouts phrase into Main Wallet",
+                            requiresHardwareCryptoObject = true,
+                            prepareDecryptCipher = {
+                                viewModel.preparePoolOperatorDecryptCipher(PoolOperatorWalletRole.PAYOUTS)
+                            },
+                            onSuccess = { unlockedDecryptCipher ->
+                                viewModel.migrateLegacyIsolatedPayoutsVaultToMainWallet(
+                                    unlockedCipher = unlockedDecryptCipher,
+                                    onResult = handleMigrateResult
+                                )
+                            },
+                            onError = { err ->
+                                isMigratingLegacyVault = false
+                                Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    } else {
+                        InAppAuthPromptGuard.authenticateForVaultEncryptGuarded(
+                            context = context,
+                            title = "Import Legacy Pool Payouts Wallet",
+                            subtitle = "Move your legacy Pool Payouts phrase into hardware-protected Main Wallet",
+                            prepareEncryptCipher = { viewModel.prepareVaultEncryptCipher() },
+                            allowUnauthenticatedFallbackWhenNoDeviceLock = true,
+                            onSuccess = { unlockedEncryptCipher, hardwareAuthEnabled ->
+                                viewModel.migrateLegacyIsolatedPayoutsVaultToMainWallet(
+                                    requireHardwareUserAuth = hardwareAuthEnabled,
+                                    unlockedEncryptCipher = unlockedEncryptCipher,
+                                    onResult = handleMigrateResult
+                                )
+                            },
+                            onError = { err ->
+                                isMigratingLegacyVault = false
+                                Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    }
                 }
             )
         }
@@ -236,16 +267,30 @@ fun PoolOperatorHubScreen(
             isMainWalletSubAccount = true,
             generateMnemonic = { words -> viewModel.generateFreshPoolOperatorMnemonic(words) },
             onConfirmSave = { phrase, verified, onDone ->
-                viewModel.createDedicatedPoolPayoutsMainAccount(
-                    rawMnemonic = phrase,
-                    walletName = "Pool Payouts",
-                    backupVerified = verified
-                ) { res ->
-                    onDone(res)
-                    if (res.isSuccess) {
-                        createMainPayoutsAccountDialog = false
+                InAppAuthPromptGuard.authenticateForVaultEncryptGuarded(
+                    context = context,
+                    title = "Secure Pool Payouts Account",
+                    subtitle = "Bind your new Pool Payouts account to hardware biometric/PIN authentication",
+                    prepareEncryptCipher = { viewModel.prepareVaultEncryptCipher() },
+                    allowUnauthenticatedFallbackWhenNoDeviceLock = true,
+                    onSuccess = { unlockedEncryptCipher, hardwareAuthEnabled ->
+                        viewModel.createDedicatedPoolPayoutsMainAccount(
+                            rawMnemonic = phrase,
+                            walletName = "Pool Payouts",
+                            backupVerified = verified,
+                            requireHardwareUserAuth = hardwareAuthEnabled,
+                            unlockedEncryptCipher = unlockedEncryptCipher
+                        ) { res ->
+                            onDone(res)
+                            if (res.isSuccess) {
+                                createMainPayoutsAccountDialog = false
+                            }
+                        }
+                    },
+                    onError = { err ->
+                        onDone(Result.failure<Unit>(IllegalStateException(err)))
                     }
-                }
+                )
             },
             onDismiss = { createMainPayoutsAccountDialog = false }
         )
@@ -256,17 +301,31 @@ fun PoolOperatorHubScreen(
             role = role,
             generateMnemonic = { words -> viewModel.generateFreshPoolOperatorMnemonic(words) },
             onConfirmSave = { phrase, verified, onDone ->
-                viewModel.createOrImportPoolOperatorWallet(
-                    role = role,
-                    rawMnemonic = phrase,
-                    walletName = role.title,
-                    backupVerified = verified
-                ) { res ->
-                    onDone(res)
-                    if (res.isSuccess) {
-                        createDialogRole = null
+                InAppAuthPromptGuard.authenticateForVaultEncryptGuarded(
+                    context = context,
+                    title = "Secure ${role.title} in Hardware Keystore",
+                    subtitle = "Bind your isolated ${role.title} to hardware biometric/PIN authentication",
+                    prepareEncryptCipher = { viewModel.preparePoolOperatorEncryptCipher(role) },
+                    allowUnauthenticatedFallbackWhenNoDeviceLock = true,
+                    onSuccess = { unlockedEncryptCipher, hardwareAuthEnabled ->
+                        viewModel.createOrImportPoolOperatorWallet(
+                            role = role,
+                            rawMnemonic = phrase,
+                            walletName = role.title,
+                            backupVerified = verified,
+                            requireHardwareUserAuth = hardwareAuthEnabled,
+                            unlockedEncryptCipher = unlockedEncryptCipher
+                        ) { res ->
+                            onDone(res)
+                            if (res.isSuccess) {
+                                createDialogRole = null
+                            }
+                        }
+                    },
+                    onError = { err ->
+                        onDone(Result.failure<Unit>(IllegalStateException(err)))
                     }
-                }
+                )
             },
             onDismiss = { createDialogRole = null }
         )
@@ -276,18 +335,32 @@ fun PoolOperatorHubScreen(
         ImportPoolOperatorWalletDialog(
             role = role,
             onConfirmImport = { phrase, passphrase, onDone ->
-                viewModel.createOrImportPoolOperatorWallet(
-                    role = role,
-                    rawMnemonic = phrase,
-                    passphrase = passphrase.ifEmpty { null },
-                    walletName = role.title,
-                    backupVerified = true
-                ) { res ->
-                    onDone(res)
-                    if (res.isSuccess) {
-                        importDialogRole = null
+                InAppAuthPromptGuard.authenticateForVaultEncryptGuarded(
+                    context = context,
+                    title = "Secure Imported ${role.title}",
+                    subtitle = "Bind your isolated ${role.title} to hardware biometric/PIN authentication",
+                    prepareEncryptCipher = { viewModel.preparePoolOperatorEncryptCipher(role) },
+                    allowUnauthenticatedFallbackWhenNoDeviceLock = true,
+                    onSuccess = { unlockedEncryptCipher, hardwareAuthEnabled ->
+                        viewModel.createOrImportPoolOperatorWallet(
+                            role = role,
+                            rawMnemonic = phrase,
+                            passphrase = passphrase.ifEmpty { null },
+                            walletName = role.title,
+                            backupVerified = true,
+                            requireHardwareUserAuth = hardwareAuthEnabled,
+                            unlockedEncryptCipher = unlockedEncryptCipher
+                        ) { res ->
+                            onDone(res)
+                            if (res.isSuccess) {
+                                importDialogRole = null
+                            }
+                        }
+                    },
+                    onError = { err ->
+                        onDone(Result.failure<Unit>(IllegalStateException(err)))
                     }
-                }
+                )
             },
             onDismiss = { importDialogRole = null }
         )
@@ -305,7 +378,16 @@ fun PoolOperatorHubScreen(
                     viewModel.wipePoolOperatorWallet(role)
                     keysDialogRole = null
                 },
-                onDismiss = { keysDialogRole = null }
+                onDismiss = { keysDialogRole = null },
+                requiresHardwareCryptoObject = viewModel.requiresPoolOperatorCryptoObjectUnlock(role),
+                onPrepareDecryptCipher = { viewModel.preparePoolOperatorDecryptCipher(role) },
+                onRevealPhraseWithCipher = { unlockedCipher, cb ->
+                    viewModel.revealPoolOperatorRecoveryPhrase(
+                        role = role,
+                        onResult = cb,
+                        unlockedCipher = unlockedCipher
+                    )
+                }
             )
         } else {
             keysDialogRole = null
@@ -332,7 +414,17 @@ fun PoolOperatorHubScreen(
             onSignAndBroadcast = { plan, cb ->
                 viewModel.signAndBroadcastPoolOperatorTransfer(role, plan, cb)
             },
-            onDismiss = { sweepDialogRole = null }
+            onDismiss = { sweepDialogRole = null },
+            requiresHardwareCryptoObject = viewModel.requiresPoolOperatorCryptoObjectUnlock(role),
+            onPrepareDecryptCipher = { viewModel.preparePoolOperatorDecryptCipher(role) },
+            onSignAndBroadcastWithCipher = { plan, unlockedCipher, cb ->
+                viewModel.signAndBroadcastPoolOperatorTransfer(
+                    role = role,
+                    plan = plan,
+                    onResult = cb,
+                    unlockedCipher = unlockedCipher
+                )
+            }
         )
     }
 }
@@ -1714,7 +1806,10 @@ private fun PoolOperatorKeysAndPhraseDialog(
     onRevealPhrase: ((Result<String>) -> Unit) -> Unit,
     onMarkVerified: () -> Unit,
     onWipeWallet: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    requiresHardwareCryptoObject: Boolean = false,
+    onPrepareDecryptCipher: (() -> Result<PreparedVaultDecryptCipher>)? = null,
+    onRevealPhraseWithCipher: ((Cipher?, (Result<String>) -> Unit) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val accent = if (role == PoolOperatorWalletRole.COLD_DECOMMISSION) WhaleGold else NeonCyan
@@ -1806,17 +1901,27 @@ private fun PoolOperatorKeysAndPhraseDialog(
                     Button(
                         onClick = {
                             statusErr = null
-                            InAppAuthPromptGuard.authenticateGuarded(
+                            InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
                                 context = context,
                                 title = "Reveal ${role.title} Phrase",
                                 subtitle = "Authenticate to view your isolated ${role.title} recovery words",
-                                onSuccess = {
-                                    onRevealPhrase { res ->
+                                requiresHardwareCryptoObject = requiresHardwareCryptoObject,
+                                prepareDecryptCipher = {
+                                    onPrepareDecryptCipher?.invoke()
+                                        ?: Result.failure(IllegalStateException("Hardware decryption cipher provider is not configured."))
+                                },
+                                onSuccess = { unlockedCipher ->
+                                    val handleResult: (Result<String>) -> Unit = { res ->
                                         res.onSuccess { phrase ->
                                             revealedPhrase = phrase
                                         }.onFailure { e ->
                                             statusErr = e.message ?: "Unable to decrypt recovery phrase."
                                         }
+                                    }
+                                    if (onRevealPhraseWithCipher != null) {
+                                        onRevealPhraseWithCipher(unlockedCipher, handleResult)
+                                    } else {
+                                        onRevealPhrase(handleResult)
                                     }
                                 },
                                 onError = { err -> statusErr = err }
@@ -2008,7 +2113,7 @@ private fun PoolOperatorAddressQrDialog(
 ) {
     val context = LocalContext.current
     val accent = if (role == PoolOperatorWalletRole.COLD_DECOMMISSION) WhaleGold else NeonCyan
-    val qrBitmap = remember(address) { generateQrBitmap(address, 512) }
+    val qrBitmap = remember(address) { QrBitmapUtil.generateQrBitmap(address, 512) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2086,9 +2191,13 @@ private fun PoolOperatorSweepSendDialog(
     roleState: PoolOperatorRoleWalletUiState,
     defaultMainWalletAddress: String,
     hideBalances: Boolean = false,
+    estimatedFeeRateAtomsPerKb: BigInteger? = null,
     onPrepareTransfer: (String, BigInteger, (Result<PreparedSendTransactionPlan>) -> Unit) -> Unit,
     onSignAndBroadcast: (PreparedSendTransactionPlan, (Result<*>) -> Unit) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    requiresHardwareCryptoObject: Boolean = false,
+    onPrepareDecryptCipher: (() -> Result<PreparedVaultDecryptCipher>)? = null,
+    onSignAndBroadcastWithCipher: ((PreparedSendTransactionPlan, Cipher?, (Result<*>) -> Unit) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val snapshot = roleState.snapshot
@@ -2098,6 +2207,23 @@ private fun PoolOperatorSweepSendDialog(
     var preparedPlan by remember(role) { mutableStateOf<PreparedSendTransactionPlan?>(null) }
     var busy by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var liveFeeRateAtomsPerKb by remember(role, estimatedFeeRateAtomsPerKb) {
+        mutableStateOf(estimatedFeeRateAtomsPerKb ?: MintlayerApiV2Client.DEFAULT_FALLBACK_FEERATE_ATOMS_PER_KB)
+    }
+
+    LaunchedEffect(role, estimatedFeeRateAtomsPerKb) {
+        if (estimatedFeeRateAtomsPerKb != null) {
+            liveFeeRateAtomsPerKb = estimatedFeeRateAtomsPerKb
+            return@LaunchedEffect
+        }
+        try {
+            liveFeeRateAtomsPerKb = MintlayerApiV2Client().fetchFeeRateAtomsPerKb(inTopXMb = 1)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            // Keep default fallback rate if live fee-rate endpoint is temporarily unreachable.
+        }
+    }
 
     val matchesMainWallet = defaultMainWalletAddress.isNotBlank() &&
         recipient.trim().equals(defaultMainWalletAddress.trim(), ignoreCase = true)
@@ -2214,10 +2340,14 @@ private fun PoolOperatorSweepSendDialog(
                     OutlinedButton(
                         enabled = !inputsFrozen,
                         onClick = {
-                            val utxoCount = (snapshot?.spendableUtxos?.size ?: 1).coerceAtLeast(1)
+                            val coinUtxoCount = (
+                                snapshot?.spendableUtxos?.count {
+                                    it.tokenId.isNullOrBlank() && it.coinAtoms > BigInteger.ZERO
+                                } ?: 1
+                            ).coerceAtLeast(1)
                             val estFee = MintlayerTransactionBuilder.computeFeeAtoms(
-                                estimatedBytes = 240L + utxoCount * 120L,
-                                feeRateAtomsPerKb = BigInteger("100000000000")
+                                estimatedBytes = 240L + coinUtxoCount * 120L,
+                                feeRateAtomsPerKb = liveFeeRateAtomsPerKb
                             )
                             val maxAtoms = (spendableAtoms - estFee).max(BigInteger.ZERO)
                             amountText = com.example.wallet.WalletAssetHolding.formatAtomsWithDecimals(maxAtoms, 11)
@@ -2329,12 +2459,17 @@ private fun PoolOperatorSweepSendDialog(
                         // P1-20: Lock button BEFORE launching biometric/PIN prompt to block double-tap race.
                         busy = true
                         errorMsg = null
-                        InAppAuthPromptGuard.authenticateGuarded(
+                        InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
                             context = context,
                             title = "Sign ${role.title} Transfer",
                             subtitle = "Send $authAmountLabel to ${planToSign.recipientAddress} (Fee ${String.format(Locale.US, "%.6f", planToSign.feeMl)} ML)",
-                            onSuccess = {
-                                onSignAndBroadcast(planToSign) { res ->
+                            requiresHardwareCryptoObject = requiresHardwareCryptoObject,
+                            prepareDecryptCipher = {
+                                onPrepareDecryptCipher?.invoke()
+                                    ?: Result.failure(IllegalStateException("Hardware decryption cipher provider is not configured."))
+                            },
+                            onSuccess = { unlockedCipher ->
+                                val handleResult: (Result<*>) -> Unit = { res ->
                                     busy = false
                                     res.onSuccess {
                                         Toast.makeText(context, "Broadcast to Mintlayer Mainnet", Toast.LENGTH_LONG).show()
@@ -2342,6 +2477,11 @@ private fun PoolOperatorSweepSendDialog(
                                     }.onFailure { e ->
                                         errorMsg = e.message ?: "Broadcast failed."
                                     }
+                                }
+                                if (onSignAndBroadcastWithCipher != null) {
+                                    onSignAndBroadcastWithCipher(planToSign, unlockedCipher, handleResult)
+                                } else {
+                                    onSignAndBroadcast(planToSign, handleResult)
                                 }
                             },
                             onError = { err ->
@@ -2387,18 +2527,3 @@ private fun operatorFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedContainerColor = ObsidianBackground,
     unfocusedContainerColor = ObsidianBackground
 )
-
-private fun generateQrBitmap(content: String, sizePx: Int): Bitmap? {
-    if (content.isBlank()) return null
-    return runCatching {
-        val hints = mapOf(EncodeHintType.MARGIN to 1)
-        val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
-        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.RGB_565)
-        for (x in 0 until sizePx) {
-            for (y in 0 until sizePx) {
-                bmp.setPixel(x, y, if (matrix.get(x, y)) AndroidColor.BLACK else AndroidColor.WHITE)
-            }
-        }
-        bmp
-    }.getOrNull()
-}

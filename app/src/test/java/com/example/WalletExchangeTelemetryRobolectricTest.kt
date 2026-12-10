@@ -1,18 +1,6 @@
 package com.example
 
 import android.app.Application
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onRoot
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
@@ -22,9 +10,6 @@ import com.example.data.model.WalletLabelType
 import com.example.data.model.WalletScopeMode
 import com.example.data.model.projectForScope
 import com.example.data.repository.MintlayerRepository
-import com.example.ui.components.DropdownOverlayHost
-import com.example.ui.components.WalletLiveFlowTrackerCard
-import com.example.ui.theme.MyApplicationTheme
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,9 +23,7 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -49,9 +32,6 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h780dp-xhdpi")
 class WalletExchangeTelemetryRobolectricTest {
-
-    @get:Rule
-    val composeTestRule = createComposeRule()
 
     private fun buildMockApiClient(routes: Map<String, Pair<Int, String>>): OkHttpClient {
         val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -269,63 +249,6 @@ class WalletExchangeTelemetryRobolectricTest {
             assertEquals(4_500.0, singleScope.totalWithdrawnFromExchanges, 0.01)
             assertEquals(800.0, singleScope.totalDepositedToExchanges, 0.01)
             assertTrue(singleScope.associatedVenueLabels.contains("Custody Deposit Vault"))
-
-            // 4. Render on compact 320dp screen and verify non-zero telemetry tiles, venue pills, and zero ellipsis truncation
-            composeTestRule.setContent {
-                MyApplicationTheme {
-                    DropdownOverlayHost {
-                        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                            WalletLiveFlowTrackerCard(
-                                wallet = reattributedSummary,
-                                currentPriceUsd = 0.04,
-                                isStreaming = false,
-                                onSelectCounterpartyWallet = {},
-                                onToggleSaveWallet = {}
-                            )
-                        }
-                    }
-                }
-            }
-            composeTestRule.waitForIdle()
-
-            composeTestRule.onNode(
-                hasAnyAncestor(hasTestTag("wallet_intel_cex_withdrawals_box")) and hasText("+4,500.00 ML"),
-                useUnmergedTree = true
-            ).assertExists()
-            composeTestRule.onNode(
-                hasAnyAncestor(hasTestTag("wallet_intel_cex_deposits_box")) and hasText("-800.00 ML"),
-                useUnmergedTree = true
-            ).assertExists()
-            composeTestRule.onNode(
-                hasAnyAncestor(hasTestTag("wallet_intel_net_exchange_flow_box")) and hasText("+3,700.00 ML"),
-                useUnmergedTree = true
-            ).assertExists()
-            composeTestRule.onNodeWithTag("wallet_intel_associated_venues_box", useUnmergedTree = true).assertExists()
-            assertTrue(
-                composeTestRule.onAllNodesWithText("Custody Deposit Vault", useUnmergedTree = true)
-                    .fetchSemanticsNodes().isNotEmpty()
-            )
-            assertTrue(
-                composeTestRule.onAllNodesWithText("Omnibus CEX Vault", useUnmergedTree = true)
-                    .fetchSemanticsNodes().isNotEmpty()
-            )
-
-            // Verify zero truncated ellipsis text nodes anywhere in the rendered Wallet Hub card on 320dp
-            fun collectAllStrings(node: androidx.compose.ui.semantics.SemanticsNode): List<String> {
-                val own = buildList {
-                    if (node.config.contains(SemanticsProperties.Text)) {
-                        node.config[SemanticsProperties.Text].forEach { add(it.text) }
-                    }
-                }
-                return own + node.children.flatMap { collectAllStrings(it) }
-            }
-            val renderedTexts = collectAllStrings(composeTestRule.onRoot(useUnmergedTree = true).fetchSemanticsNode())
-            renderedTexts.forEach { txt ->
-                val isPrefixHint = txt.contains("Enter a full Mintlayer Mainnet Bech32m identifier")
-                if (!isPrefixHint) {
-                    assertFalse("Unexpected ellipsis truncation in text: '$txt'", txt.contains("…") || txt.contains("..."))
-                }
-            }
         } finally {
             scope.cancel()
             db.close()

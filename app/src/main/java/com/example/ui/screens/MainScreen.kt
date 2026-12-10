@@ -1,22 +1,11 @@
 package com.example.ui.screens
-import androidx.compose.ui.text.style.TextOverflow
 
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,9 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -45,22 +32,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
-import androidx.compose.material.icons.automirrored.filled.TrendingUp
-import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Analytics
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -73,13 +50,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -102,49 +79,32 @@ import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.MintlayerBech32mCodec
+import com.example.data.model.TelemetryHeartbeatState
+import com.example.ui.components.AppUpdateNoticeBanner
+import com.example.ui.components.DropdownOverlayHost
+import com.example.ui.components.LocalBech32mDisplayMode
+import com.example.ui.components.LocalCardDisplayMode
 import com.example.ui.components.LocalGlobalModalsMounted
 import com.example.ui.components.LocalSecureDialogPolicy
 import com.example.ui.components.PoolOpsGlobalDialogsHost
 import com.example.ui.components.StakingAndTxGlobalDialogsHost
-import com.example.ui.components.safeReadClipboardText
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.model.Bech32mDisplayMode
-import com.example.data.model.ExchangeType
-import com.example.data.model.MintlayerBech32mCodec
-import com.example.data.model.MintlayerNetwork
-import com.example.data.model.OrderBookHeatmapState
-import com.example.data.model.TelemetryHeartbeatState
-import com.example.data.model.WalletLabelType
-import com.example.data.model.formatBech32mIdentifier
-import com.example.ui.components.DraggableHubMenuContainer
-import com.example.ui.components.DropdownMenuItem
-import com.example.ui.components.DropdownOverlayHost
-import com.example.ui.components.HubFloatingMenuHeaderBanner
-import com.example.ui.components.LocalBech32mDisplayMode
-import com.example.ui.components.LocalCardDisplayMode
-import com.example.ui.components.MarketSentimentExpandableDialPanel
-import com.example.ui.components.MarketSentimentMetrics
-import com.example.ui.components.OrderBookDensityHeatmapExpandablePanel
-import com.example.ui.components.SwipeUpDismissDropdownPanel
 import com.example.ui.components.ThemeStudioScreen
 import com.example.ui.components.TopBarApiHeartbeatDotButton
-import com.example.ui.components.TopBarHeatmapPill
-import com.example.ui.components.TopBarSentimentPill
 import com.example.ui.components.TradingViewChartHubScreen
-import com.example.ui.components.computeMarketSentiment
 import com.example.ui.components.currentCardSpacing
-import com.example.ui.components.fitToSingleLine
+import com.example.ui.components.openValidatedAppReleaseUrl
+import com.example.ui.components.safeReadClipboardText
 import com.example.ui.dialogs.StakingPoolDetailBottomSheet
 import com.example.ui.dialogs.WalletDetailBottomSheet
-import com.example.ui.theme.AppThemeBorderWidth
 import com.example.ui.theme.AppThemeChipCornerRadius
-import com.example.ui.theme.AppThemeFlushCardShape
-import com.example.ui.theme.AppThemeNavPillShape
-import com.example.ui.theme.AppThemeSubCardShape
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
@@ -152,7 +112,6 @@ import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.OnAccentPrimary
 import com.example.ui.theme.OnAccentWarning
-import com.example.ui.theme.PurpleAccent
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
@@ -161,10 +120,8 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WhaleGold
 import com.example.ui.theme.appTheme3dGlossPill
-import com.example.ui.theme.appThemeTactileSurface
 import com.example.ui.theme.visualThemeAtmosphereBackdrop
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
-import java.util.Locale
 
 data class NavItem(
     val title: String,
@@ -172,27 +129,24 @@ data class NavItem(
     val testTag: String
 )
 
-private enum class ActiveTopAnalyticsPanel {
-    NONE,
-    SENTIMENT,
-    HEATMAP
-}
-
 @Composable
 fun MainScreen(
     viewModel: MintlayerSurveillanceViewModel,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val currentNavIndex by viewModel.currentNavIndex.collectAsState()
     val isChartFullScreen by viewModel.isChartFullScreen.collectAsState()
     val isActiveChartFullScreen = currentNavIndex == 1 && isChartFullScreen
     val walletsHubSubTab by viewModel.walletsHubSubTab.collectAsState()
-    val intelHubSubTab by viewModel.intelHubSubTab.collectAsState()
     val stakeHubSubTab by viewModel.stakeHubSubTab.collectAsState()
     val poolOpsConfig by viewModel.poolOpsConfig.collectAsState()
     val isStreaming by viewModel.isStreaming.collectAsState()
     val telemetryHeartbeat by viewModel.telemetryHeartbeat.collectAsStateWithLifecycle()
     val alerts by viewModel.alerts.collectAsState()
+    val appUpdateNotice by viewModel.appUpdateNotice.collectAsState()
+    val isAppLocked by viewModel.isAppLocked.collectAsState()
     val inspectedWallet by viewModel.inspectedWallet.collectAsState()
     val isLoadingWallet by viewModel.isLoadingWallet.collectAsState()
     val inspectedStakingPool by viewModel.inspectedStakingPool.collectAsState()
@@ -200,21 +154,11 @@ fun MainScreen(
     val isLoadingPoolDelegators by viewModel.isLoadingPoolDelegators.collectAsState()
     val isSyncingFocusedWallet by viewModel.isSyncingFocusedWallet.collectAsState()
     val market by viewModel.marketOverview.collectAsState()
-    val executedSpotTrades by viewModel.executedMainnetSpotTrades.collectAsStateWithLifecycle()
-    val intelMainnetTrades by viewModel.intelMainnetTrades.collectAsStateWithLifecycle()
-    val intelMainnetWithdrawals by viewModel.intelMainnetWithdrawals.collectAsStateWithLifecycle()
-    val heatmapState by viewModel.orderBookHeatmapState.collectAsStateWithLifecycle()
-    val isSyncingHeatmap by viewModel.isSyncingHeatmap.collectAsStateWithLifecycle()
-    val filters by viewModel.filters.collectAsStateWithLifecycle()
     val globalSearchQuery by viewModel.globalSearchQuery.collectAsState()
     val notificationPrefs by viewModel.notificationPreferences.collectAsState()
     val delegationFilterConfig by viewModel.delegationFilterConfig.collectAsState()
     val trackedWallets by viewModel.trackedWallets.collectAsState()
     val walletScopeMode by viewModel.walletScopeMode.collectAsState()
-
-    val sentimentMetrics = remember(executedSpotTrades, intelMainnetWithdrawals, market) {
-        computeMarketSentiment(executedSpotTrades, intelMainnetWithdrawals, market)
-    }
 
     val quickPresets = remember(trackedWallets) {
         trackedWallets.take(4).map { it.nickname to it.address }
@@ -222,22 +166,34 @@ fun MainScreen(
 
     var lastPrimaryHubIndex by remember { mutableIntStateOf(0) }
     var isSearchDialogOpen by remember { mutableStateOf(false) }
-    var activeTopPanel by remember { mutableStateOf(ActiveTopAnalyticsPanel.NONE) }
+    var isBackgrounded by remember(lifecycleOwner) { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
 
     if (currentNavIndex in 0..3 && lastPrimaryHubIndex != currentNavIndex) {
         lastPrimaryHubIndex = currentNavIndex
     }
 
-    LaunchedEffect(isActiveChartFullScreen, currentNavIndex) {
-        if ((isActiveChartFullScreen || currentNavIndex >= 4) && activeTopPanel != ActiveTopAnalyticsPanel.NONE) {
-            activeTopPanel = ActiveTopAnalyticsPanel.NONE
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> isBackgrounded = false
+                Lifecycle.Event.ON_STOP -> isBackgrounded = true
+                else -> Unit
+            }
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.setPoolOpsForegroundActive(false)
+        }
+    }
+
+    LaunchedEffect(isBackgrounded, isAppLocked) {
+        viewModel.setPoolOpsForegroundActive(!isBackgrounded && !isAppLocked)
     }
 
     BackHandler(
         enabled = isActiveChartFullScreen ||
-            activeTopPanel != ActiveTopAnalyticsPanel.NONE ||
             currentNavIndex != 0 ||
             isSearchDialogOpen
     ) {
@@ -245,8 +201,6 @@ fun MainScreen(
             viewModel.setChartFullScreen(false)
         } else if (isSearchDialogOpen) {
             isSearchDialogOpen = false
-        } else if (activeTopPanel != ActiveTopAnalyticsPanel.NONE) {
-            activeTopPanel = ActiveTopAnalyticsPanel.NONE
         } else if (currentNavIndex >= 4) {
             viewModel.setNavIndex(lastPrimaryHubIndex)
         } else {
@@ -283,47 +237,21 @@ fun MainScreen(
                     topBar = {
                         if (!isActiveChartFullScreen) {
                             TopUtilityAndGlobalSearchHeader(
-                                sentimentMetrics = sentimentMetrics,
-                                heatmapState = heatmapState,
                                 telemetryHeartbeat = telemetryHeartbeat,
                                 isStreaming = isStreaming,
-                                activeExchangeFilter = filters.selectedExchange,
-                                activeTopPanel = activeTopPanel,
                                 alertsCount = alerts.size,
                                 currentNavIndex = currentNavIndex,
                                 isCompactHeader = isCompactHeader,
-                                onToggleSentimentPanel = {
-                                    activeTopPanel = if (activeTopPanel == ActiveTopAnalyticsPanel.SENTIMENT) {
-                                        ActiveTopAnalyticsPanel.NONE
-                                    } else {
-                                        ActiveTopAnalyticsPanel.SENTIMENT
-                                    }
-                                },
-                                onToggleHeatmapPanel = {
-                                    val opening = activeTopPanel != ActiveTopAnalyticsPanel.HEATMAP
-                                    activeTopPanel = if (opening) {
-                                        ActiveTopAnalyticsPanel.HEATMAP
-                                    } else {
-                                        ActiveTopAnalyticsPanel.NONE
-                                    }
-                                    if (opening) {
-                                        viewModel.ensureOrderBookHeatmapFresh()
-                                    }
-                                },
                                 onOpenHeartbeatDashboard = {
-                                    activeTopPanel = ActiveTopAnalyticsPanel.NONE
                                     viewModel.setNavIndex(if (currentNavIndex == 6) lastPrimaryHubIndex else 6)
                                 },
                                 onOpenAlerts = {
-                                    activeTopPanel = ActiveTopAnalyticsPanel.NONE
                                     viewModel.setNavIndex(if (currentNavIndex == 4) lastPrimaryHubIndex else 4)
                                 },
                                 onOpenThemeStudio = {
-                                    activeTopPanel = ActiveTopAnalyticsPanel.NONE
                                     viewModel.setNavIndex(if (currentNavIndex == 7) lastPrimaryHubIndex else 7)
                                 },
                                 onOpenGuide = {
-                                    activeTopPanel = ActiveTopAnalyticsPanel.NONE
                                     viewModel.setNavIndex(if (currentNavIndex == 5) lastPrimaryHubIndex else 5)
                                 },
                                 onBackToHub = { viewModel.setNavIndex(lastPrimaryHubIndex) }
@@ -349,8 +277,7 @@ fun MainScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     primaryHubItems.forEachIndexed { index, item ->
-                                        val isSelected = currentNavIndex == index &&
-                                            activeTopPanel == ActiveTopAnalyticsPanel.NONE
+                                        val isSelected = currentNavIndex == index
                                         val slotBackground by animateColorAsState(
                                             targetValue = if (isSelected) NeonCyan else SurfaceElevated,
                                             animationSpec = tween(durationMillis = 220),
@@ -375,7 +302,6 @@ fun MainScreen(
                                                     selected = isSelected
                                                 }
                                                 .clickable {
-                                                    activeTopPanel = ActiveTopAnalyticsPanel.NONE
                                                     viewModel.setNavIndex(index)
                                                 }
                                                 .testTag(item.testTag)
@@ -419,56 +345,68 @@ fun MainScreen(
                         }
                     }
                 ) { innerPadding ->
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
                     ) {
-                        when {
-                            else -> {
-                                when (currentNavIndex) {
-                                    0 -> UnifiedWalletsHubContainer(
-                                        selectedSubTab = walletsHubSubTab,
-                                        onSelectSubTab = { viewModel.setWalletsHubSubTab(it) },
-                                        onOpenSearchDialog = { isSearchDialogOpen = true },
-                                        viewModel = viewModel
-                                    )
-                                    1 -> TradingViewChartHubScreen(viewModel = viewModel)
-                                    2 -> UnifiedIntelHubContainer(
-                                        selectedSubTab = stakeHubSubTab,
-                                        isPoolOpsPaired = poolOpsConfig != null,
-                                        onSelectSubTab = { viewModel.setStakeHubSubTab(it) },
-                                        viewModel = viewModel
-                                    )
-                                    3 -> SurveillanceFeedScreen(viewModel = viewModel)
-                                    4 -> AlertsScreen(viewModel = viewModel)
-                                    5 -> GuideScreen(
-                                        viewModel = viewModel,
-                                        floatingMenuXFraction = notificationPrefs.floatingMenuXFraction,
-                                        floatingMenuYFraction = notificationPrefs.floatingMenuYFraction,
-                                        onFloatingMenuPositionCommitted = { x, y ->
-                                            viewModel.updateFloatingMenuPosition(x, y)
-                                        },
-                                        onOpenRoadmapHub = {
-                                            viewModel.setIntelHubSubTab(2)
-                                            viewModel.setNavIndex(3)
-                                        },
-                                        onNavigateToFeature = { targetNavIndex, targetSubTab, _ ->
-                                            when (targetNavIndex) {
-                                                0 -> targetSubTab?.let { viewModel.setWalletsHubSubTab(it) }
-                                                2 -> viewModel.setIntelAnalyticsSection(3)
-                                                3 -> targetSubTab?.let { viewModel.setIntelHubSubTab(it) }
-                                                4 -> targetSubTab?.let { viewModel.setAlertsSubTab(it) }
-                                            }
-                                            viewModel.setNavIndex(targetNavIndex)
+                        if (!isActiveChartFullScreen) {
+                            appUpdateNotice?.let { notice ->
+                                AppUpdateNoticeBanner(
+                                    notice = notice,
+                                    onOpenRelease = { url -> openValidatedAppReleaseUrl(context, url) },
+                                    onDismiss = { viewModel.dismissAppUpdateNotice(notice.latestVersionTag) },
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        ) {
+                            when (currentNavIndex) {
+                                0 -> UnifiedWalletsHubContainer(
+                                    selectedSubTab = walletsHubSubTab,
+                                    onSelectSubTab = { viewModel.setWalletsHubSubTab(it) },
+                                    onOpenSearchDialog = { isSearchDialogOpen = true },
+                                    viewModel = viewModel
+                                )
+                                1 -> TradingViewChartHubScreen(viewModel = viewModel)
+                                2 -> UnifiedIntelHubContainer(
+                                    selectedSubTab = stakeHubSubTab,
+                                    isPoolOpsPaired = poolOpsConfig != null,
+                                    onSelectSubTab = { viewModel.setStakeHubSubTab(it) },
+                                    viewModel = viewModel
+                                )
+                                3 -> SurveillanceFeedScreen(viewModel = viewModel)
+                                4 -> AlertsScreen(viewModel = viewModel)
+                                5 -> GuideScreen(
+                                    viewModel = viewModel,
+                                    floatingMenuXFraction = notificationPrefs.floatingMenuXFraction,
+                                    floatingMenuYFraction = notificationPrefs.floatingMenuYFraction,
+                                    onFloatingMenuPositionCommitted = { x, y ->
+                                        viewModel.updateFloatingMenuPosition(x, y)
+                                    },
+                                    onOpenRoadmapHub = {
+                                        viewModel.setIntelHubSubTab(2)
+                                        viewModel.setNavIndex(3)
+                                    },
+                                    onNavigateToFeature = { targetNavIndex, targetSubTab, _ ->
+                                        when (targetNavIndex) {
+                                            0 -> targetSubTab?.let { viewModel.setWalletsHubSubTab(it) }
+                                            2 -> viewModel.setIntelAnalyticsSection(3)
+                                            3 -> targetSubTab?.let { viewModel.setIntelHubSubTab(it) }
+                                            4 -> targetSubTab?.let { viewModel.setAlertsSubTab(it) }
                                         }
-                                    )
-                                    6 -> HeartbeatDashboardScreen(viewModel = viewModel)
-                                    7 -> ThemeStudioScreen(
-                                        activeTheme = notificationPrefs.visualTheme,
-                                        onSelectTheme = { viewModel.setVisualTheme(it) }
-                                    )
-                                }
+                                        viewModel.setNavIndex(targetNavIndex)
+                                    }
+                                )
+                                6 -> HeartbeatDashboardScreen(viewModel = viewModel)
+                                7 -> ThemeStudioScreen(
+                                    activeTheme = notificationPrefs.visualTheme,
+                                    onSelectTheme = { viewModel.setVisualTheme(it) }
+                                )
                             }
                         }
                     }
@@ -544,17 +482,11 @@ fun MainScreen(
 
 @Composable
 private fun TopUtilityAndGlobalSearchHeader(
-    sentimentMetrics: MarketSentimentMetrics,
-    heatmapState: OrderBookHeatmapState,
     telemetryHeartbeat: TelemetryHeartbeatState,
     isStreaming: Boolean,
-    activeExchangeFilter: ExchangeType?,
-    activeTopPanel: ActiveTopAnalyticsPanel,
     alertsCount: Int,
     currentNavIndex: Int,
     isCompactHeader: Boolean,
-    onToggleSentimentPanel: () -> Unit,
-    onToggleHeatmapPanel: () -> Unit,
     onOpenHeartbeatDashboard: () -> Unit,
     onOpenAlerts: () -> Unit,
     onOpenThemeStudio: () -> Unit,
@@ -1026,10 +958,7 @@ private fun UnifiedWalletsHubContainer(
     onOpenSearchDialog: () -> Unit,
     viewModel: MintlayerSurveillanceViewModel
 ) {
-    var selectedEntityFilter by remember { mutableStateOf<WalletLabelType?>(null) }
     var requestAddWalletCounter by remember { mutableIntStateOf(0) }
-    var requestManageWalletsCounter by remember { mutableIntStateOf(0) }
-    var requestLinkDerivedCounter by remember { mutableIntStateOf(0) }
 
     Column(
         modifier = Modifier
@@ -1135,9 +1064,6 @@ private fun UnifiedWalletsHubContainer(
                 0 -> PersonalSelfCustodyWalletScreen(viewModel = viewModel)
                 else -> WalletExplorerScreen(
                     viewModel = viewModel,
-                    selectedSectionIndex = 0,
-                    selectedEntityFilter = selectedEntityFilter,
-                    onClearEntityFilter = { selectedEntityFilter = null },
                     requestAddWalletCounter = requestAddWalletCounter,
                     onAddWalletRequestConsumed = { requestAddWalletCounter = 0 }
                 )
@@ -1249,7 +1175,6 @@ private fun UnifiedIntelHubContainer(
                 1 -> PoolOperatorHubScreen(viewModel = viewModel)
                 else -> MarketAnalyticsScreen(
                     viewModel = viewModel,
-                    selectedSection = 3,
                     onOpenPoolOperatorHub = { onSelectSubTab(1) }
                 )
             }

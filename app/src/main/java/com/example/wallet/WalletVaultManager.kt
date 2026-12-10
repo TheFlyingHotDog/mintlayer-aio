@@ -74,7 +74,8 @@ data class NonCustodialVaultProfile(
     val primaryBtcSegwitAddress: String = "",
     val primaryBtcNestedSegwitAddress: String = "",
     val primaryBtcSegwitPubKeyHex: String = "",
-    val accountId: String = DEFAULT_VAULT_ACCOUNT_ID
+    val accountId: String = DEFAULT_VAULT_ACCOUNT_ID,
+    val hardwareAuthBound: Boolean = false
 ) {
     companion object {
         const val DEFAULT_VAULT_ACCOUNT_ID = "account_primary"
@@ -330,6 +331,7 @@ class WalletVaultManager internal constructor(
         requireHardwareUserAuth: Boolean = false,
         unlockedEncryptCipher: Cipher? = null
     ): Result<NonCustodialVaultProfile> = synchronized(vaultLock) {
+        val effectiveRequireHardwareAuth = requireHardwareUserAuth || (unlockedEncryptCipher != null)
         val validation = Bip39MnemonicEngine.validateMnemonic(rawMnemonic)
         if (!validation.isValid) {
             val safeMessage = if (validation.invalidWords.isNotEmpty()) {
@@ -339,7 +341,7 @@ class WalletVaultManager internal constructor(
             }
             return Result.failure(IllegalArgumentException(safeMessage))
         }
-        if (requireHardwareUserAuth && unlockedEncryptCipher == null) {
+        if (effectiveRequireHardwareAuth && unlockedEncryptCipher == null) {
             return Result.failure(
                 SecurityException("Hardware user-authenticated vault creation requires an authenticated BiometricPrompt CryptoObject encrypt cipher.")
             )
@@ -387,12 +389,12 @@ class WalletVaultManager internal constructor(
                 val passBytes = cleanPass.toByteArray(Charsets.UTF_8)
                 val plainBytes = ByteArray(mnemonicBytes.size + 1 + passBytes.size)
                 val aad = buildAccountAad(resolvedAccountId, xpubHex)
-                val effectiveKeyAlias = if (requireHardwareUserAuth) authBoundKeyAlias else keyStoreAlias
+                val effectiveKeyAlias = if (effectiveRequireHardwareAuth) authBoundKeyAlias else keyStoreAlias
                 val (iv, ciphertext) = try {
                     System.arraycopy(mnemonicBytes, 0, plainBytes, 0, mnemonicBytes.size)
                     plainBytes[mnemonicBytes.size] = 0
                     System.arraycopy(passBytes, 0, plainBytes, mnemonicBytes.size + 1, passBytes.size)
-                    if (requireHardwareUserAuth) {
+                    if (effectiveRequireHardwareAuth) {
                         encryptWithUnlockedCipher(unlockedEncryptCipher!!, plainBytes, aad)
                     } else {
                         encryptPayload(plainBytes, aad, keyAlias = effectiveKeyAlias)
@@ -423,7 +425,8 @@ class WalletVaultManager internal constructor(
                     primaryBtcSegwitAddress = btcDerived.primarySegwitAddress,
                     primaryBtcNestedSegwitAddress = btcDerived.primaryNestedSegwitAddress,
                     primaryBtcSegwitPubKeyHex = btcDerived.primarySegwitPubKeyHex,
-                    accountId = resolvedAccountId
+                    accountId = resolvedAccountId,
+                    hardwareAuthBound = effectiveRequireHardwareAuth
                 )
                 val stored = StoredVaultAccount(
                     profile = newProfile,
@@ -431,7 +434,7 @@ class WalletVaultManager internal constructor(
                     ciphertextB64 = ctB64,
                     aadVersion = CURRENT_AAD_VERSION,
                     keyAlias = effectiveKeyAlias,
-                    hardwareAuthBound = requireHardwareUserAuth
+                    hardwareAuthBound = effectiveRequireHardwareAuth
                 )
 
                 val nextAccounts = when {
@@ -499,6 +502,24 @@ class WalletVaultManager internal constructor(
             return false
         }
         active.hardwareAuthBound
+    }
+
+    /**
+     * Returns `true` when the active vault account still uses a legacy non-hardware-auth Keystore
+     * alias AND the device currently supports hardware-bound `BiometricPrompt.CryptoObject` keys,
+     * signaling that the account can be safely migrated via [prepareEncryptCipherForHardwareAuth]
+     * + [migrateAccountToHardwareAuth].
+     */
+    fun canUpgradeActiveAccountToHardwareAuth(
+        context: Context,
+        expectedAccountId: String? = null
+    ): Boolean = synchronized(vaultLock) {
+        val active = loadActiveStoredAccount() ?: return false
+        val expected = expectedAccountId?.trim().orEmpty()
+        if (expected.isNotEmpty() && active.profile.accountId != expected) {
+            return false
+        }
+        !active.hardwareAuthBound && BiometricAuthHelper.canOfferHardwareVaultBinding(context)
     }
 
     /**
@@ -589,6 +610,7 @@ class WalletVaultManager internal constructor(
                 aad.fill(0)
             }
             val upgraded = active.copy(
+                profile = active.profile.copy(hardwareAuthBound = true),
                 ivB64 = Base64.encodeToString(newIv, Base64.NO_WRAP),
                 ciphertextB64 = Base64.encodeToString(newCt, Base64.NO_WRAP),
                 aadVersion = CURRENT_AAD_VERSION,
@@ -760,7 +782,8 @@ class WalletVaultManager internal constructor(
                                     primaryBtcSegwitAddress = obj.optString("primaryBtcSegwitAddress", ""),
                                     primaryBtcNestedSegwitAddress = obj.optString("primaryBtcNestedSegwitAddress", ""),
                                     primaryBtcSegwitPubKeyHex = obj.optString("primaryBtcSegwitPubKeyHex", ""),
-                                    accountId = obj.optString("accountId", NonCustodialVaultProfile.DEFAULT_VAULT_ACCOUNT_ID)
+                                    accountId = obj.optString("accountId", NonCustodialVaultProfile.DEFAULT_VAULT_ACCOUNT_ID),
+                                    hardwareAuthBound = obj.optBoolean("hardwareAuthBound", false)
                                 ),
                                 ivB64 = iv,
                                 ciphertextB64 = ct,

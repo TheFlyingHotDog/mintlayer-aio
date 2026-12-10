@@ -1,4 +1,4 @@
-﻿package com.example
+package com.example
 
 import android.content.Intent
 import android.content.res.Configuration
@@ -173,8 +173,14 @@ class MainActivity : FragmentActivity() {
         consumeAlertWalletIntent(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        AppStabilityMonitor.setForegroundActive(true)
+    }
+
     override fun onResume() {
         super.onResume()
+        AppStabilityMonitor.setForegroundActive(true)
         SensitiveClipboardGuard.clearExpiredIfNeeded(applicationContext)
         if (viewModel.appLockEnabled.value && InAppAuthPromptGuard.consumePendingLockAfterPrompt()) {
             viewModel.lockAppIfEnabled()
@@ -183,16 +189,24 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onStop() {
-        if (!isChangingConfigurations && viewModel.appLockEnabled.value) {
-            purgeTempQrCaptureFiles(applicationContext)
-            val pm = getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
-            val km = getSystemService(android.content.Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
-            val screenOffOrLocked = (pm != null && !pm.isInteractive) || (km != null && km.isKeyguardLocked)
-            if (screenOffOrLocked) {
-                InAppAuthPromptGuard.forceCancelOnDeviceLock()
-                viewModel.lockAppIfEnabled()
-            } else if (!InAppAuthPromptGuard.onHostStoppedWhileAppLockEnabled()) {
-                viewModel.lockAppIfEnabled()
+        AppStabilityMonitor.setForegroundActive(false)
+        if (!isChangingConfigurations) {
+            val cameraInFlight = isAwaitingCameraCapture()
+            if (!cameraInFlight) {
+                purgeTempQrCaptureFiles(applicationContext)
+            }
+            if (viewModel.appLockEnabled.value) {
+                val pm = getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+                val km = getSystemService(android.content.Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+                val screenOffOrLocked = (pm != null && !pm.isInteractive) || (km != null && km.isKeyguardLocked)
+                if (screenOffOrLocked) {
+                    setAwaitingCameraCapture(false)
+                    purgeTempQrCaptureFiles(applicationContext)
+                    InAppAuthPromptGuard.forceCancelOnDeviceLock()
+                    viewModel.lockAppIfEnabled()
+                } else if (!cameraInFlight && !InAppAuthPromptGuard.onHostStoppedWhileAppLockEnabled()) {
+                    viewModel.lockAppIfEnabled()
+                }
             }
         }
         super.onStop()
@@ -260,6 +274,22 @@ class MainActivity : FragmentActivity() {
             intent.removeExtra("open_alerts_tab")
             viewModel.setNavIndex(4)
         }
+    }
+
+    companion object {
+        private val awaitingCameraCapture = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        /**
+         * Coordinates in-app OS Camera QR capture intents with [MainActivity.onStop] so launching
+         * the camera while App Lock is enabled does not purge the active temp capture file or
+         * prematurely trigger App Lock, while genuine background exits and device locks still purge
+         * all temporary QR files immediately.
+         */
+        fun setAwaitingCameraCapture(awaiting: Boolean) {
+            awaitingCameraCapture.set(awaiting)
+        }
+
+        fun isAwaitingCameraCapture(): Boolean = awaitingCameraCapture.get()
     }
 }
 

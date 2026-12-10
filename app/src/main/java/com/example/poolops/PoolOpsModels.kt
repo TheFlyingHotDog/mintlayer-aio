@@ -169,43 +169,117 @@ data class PoolOpsCompanionTelemetry(
 )
 
 data class PoolOpsCoreUpgradeReadiness(
-    val targetVersion: String = "1.5.0",
-    val consensusForkHeight: Long = 806_500L,
+    val targetVersion: String = CORE_V150_TARGET_VERSION,
+    val consensusForkHeight: Long = CORE_V150_MAINNET_FORK_HEIGHT,
     val blocksRemaining: Long? = null,
     val isNodeReady: Boolean = false,
     val upgradeRequired: Boolean = false,
     val statusLabel: String = "",
-    val warningMessage: String = ""
+    val warningMessage: String = "",
+    val supportedCoreRange: String = SUPPORTED_CORE_RANGE,
+    val compatibilityStatus: String = "",
+    val requiresPoolOpsUpdate: Boolean = false,
+    val daemonVersionSkew: Boolean = false,
+    val daemonVersionSkewCritical: Boolean = false,
+    val headline: String = ""
 ) {
+    data class ParsedCoreSemver(
+        val major: Int,
+        val minor: Int,
+        val patch: Int,
+        val prerelease: String? = null
+    ) {
+        val isPrerelease: Boolean get() = !prerelease.isNullOrBlank()
+    }
+
     companion object {
         const val CORE_V150_TARGET_VERSION = "1.5.0"
         const val CORE_V150_MAINNET_FORK_HEIGHT = 806_500L
+        const val SUPPORTED_CORE_RANGE = "v1.5.x (>=1.5.0 <1.6.0)"
+        const val COMPAT_STATUS_COMPATIBLE = "compatible"
+        const val COMPAT_STATUS_UPGRADE_REQUIRED = "upgrade_required_below_min"
+        const val COMPAT_STATUS_UNSUPPORTED_NEWER = "unsupported_newer_core"
+        const val COMPAT_STATUS_PRERELEASE_BLOCKED = "prerelease_blocked"
+
+        private val SEMVER_EXTRACT_REGEX = Regex(
+            """(?i)(?:^|[\s/(\[:_-])v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?(?=$|[\s,)\];])"""
+        )
 
         /**
-         * Semver comparator for Mintlayer Core `node_version` strings (e.g. `"1.5.0"`, `"v1.5.0"`, `"1.5.0-rc1"`).
-         * Returns `null` when the version string cannot be parsed cleanly.
+         * Normalizes target version labels (e.g. `"v1.5.0"`, `"vv1.5.0"`, `"1.5.0"`) by stripping
+         * leading `v`/`V` prefixes so UI strings never render `"vv1.5.0"`.
+         */
+        fun normalizeTargetVersion(raw: String?): String {
+            val cleaned = raw?.trim().orEmpty().trimStart('v', 'V').trim()
+            return cleaned.ifBlank { CORE_V150_TARGET_VERSION }
+        }
+
+        /**
+         * Extracts semantic version components from free-form Mintlayer Core version strings such as
+         * `"mintlayer-core v1.5.0 (RBB Lab Official)"`, `"v1.5.2"`, or `"1.5.1-rc1"`.
+         */
+        fun parseSemver(rawVersion: String?): ParsedCoreSemver? {
+            val input = rawVersion?.trim().orEmpty()
+            if (input.isEmpty()) return null
+            val match = SEMVER_EXTRACT_REGEX.find(input) ?: return null
+            val major = match.groupValues[1].toIntOrNull() ?: return null
+            val minor = match.groupValues[2].toIntOrNull() ?: return null
+            val patch = match.groupValues[3].toIntOrNull() ?: return null
+            val pre = match.groupValues[4].trim().takeIf { it.isNotEmpty() }
+            return ParsedCoreSemver(major = major, minor = minor, patch = patch, prerelease = pre)
+        }
+
+        /**
+         * Classifies a Mintlayer Core version string against the ML-PoolOps v1.4.6 stable-only
+         * Core v1.5.x compatibility policy (`>=1.5.0 <1.6.0`, no prereleases).
+         */
+        fun classifyCoreCompatibility(
+            rawVersion: String?,
+            minMajor: Int = 1,
+            minMinor: Int = 5,
+            minPatch: Int = 0,
+            maxExclusiveMajor: Int = minMajor,
+            maxExclusiveMinor: Int = minMinor + 1
+        ): String {
+            val parsed = parseSemver(rawVersion) ?: return ""
+            if (parsed.isPrerelease) return COMPAT_STATUS_PRERELEASE_BLOCKED
+            val meetsMin = when {
+                parsed.major != minMajor -> parsed.major > minMajor
+                parsed.minor != minMinor -> parsed.minor > minMinor
+                else -> parsed.patch >= minPatch
+            }
+            if (!meetsMin) return COMPAT_STATUS_UPGRADE_REQUIRED
+            val belowMaxExclusive = when {
+                parsed.major != maxExclusiveMajor -> parsed.major < maxExclusiveMajor
+                else -> parsed.minor < maxExclusiveMinor
+            }
+            return if (belowMaxExclusive) COMPAT_STATUS_COMPATIBLE else COMPAT_STATUS_UNSUPPORTED_NEWER
+        }
+
+        /**
+         * Checks whether a Mintlayer Core `node_version` string (e.g.
+         * `"mintlayer-core v1.5.0 (RBB Lab Official)"`, `"1.5.0"`, `"v1.5.2"`) satisfies the
+         * ML-PoolOps v1.4.6 supported stable Core range `>=1.5.0 <1.6.0` (rejecting prereleases
+         * such as `-rc1` and unsupported newer releases `>=1.6.0`).
+         * Returns `null` when no semver can be parsed.
          */
         fun isVersionAtLeast(
             rawVersion: String?,
             minMajor: Int = 1,
             minMinor: Int = 5,
-            minPatch: Int = 0
+            minPatch: Int = 0,
+            maxExclusiveMajor: Int = minMajor,
+            maxExclusiveMinor: Int = minMinor + 1
         ): Boolean? {
-            val clean = rawVersion?.trim().orEmpty()
-                .removePrefix("v")
-                .removePrefix("V")
-                .substringBefore('-')
-                .substringBefore('+')
-                .substringBefore(' ')
-            if (clean.isEmpty()) return null
-            val parts = clean.split('.')
-            if (parts.size < 2) return null
-            val major = parts[0].toIntOrNull() ?: return null
-            val minor = parts[1].toIntOrNull() ?: return null
-            val patch = parts.getOrNull(2)?.toIntOrNull() ?: 0
-            if (major != minMajor) return major > minMajor
-            if (minor != minMinor) return minor > minMinor
-            return patch >= minPatch
+            val status = classifyCoreCompatibility(
+                rawVersion = rawVersion,
+                minMajor = minMajor,
+                minMinor = minMinor,
+                minPatch = minPatch,
+                maxExclusiveMajor = maxExclusiveMajor,
+                maxExclusiveMinor = maxExclusiveMinor
+            )
+            return if (status.isEmpty()) null else status == COMPAT_STATUS_COMPATIBLE
         }
     }
 }
@@ -544,6 +618,19 @@ object PoolOpsTransportGuard {
         return schemeA == schemeB && hostA == hostB && portA == portB
     }
 
+    data class ColdDecommissionCallbackResolution(
+        val targetBroadcastUrl: String,
+        val usedPairedBaseUrlFallback: Boolean = false,
+        val fallbackReason: String = ""
+    )
+
+    private const val COLD_DECOMM_BROADCAST_PATH = "/api/poolops/v1/cold-decommission/broadcast"
+
+    private fun isLoopbackHost(host: String?): Boolean {
+        val clean = host?.trim()?.trim('[', ']')?.lowercase(Locale.US).orEmpty()
+        return clean == "127.0.0.1" || clean == "localhost" || clean == "::1"
+    }
+
     /**
      * Enforces strict cold-decommission callback origin & endpoint pinning: an untrusted deep-link
      * or QR `callback_url` is ONLY accepted when paired AND matching the exact paired PoolOps
@@ -582,14 +669,94 @@ object PoolOpsTransportGuard {
             )
         }
         val normalizedPath = parsed.normalize().path.orEmpty().trimEnd('/')
-        if (normalizedPath != "/api/poolops/v1/cold-decommission/broadcast") {
+        if (normalizedPath != COLD_DECOMM_BROADCAST_PATH) {
             return Result.failure(
                 IllegalArgumentException(
-                    "Callback URL path '$normalizedPath' is not /api/poolops/v1/cold-decommission/broadcast."
+                    "Callback URL path '$normalizedPath' is not $COLD_DECOMM_BROADCAST_PATH."
                 )
             )
         }
         return Result.success(clean.trimEnd('/'))
+    }
+
+    /**
+     * Resolves a cold-decommission broadcast target safely against [pairedConfig] with controlled
+     * multi-interface LAN/Tailscale fallback:
+     * - Blank or loopback `callback_url` resolves to `${pairedConfig.baseUrl}/api/poolops/v1/cold-decommission/broadcast`.
+     * - Exact same-origin HTTPS `callback_url` with exact path `/api/poolops/v1/cold-decommission/broadcast` is used directly.
+     * - If BOTH `callback_url` and `pairedConfig.baseUrl` target private LAN / Tailscale interfaces
+     *   (e.g. paired over `192.168.x.y:3001` while deep-link advertises `*.ts.net`), and `callback_url`
+     *   passes strict HTTPS, no-credentials, no-query/fragment, and exact path validation, safely falls
+     *   back to the already-paired & TLS-pinned `pairedConfig.baseUrl` without ever sending tokens or
+     *   signed payloads to an unpinned host.
+     * - External/public host mismatches, non-HTTPS URLs, invalid paths, query/fragment, credentials,
+     *   or unpaired state are strictly rejected (fail-closed).
+     */
+    fun resolveColdDecommissionCallbackUrl(
+        callbackUrl: String,
+        pairedConfig: PoolOpsPairingConfig?
+    ): Result<ColdDecommissionCallbackResolution> {
+        if (pairedConfig == null || pairedConfig.baseUrl.isBlank()) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Untrusted callback_url rejected: pair with ML-PoolOps first so callback origin can be verified."
+                )
+            )
+        }
+        val pairedBase = pairedConfig.baseUrl.trim().trimEnd('/')
+        val pairedBroadcastUrl = "$pairedBase$COLD_DECOMM_BROADCAST_PATH"
+        val clean = callbackUrl.trim()
+        if (clean.isEmpty()) {
+            return Result.success(ColdDecommissionCallbackResolution(targetBroadcastUrl = pairedBroadcastUrl))
+        }
+        val parsed = runCatching { URI(clean) }.getOrNull()
+            ?: return Result.failure(IllegalArgumentException("Malformed callback_url syntax."))
+        if (isLoopbackHost(parsed.host)) {
+            return Result.success(
+                ColdDecommissionCallbackResolution(
+                    targetBroadcastUrl = pairedBroadcastUrl,
+                    usedPairedBaseUrlFallback = true,
+                    fallbackReason = "Loopback callback_url routed via paired ML-PoolOps server."
+                )
+            )
+        }
+        val strictResult = validateColdDecommissionCallbackUrl(clean, pairedConfig)
+        if (strictResult.isSuccess) {
+            return Result.success(
+                ColdDecommissionCallbackResolution(targetBroadcastUrl = strictResult.getOrThrow())
+            )
+        }
+        // Check if the ONLY mismatch was private-LAN / Tailscale multi-interface drift on the same host machine
+        if (!parsed.scheme.equals("https", ignoreCase = true)) {
+            return Result.failure(strictResult.exceptionOrNull()!!)
+        }
+        if (parsed.rawUserInfo != null ||
+            parsed.rawAuthority?.contains('@') == true ||
+            !parsed.rawQuery.isNullOrEmpty() ||
+            !parsed.rawFragment.isNullOrEmpty()
+        ) {
+            return Result.failure(strictResult.exceptionOrNull()!!)
+        }
+        val normalizedPath = parsed.normalize().path.orEmpty().trimEnd('/')
+        if (normalizedPath != COLD_DECOMM_BROADCAST_PATH) {
+            return Result.failure(strictResult.exceptionOrNull()!!)
+        }
+        val cbHost = parsed.host?.trim().orEmpty()
+        val pairedHost = runCatching { URI(pairedBase).host?.trim().orEmpty() }.getOrDefault("")
+        if (cbHost.isNotEmpty() &&
+            pairedHost.isNotEmpty() &&
+            isPrivateOrTailscaleHost(cbHost) &&
+            isPrivateOrTailscaleHost(pairedHost)
+        ) {
+            return Result.success(
+                ColdDecommissionCallbackResolution(
+                    targetBroadcastUrl = pairedBroadcastUrl,
+                    usedPairedBaseUrlFallback = true,
+                    fallbackReason = "Multi-interface local/Tailscale callback ($cbHost) routed through paired server ($pairedHost)."
+                )
+            )
+        }
+        return Result.failure(strictResult.exceptionOrNull()!!)
     }
 }
 

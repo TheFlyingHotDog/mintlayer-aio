@@ -264,6 +264,3 @@ fun buildAppTypography(theme: AppVisualTheme): Typography {
         )
     )
 }
-
-val AppTypography: Typography
-    get() = buildAppTypography(ActiveVisualThemeState.currentTheme)

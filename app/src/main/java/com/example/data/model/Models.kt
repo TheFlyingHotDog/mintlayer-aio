@@ -327,23 +327,9 @@ enum class ExchangeType(
     val shortName: String,
     val colorHex: Long,
     val isBaselineCore: Boolean = false,
-    val venueKind: DiscoveredVenueKind = DiscoveredVenueKind.CEX,
+    val venueKind: DiscoveredVenueKind = DiscoveredVenueKind.CROSS_CHAIN_DEX,
     val headerCode: String = shortName.take(4).uppercase()
 ) {
-    GATE_IO("Gate.io", "Gate", 0xFF00C087, isBaselineCore = true, venueKind = DiscoveredVenueKind.CEX, headerCode = "GATE"),
-    MEXC("MEXC Global", "MEXC", 0xFF0075FF, isBaselineCore = true, venueKind = DiscoveredVenueKind.CEX, headerCode = "MEXC"),
-    BITGET("Bitget", "Bitget", 0xFF00E5FF, isBaselineCore = true, venueKind = DiscoveredVenueKind.CEX, headerCode = "BITG"),
-    BINGX("BingX", "BingX", 0xFF00E676, isBaselineCore = true, venueKind = DiscoveredVenueKind.CEX, headerCode = "BING"),
-    BINANCE("Binance", "Binance", 0xFFF3BA2F, isBaselineCore = false, venueKind = DiscoveredVenueKind.CEX, headerCode = "BNCE"),
-    BYBIT("Bybit", "Bybit", 0xFFF7A600, isBaselineCore = false, venueKind = DiscoveredVenueKind.CEX, headerCode = "BYBT"),
-    KUCOIN("KuCoin", "KuCoin", 0xFF23AF91, isBaselineCore = false, venueKind = DiscoveredVenueKind.CEX, headerCode = "KUCN"),
-    OKX("OKX", "OKX", 0xFF38BDF8, isBaselineCore = false, venueKind = DiscoveredVenueKind.CEX, headerCode = "OKX"),
-    KRAKEN("Kraken", "Kraken", 0xFF7B61FF, isBaselineCore = false, venueKind = DiscoveredVenueKind.CEX, headerCode = "KRKN"),
-    COINBASE("Coinbase", "Coinbase", 0xFF2563EB, isBaselineCore = false, venueKind = DiscoveredVenueKind.CEX, headerCode = "CBSE"),
-    HTX("HTX", "HTX", 0xFF0EA5E9, isBaselineCore = false, venueKind = DiscoveredVenueKind.CEX, headerCode = "HTX"),
-    CRYPTO_COM("Crypto.com", "CDC", 0xFF60A5FA, isBaselineCore = false, venueKind = DiscoveredVenueKind.CEX, headerCode = "CDC"),
-    COINEX("CoinEx", "CoinEx", 0xFF10B981, isBaselineCore = false, venueKind = DiscoveredVenueKind.CEX, headerCode = "CNEX"),
-    LBANK("LBank", "LBank", 0xFFF59E0B, isBaselineCore = false, venueKind = DiscoveredVenueKind.CEX, headerCode = "LBNK"),
     MINTLAYER_DEX("Mintlayer DEX", "ML DEX", 0xFF00E676, isBaselineCore = true, venueKind = DiscoveredVenueKind.MINTLAYER_DEX, headerCode = "MLDX"),
     DYNAMIC_LISTING("Listed Venue", "Listed", 0xFFFFD54F, isBaselineCore = false, venueKind = DiscoveredVenueKind.CROSS_CHAIN_DEX, headerCode = "DEX+");
 
@@ -362,6 +348,10 @@ enum class ExchangeType(
             return ordered.toList()
         }
 
+        /**
+         * Room/legacy-safe deserializer: falls back to [MINTLAYER_DEX] for any legacy CEX enum string
+         * (e.g. `"GATE_IO"`, `"MEXC"`) so existing persisted rows never crash.
+         */
         fun fromString(name: String?): ExchangeType {
             return entries.firstOrNull {
                 it.name.equals(name, ignoreCase = true) ||
@@ -567,7 +557,7 @@ data class WalletDelegationInfo(
     val poolTotalStakedMl: Double = 0.0,
     val poolOperatorPledgeMl: Double = 40_000.0,
     val poolSaturationPercent: Double = 0.0,
-    val poolEffectiveApyPercent: Double = 18.5,
+    val poolEffectiveApyPercent: Double = 0.0,
     val isPoolDecommissioned: Boolean = false,
     val poolStatusLabel: String = "ACTIVE POOL"
 )
@@ -580,27 +570,67 @@ object MintlayerStakingMath {
     const val OPTIMAL_POOL_SATURATION_CAP_ML = 599_990.8 // MAINNET_FINAL_SUPPLY_ML / POOL_SATURATION_K
     const val PLEDGE_INFLUENCE_NUM = 75_375_728L
     const val PLEDGE_INFLUENCE_DEN = 1_000_000_000L
-    const val GROSS_PROTOCOL_BASE_APY_PCT = 20.2
-    const val MATURITY_LOCK_COOLDOWN_BLOCKS = 7200
-    const val CURRENT_ERA_BLOCK_SUBSIDY_ML = 202.0
+    const val FALLBACK_NETWORK_STAKED_ML = 200_000_000.0
     const val BLOCKS_PER_SUBSIDY_ERA = 262_800L
+    const val CURRENT_ERA_BLOCK_SUBSIDY_ML = 113.0 // Year 3 subsidy (blocks 525,600..788,399); Year 4 (>= 788,400) = 85.0 ML
+    const val GROSS_PROTOCOL_BASE_APY_PCT = ((CURRENT_ERA_BLOCK_SUBSIDY_ML * BLOCKS_PER_SUBSIDY_ERA) / FALLBACK_NETWORK_STAKED_ML) * 100.0
+    const val MATURITY_LOCK_COOLDOWN_BLOCKS = 7200
 
     private val ATOMS_PER_ML_BD = java.math.BigDecimal.valueOf(ATOMS_PER_ML)
     private val POOL_SATURATION_K_BI = java.math.BigInteger.valueOf(POOL_SATURATION_K)
     private val PLEDGE_INFLUENCE_NUM_BI = java.math.BigInteger.valueOf(PLEDGE_INFLUENCE_NUM)
     private val PLEDGE_INFLUENCE_SUM_BI = java.math.BigInteger.valueOf(PLEDGE_INFLUENCE_NUM + PLEDGE_INFLUENCE_DEN)
 
+    // Matches Mintlayer Mainnet 10-year PoS emission schedule & ML-PoolOps src/shared/blockReward.ts
     private val MAINNET_YEARLY_BLOCK_SUBSIDIES_ML = doubleArrayOf(
         202.0, 151.0, 113.0, 85.0, 64.0, 48.0, 36.0, 27.0, 20.0, 15.0
     )
 
     fun blockSubsidyMlForHeight(blockHeight: Long): Double {
-        if (blockHeight <= 0L) return CURRENT_ERA_BLOCK_SUBSIDY_ML
+        if (blockHeight < 0L) return CURRENT_ERA_BLOCK_SUBSIDY_ML
         val eraIndex = (blockHeight / BLOCKS_PER_SUBSIDY_ERA).toInt()
         if (eraIndex < 0) return CURRENT_ERA_BLOCK_SUBSIDY_ML
         if (eraIndex >= MAINNET_YEARLY_BLOCK_SUBSIDIES_ML.size) return 0.0
         return MAINNET_YEARLY_BLOCK_SUBSIDIES_ML[eraIndex]
     }
+
+    /**
+     * Resolves the active block subsidy for live telemetry: uses [blockSubsidyMlForHeight] whenever
+     * a real chain tip height (`> 0`) is known, and falls back to [CURRENT_ERA_BLOCK_SUBSIDY_ML]
+     * before the first `/chain/tip` sync completes.
+     */
+    fun resolveBlockSubsidyMl(blockHeight: Long?): Double {
+        return if (blockHeight != null && blockHeight > 0L) {
+            blockSubsidyMlForHeight(blockHeight)
+        } else {
+            CURRENT_ERA_BLOCK_SUBSIDY_ML
+        }
+    }
+
+    /**
+     * Computes live gross PoS network APY (%) matching ML-PoolOps `companionInterop.ts`:
+     * `((blockSubsidyMl * 262_800.0) / effectiveNetworkStakeMl) * 100.0`
+     * with fallback stake [FALLBACK_NETWORK_STAKED_ML] (`200_000_000.0 ML`) when live supply is unavailable.
+     */
+    fun computeGrossNetworkApyPercent(
+        blockSubsidyMl: Double = CURRENT_ERA_BLOCK_SUBSIDY_ML,
+        liveNetworkStakedMl: Double? = null
+    ): Double {
+        val subsidy = blockSubsidyMl.takeIf { it.isFinite() && it > 0.0 } ?: return 0.0
+        val effectiveNetworkStakeMl = liveNetworkStakedMl
+            ?.takeIf { it.isFinite() && it > 0.0 }
+            ?: FALLBACK_NETWORK_STAKED_ML
+        return (((subsidy * BLOCKS_PER_SUBSIDY_ERA.toDouble()) / effectiveNetworkStakeMl) * 100.0)
+            .coerceIn(0.0, 100.0)
+    }
+
+    fun computeGrossNetworkApyPercentForHeight(
+        blockHeight: Long?,
+        liveNetworkStakedMl: Double? = null
+    ): Double = computeGrossNetworkApyPercent(
+        blockSubsidyMl = resolveBlockSubsidyMl(blockHeight),
+        liveNetworkStakedMl = liveNetworkStakedMl
+    )
 
     /**
      * Exact Mintlayer Core `consensus/src/pos/effective_pool_balance.rs` pledge-weighted effective
@@ -697,9 +727,11 @@ object MintlayerStakingMath {
     }
 
     /**
-     * Mintlayer PoS pool reward split applies `cost_per_block` FIRST out of the block subsidy,
+     * Mintlayer PoS pool reward split applies `cost_per_block` FIRST out of the live era block subsidy,
      * and then takes `margin_ratio_per_thousand` from the remaining net block reward:
      *   delegator_share = max(0, (subsidy - cost_per_block) / subsidy) * (1 - margin)
+     * Computes gross network APY dynamically from `(blockSubsidyMl * 262_800) / effectiveNetworkStakeMl`
+     * (matching ML-PoolOps `companionInterop.ts`, fallback `200,000,000 ML`).
      * When `cost_per_block >= blockSubsidyMl` or `marginPercent >= 100%`, delegators earn 0% APY.
      * When optional [poolTotalStakedMl] is supplied, scales APY by Mintlayer Core's pledge-weighted
      * [computeEffectiveYieldEfficiencyRatio] so oversaturated pools reflect their diluted yield.
@@ -710,7 +742,8 @@ object MintlayerStakingMath {
         isDecommissioned: Boolean = false,
         blockSubsidyMl: Double = CURRENT_ERA_BLOCK_SUBSIDY_ML,
         poolTotalStakedMl: Double? = null,
-        operatorPledgeMl: Double? = null
+        operatorPledgeMl: Double? = null,
+        liveNetworkStakedMl: Double? = null
     ): Double {
         if (isDecommissioned) return 0.0
         val subsidy = blockSubsidyMl.takeIf { it.isFinite() && it > 0.0 } ?: return 0.0
@@ -720,6 +753,10 @@ object MintlayerStakingMath {
         if (safeMargin >= 100.0) return 0.0
         val postCostFraction = ((subsidy - safeCost) / subsidy).coerceIn(0.0, 1.0)
         val netDelegatorShare = postCostFraction * (1.0 - (safeMargin / 100.0))
+        val grossNetworkApyPct = computeGrossNetworkApyPercent(
+            blockSubsidyMl = subsidy,
+            liveNetworkStakedMl = liveNetworkStakedMl
+        )
         val efficiencyMultiplier = if (poolTotalStakedMl != null && poolTotalStakedMl.isFinite() && poolTotalStakedMl > 0.0) {
             computeEffectiveYieldEfficiencyRatio(
                 operatorPledgeMl = operatorPledgeMl ?: MintlayerNetwork.MIN_POOL_PLEDGE_ML,
@@ -728,7 +765,7 @@ object MintlayerStakingMath {
         } else {
             1.0
         }
-        return (GROSS_PROTOCOL_BASE_APY_PCT * netDelegatorShare * efficiencyMultiplier).coerceIn(0.0, 24.0)
+        return (grossNetworkApyPct * netDelegatorShare * efficiencyMultiplier).coerceIn(0.0, 100.0)
     }
 
     fun resolvePoolStatusLabel(
@@ -1427,8 +1464,13 @@ data class WalletStakingStatusStats(
     val stakingPostureBadge: String
 )
 
-fun WalletSummary.computeStakingStatusStats(spotPriceUsd: Double): WalletStakingStatusStats {
+fun WalletSummary.computeStakingStatusStats(
+    spotPriceUsd: Double,
+    blockHeight: Long? = null,
+    liveNetworkStakedMl: Double? = null
+): WalletStakingStatusStats {
     val safePrice = spotPriceUsd.coerceAtLeast(0.0)
+    val eraSubsidyMl = MintlayerStakingMath.resolveBlockSubsidyMl(blockHeight)
     val effectiveControlled = maxOf(
         totalControlledMl,
         liquidBalanceMl + lockedBalanceMl + stakedBalanceMl
@@ -1465,14 +1507,21 @@ fun WalletSummary.computeStakingStatusStats(spotPriceUsd: Double): WalletStaking
                     MintlayerStakingMath.computePoolEffectiveApyPercent(
                         marginPercent = dlg.poolMarginPercent,
                         costPerBlockMl = dlg.poolCostPerBlockMl,
-                        isDecommissioned = false
+                        isDecommissioned = false,
+                        blockSubsidyMl = eraSubsidyMl,
+                        poolTotalStakedMl = dlg.poolTotalStakedMl.takeIf { it > 0.0 },
+                        operatorPledgeMl = dlg.poolOperatorPledgeMl.takeIf { it > 0.0 },
+                        liveNetworkStakedMl = liveNetworkStakedMl
                     )
                 }
                 dlg.stakedAmountMl * dlgApy
             }
-            (weightedSum / sumActiveDelegatedMl).coerceIn(0.0, 24.0)
+            (weightedSum / sumActiveDelegatedMl).coerceIn(0.0, 100.0)
         }
-        stakedBalanceMl > 0.0 -> 18.5
+        stakedBalanceMl > 0.0 -> (MintlayerStakingMath.computeGrossNetworkApyPercent(
+            blockSubsidyMl = eraSubsidyMl,
+            liveNetworkStakedMl = liveNetworkStakedMl
+        ) * 0.92).coerceIn(0.0, 100.0)
         else -> 0.0
     }
 
@@ -2334,7 +2383,7 @@ data class CoreDevelopmentItem(
 )
 
 data class CoreNodeReleaseInfo(
-    val latestReleaseTag: String,
+    val latestReleaseTag: String = "v1.5.0",
     val releaseTitle: String,
     val publishedDateLabel: String,
     val latestCommitHash: String,
@@ -2344,11 +2393,11 @@ data class CoreNodeReleaseInfo(
     val officialRoadmapUrl: String = "https://github.com/mintlayer",
     val lastSyncedTimestamp: Long = System.currentTimeMillis(),
     val isLiveSynced: Boolean = true,
-    val currentMilestoneTitle: String = "v1.5.0 RBB Lab Atlas MWS, Connect SDK & ZK-Thunder Mainnet",
-    val milestoneProgressPercent: Int = 88,
-    val milestoneStageIndex: Int = 2, // 0: CORE DEV, 1: QA AUDIT, 2: TESTNET RC, 3: MAINNET
-    val milestoneStageLabel: String = "STAGE 3/4 • RBB LAB RC & FINAL QA",
-    val mergedPrCount: Int = 21,
+    val currentMilestoneTitle: String = "v1.5.0 RBB Lab Mainnet Consensus & Block #806,500 Upgrade",
+    val milestoneProgressPercent: Int = 100,
+    val milestoneStageIndex: Int = 3, // 0: CORE DEV, 1: QA AUDIT, 2: TESTNET RC, 3: MAINNET
+    val milestoneStageLabel: String = "STAGE 4/4 • CORE v1.5.0 MAINNET",
+    val mergedPrCount: Int = 24,
     val totalMilestonePrCount: Int = 24,
     val subsystemProgress: List<CoreSubsystemProgress> = emptyList(),
     val recentCommits: List<CoreGitCommitItem> = emptyList(),
@@ -2644,13 +2693,6 @@ fun List<StakingPoolLeaderboardEntry>.filterAndSortPools(
     }
 }
 
-data class StakeFlowBucket(
-    val label: String,
-    val stakingInflowMl: Double,
-    val maturityLockOutflowMl: Double,
-    val netStakeDeltaMl: Double
-)
-
 data class ApyTierBucket(
     val tierLabel: String,
     val poolCount: Int,
@@ -2713,10 +2755,6 @@ data class StakeAnalyticsSummary(
     val topPoolConcentrations: List<PoolConcentrationItem>,
     val apyTierBuckets: List<ApyTierBucket>,
     val horizonWindow: String,
-    val flowBuckets: List<StakeFlowBucket>,
-    val windowTotalStakingInflowMl: Double,
-    val windowTotalMaturityOutflowMl: Double,
-    val windowNetStakeDeltaMl: Double,
     val walletBenchmark: WalletYieldBenchmark
 )
 
@@ -2857,13 +2895,21 @@ fun computeStakeAnalyticsSummary(
         )
     }
 
-    val tierPrime = activePools.filter { it.effectiveApyPercent >= 19.2 }
-    val tierCore = activePools.filter { it.effectiveApyPercent in 18.4..<19.2 }
-    val tierSaturated = activePools.filter { it.effectiveApyPercent < 18.4 }
+    val grossEraApy = MintlayerStakingMath.computeGrossNetworkApyPercentForHeight(
+        blockHeight = market.latestBlockHeight.takeIf { it > 0L },
+        liveNetworkStakedMl = stakedMl.takeIf { it > 0.0 }
+    )
+    val primeCut = (grossEraApy * 0.94).coerceAtLeast(1.0)
+    val coreCut = (grossEraApy * 0.85).coerceAtLeast(0.5)
+    val primeCutFmt = String.format(java.util.Locale.US, "%.1f%%", primeCut)
+    val coreCutFmt = String.format(java.util.Locale.US, "%.1f%%", coreCut)
+    val tierPrime = activePools.filter { it.effectiveApyPercent >= primeCut }
+    val tierCore = activePools.filter { it.effectiveApyPercent in coreCut..<primeCut }
+    val tierSaturated = activePools.filter { it.effectiveApyPercent < coreCut }
     val apyTiers = buildList {
         add(
             ApyTierBucket(
-                tierLabel = "Prime Yield (>= 19.2% Net APY)",
+                tierLabel = "Prime Yield (>= $primeCutFmt Net APY)",
                 poolCount = tierPrime.size,
                 totalStakeMl = tierPrime.sumOf { it.totalStakedMl },
                 avgApyPercent = if (tierPrime.isNotEmpty()) tierPrime.map { it.effectiveApyPercent }.average() else 0.0
@@ -2871,7 +2917,7 @@ fun computeStakeAnalyticsSummary(
         )
         add(
             ApyTierBucket(
-                tierLabel = "Standard Active (18.4% - 19.2% APY)",
+                tierLabel = "Standard Active ($coreCutFmt - $primeCutFmt APY)",
                 poolCount = tierCore.size,
                 totalStakeMl = tierCore.sumOf { it.totalStakedMl },
                 avgApyPercent = if (tierCore.isNotEmpty()) tierCore.map { it.effectiveApyPercent }.average() else 0.0
@@ -2879,7 +2925,7 @@ fun computeStakeAnalyticsSummary(
         )
         add(
             ApyTierBucket(
-                tierLabel = "High Margin / Near Saturation (< 18.4%)",
+                tierLabel = "High Margin / Near Saturation (< $coreCutFmt)",
                 poolCount = tierSaturated.size,
                 totalStakeMl = tierSaturated.sumOf { it.totalStakedMl },
                 avgApyPercent = if (tierSaturated.isNotEmpty()) tierSaturated.map { it.effectiveApyPercent }.average() else 0.0
@@ -2897,61 +2943,6 @@ fun computeStakeAnalyticsSummary(
         }
     }
 
-    // Build 100% Real Observed Staking Inflows vs. Maturity Lock Outflows from live API v2 flows & wallet events
-    data class RealStakeEvent(val timestampMs: Long, val amountMl: Double, val isStakeInflow: Boolean)
-    val observedEventsByTx = linkedMapOf<String, RealStakeEvent>()
-
-    observedFlows.forEach { flow ->
-        val dst = flow.destinationAddress.lowercase()
-        val src = flow.sourceAddress.lowercase()
-        val isStakeIn = dst.startsWith("mdelg1") || dst.startsWith("mdlg1") || dst.startsWith("mpool1") || dst.startsWith("mpo1")
-        val isUnstakeOut = src.startsWith("mdelg1") || src.startsWith("mdlg1") || src.startsWith("mpool1") || src.startsWith("mpo1")
-        if (isStakeIn || isUnstakeOut) {
-            observedEventsByTx[flow.txHash.lowercase()] = RealStakeEvent(
-                timestampMs = flow.timestamp,
-                amountMl = flow.amount,
-                isStakeInflow = isStakeIn
-            )
-        }
-    }
-    focusedWallet?.liveFlows?.forEach { wf ->
-        if (wf.flowCategory == WalletFlowCategory.STAKED || wf.flowCategory == WalletFlowCategory.UNSTAKED) {
-            observedEventsByTx.putIfAbsent(
-                wf.txHash.lowercase(),
-                RealStakeEvent(
-                    timestampMs = wf.timestamp,
-                    amountMl = wf.amountMl,
-                    isStakeInflow = wf.flowCategory == WalletFlowCategory.STAKED
-                )
-            )
-        }
-    }
-
-    val (bucketCount, totalSpanMs, bucketLabels) = when (horizonWindow.uppercase()) {
-        "24H" -> Triple(6, 24L * 3600_000L, listOf("-20h", "-16h", "-12h", "-8h", "-4h", "Now"))
-        "30D" -> Triple(5, 30L * 24L * 3600_000L, listOf("Wk 1", "Wk 2", "Wk 3", "Wk 4", "Now"))
-        else -> Triple(7, 7L * 24L * 3600_000L, listOf("D-6", "D-5", "D-4", "D-3", "D-2", "D-1", "Today"))
-    }
-    val stepMs = totalSpanMs / bucketCount
-    val startMs = nowMs - totalSpanMs
-
-    val flowBuckets = (0 until bucketCount).map { idx ->
-        val bStart = startMs + idx * stepMs
-        val bEnd = if (idx == bucketCount - 1) Long.MAX_VALUE else (bStart + stepMs)
-        val inBucket = observedEventsByTx.values.filter { it.timestampMs in bStart..<bEnd }
-        val inflow = inBucket.filter { it.isStakeInflow }.sumOf { it.amountMl }
-        val outflow = inBucket.filter { !it.isStakeInflow }.sumOf { it.amountMl }
-        StakeFlowBucket(
-            label = bucketLabels[idx],
-            stakingInflowMl = inflow,
-            maturityLockOutflowMl = outflow,
-            netStakeDeltaMl = inflow - outflow
-        )
-    }
-
-    val totalInflow = flowBuckets.sumOf { it.stakingInflowMl }
-    val totalOutflow = flowBuckets.sumOf { it.maturityLockOutflowMl }
-
     // Benchmark Tracked Wallet against Network Avg & #1 Optimal Yield Live Staking Pool
     val topOptimalPool = activePools
         .filter { it.saturationPercent < 85.0 && it.effectiveApyPercent > 0.0 }
@@ -2963,7 +2954,11 @@ fun computeStakeAnalyticsSummary(
     val optimalPoolApy = topOptimalPool?.effectiveApyPercent ?: 0.0
 
     val benchmark = if (focusedWallet != null) {
-        val wStats = focusedWallet.computeStakingStatusStats(safePrice)
+        val wStats = focusedWallet.computeStakingStatusStats(
+            spotPriceUsd = safePrice,
+            blockHeight = market.latestBlockHeight.takeIf { it > 0L },
+            liveNetworkStakedMl = stakedMl.takeIf { it > 0.0 }
+        )
         val baseBenchmarkMl = if (wStats.stakedBalanceMl > 0.0) {
             wStats.stakedBalanceMl
         } else {
@@ -3044,10 +3039,6 @@ fun computeStakeAnalyticsSummary(
         topPoolConcentrations = topConcentrations,
         apyTierBuckets = apyTiers,
         horizonWindow = horizonWindow.uppercase(),
-        flowBuckets = flowBuckets,
-        windowTotalStakingInflowMl = totalInflow,
-        windowTotalMaturityOutflowMl = totalOutflow,
-        windowNetStakeDeltaMl = totalInflow - totalOutflow,
         walletBenchmark = benchmark
     )
 }
@@ -3073,695 +3064,6 @@ data class VenueOrderBookDepthSnapshot(
         get() = totalVisibleBidMl + totalVisibleAskMl
 }
 
-data class ExchangeCandleBar(
-    val exchange: ExchangeType,
-    val openTimeMs: Long,
-    val intervalMs: Long,
-    val open: Double,
-    val high: Double,
-    val low: Double,
-    val close: Double,
-    val baseVolumeMl: Double
-) {
-    val closeTimeMs: Long
-        get() = openTimeMs + intervalMs.coerceAtLeast(60_000L)
-
-    /**
-     * OHLC close-location directional buy ratio in [0.15, 0.85] (0.50 when flat).
-     */
-    val estimatedBuyFraction: Double
-        get() {
-            val range = high - low
-            if (range <= 1e-12) {
-                return when {
-                    close > open -> 0.62
-                    close < open -> 0.38
-                    else -> 0.50
-                }
-            }
-            val clv = ((close - low) / range).coerceIn(0.0, 1.0)
-            return (0.15 + 0.70 * clv).coerceIn(0.15, 0.85)
-        }
-
-    val estimatedBuyVolumeMl: Double
-        get() = baseVolumeMl.coerceAtLeast(0.0) * estimatedBuyFraction
-
-    val estimatedSellVolumeMl: Double
-        get() = baseVolumeMl.coerceAtLeast(0.0) * (1.0 - estimatedBuyFraction)
-
-    companion object {
-        const val MAX_PROTOCOL_SUPPLY_ML = 600_000_000.0
-
-        /**
-         * Ensures an epoch timestamp (e.g., ~1.76e12 closeTimeMs) or corrupt upstream value
-         * can never masquerade as ML base volume, falling back to quoteVolume / close when valid.
-         */
-        fun sanitizeCandleBaseVolumeMl(
-            rawBaseVolMl: Double,
-            quoteVolUsdt: Double = 0.0,
-            closePriceUsd: Double = 0.0
-        ): Double {
-            if (rawBaseVolMl.isFinite() && rawBaseVolMl >= 0.0 && rawBaseVolMl <= MAX_PROTOCOL_SUPPLY_ML) {
-                return rawBaseVolMl
-            }
-            if (quoteVolUsdt.isFinite() && quoteVolUsdt > 0.0 && closePriceUsd > 0.000001) {
-                val derived = quoteVolUsdt / closePriceUsd
-                if (derived.isFinite() && derived in 0.0..MAX_PROTOCOL_SUPPLY_ML) {
-                    return derived
-                }
-            }
-            return 0.0
-        }
-
-        /**
-         * Parses BingX Spot v2 kline array `[openTimeMs, open, high, low, close, baseVolume, closeTimeMs, quoteVolume]`
-         * reading index `[5]` (base ML volume) rather than index `[6]` (`closeTimeMs`).
-         */
-        fun parseBingxKlineJsonArray(
-            rowArr: org.json.JSONArray,
-            intervalMs: Long
-        ): ExchangeCandleBar? {
-            val tsMs = rowArr.optLong(0, 0L)
-            val open = rowArr.optString(1, "").toDoubleOrNull() ?: rowArr.optDouble(1, Double.NaN)
-            val high = rowArr.optString(2, "").toDoubleOrNull() ?: rowArr.optDouble(2, open)
-            val low = rowArr.optString(3, "").toDoubleOrNull() ?: rowArr.optDouble(3, open)
-            val close = rowArr.optString(4, "").toDoubleOrNull() ?: rowArr.optDouble(4, open)
-            if (tsMs <= 0L || open.isNaN() || close.isNaN()) return null
-            val rawVol5 = rowArr.optString(5, "").toDoubleOrNull() ?: rowArr.optDouble(5, 0.0)
-            val quoteVol7 = rowArr.optString(7, "").toDoubleOrNull() ?: rowArr.optDouble(7, 0.0)
-            val safeVolMl = sanitizeCandleBaseVolumeMl(rawVol5, quoteVol7, close)
-            return ExchangeCandleBar(
-                exchange = ExchangeType.BINGX,
-                openTimeMs = tsMs,
-                intervalMs = intervalMs,
-                open = open,
-                high = high,
-                low = low,
-                close = close,
-                baseVolumeMl = safeVolMl
-            )
-        }
-    }
-}
-
-data class ExchangeHistoricalCandleSnapshot(
-    val hourlyByExchange: Map<ExchangeType, List<ExchangeCandleBar>> = emptyMap(),
-    val dailyByExchange: Map<ExchangeType, List<ExchangeCandleBar>> = emptyMap(),
-    val lastUpdatedAtMs: Long = 0L
-) {
-    val hasAnyCandles: Boolean
-        get() = hourlyByExchange.values.any { it.isNotEmpty() } ||
-            dailyByExchange.values.any { it.isNotEmpty() }
-}
-
-/**
- * Reconciles multi-exchange OHLCV historical candles (1h up to 7D, 1d up to 6M) with live sub-hour
- * spot fills without double-counting, falling back 100% to live trades when candles are absent.
- */
-object ExchangeWindowVolumeReconciler {
-    fun selectBarsForWindow(
-        exchange: ExchangeType,
-        candles: ExchangeHistoricalCandleSnapshot,
-        windowDurationMs: Long
-    ): List<ExchangeCandleBar> {
-        val preferHourly = windowDurationMs <= 7L * 24L * 3_600_000L + 60_000L
-        val primary = if (preferHourly) {
-            candles.hourlyByExchange[exchange].orEmpty()
-        } else {
-            candles.dailyByExchange[exchange].orEmpty()
-        }
-        if (primary.isNotEmpty()) return primary
-        return if (preferHourly) {
-            candles.dailyByExchange[exchange].orEmpty()
-        } else {
-            candles.hourlyByExchange[exchange].orEmpty()
-        }
-    }
-
-    fun reconcileVenueSliceBuySellMl(
-        exchange: ExchangeType,
-        venueSpotTrades: List<Trade>,
-        candles: ExchangeHistoricalCandleSnapshot,
-        sliceStartMs: Long,
-        sliceEndMs: Long,
-        totalWindowDurationMs: Long = (sliceEndMs - sliceStartMs).coerceAtLeast(1L)
-    ): Pair<Double, Double> {
-        if (sliceEndMs <= sliceStartMs) return 0.0 to 0.0
-        val bars = selectBarsForWindow(exchange, candles, totalWindowDurationMs)
-        val tradesInSlice = venueSpotTrades.filter {
-            it.exchange == exchange &&
-                it.dexOrBridgeVenue == null &&
-                it.exchange != ExchangeType.MINTLAYER_DEX &&
-                it.timestamp >= sliceStartMs &&
-                it.timestamp < sliceEndMs
-        }
-        if (bars.isEmpty()) {
-            val buy = tradesInSlice.filter { it.type == TradeType.BUY }.sumOf { it.amount }
-            val sell = tradesInSlice.filter { it.type == TradeType.SELL }.sumOf { it.amount }
-            return buy to sell
-        }
-
-        val overlappingBars = bars.filter { bar ->
-            bar.closeTimeMs > sliceStartMs && bar.openTimeMs < sliceEndMs && bar.baseVolumeMl > 0.0
-        }
-        if (overlappingBars.isEmpty()) {
-            val buy = tradesInSlice.filter { it.type == TradeType.BUY }.sumOf { it.amount }
-            val sell = tradesInSlice.filter { it.type == TradeType.SELL }.sumOf { it.amount }
-            return buy to sell
-        }
-
-        var totalBuy = 0.0
-        var totalSell = 0.0
-        val coveredTradeIds = HashSet<String>()
-
-        for (bar in overlappingBars) {
-            val effStart = maxOf(bar.openTimeMs, sliceStartMs)
-            val effEnd = minOf(bar.closeTimeMs, sliceEndMs)
-            if (effEnd <= effStart) continue
-            val overlapRatio = ((effEnd - effStart).toDouble() / bar.intervalMs.coerceAtLeast(1L).toDouble())
-                .coerceIn(0.0, 1.0)
-            val candleSliceVol = bar.baseVolumeMl * overlapRatio
-
-            var liveBarBuy = 0.0
-            var liveBarSell = 0.0
-            for (t in tradesInSlice) {
-                if (t.timestamp in effStart until effEnd && coveredTradeIds.add(t.id)) {
-                    if (t.type == TradeType.BUY) liveBarBuy += t.amount else liveBarSell += t.amount
-                }
-            }
-            val liveBarTotal = liveBarBuy + liveBarSell
-            if (liveBarTotal >= candleSliceVol) {
-                totalBuy += liveBarBuy
-                totalSell += liveBarSell
-            } else {
-                val remainder = candleSliceVol - liveBarTotal
-                val buyFrac = bar.estimatedBuyFraction
-                totalBuy += liveBarBuy + remainder * buyFrac
-                totalSell += liveBarSell + remainder * (1.0 - buyFrac)
-            }
-        }
-
-        for (t in tradesInSlice) {
-            if (coveredTradeIds.add(t.id)) {
-                if (t.type == TradeType.BUY) totalBuy += t.amount else totalSell += t.amount
-            }
-        }
-
-        return totalBuy to totalSell
-    }
-}
-
-
-
-enum class HeatmapDominantSide {
-    BUY_BID,
-    SELL_ASK,
-    NEUTRAL
-}
-
-data class OrderBookPriceBand(
-    val bandIndex: Int,
-    val minPrice: Double,
-    val maxPrice: Double,
-    val midPrice: Double,
-    val zoneRoleLabel: String,
-    val compactPriceLabel: String,
-    val rangeLabel: String
-)
-
-data class OrderBookHeatmapCell(
-    val exchange: ExchangeType,
-    val bandIndex: Int,
-    val executedMl: Double,
-    val fillCount: Int,
-    val buyExecutedMl: Double,
-    val sellExecutedMl: Double,
-    val restingBidMl: Double,
-    val restingAskMl: Double,
-    val totalDensityMl: Double,
-    val usdValue: Double,
-    val buySharePercent: Int,
-    val dominantSide: HeatmapDominantSide,
-    val normalizedIntensity: Float
-) {
-    val restingTotalMl: Double
-        get() = restingBidMl + restingAskMl
-}
-
-data class BandAggregateSummary(
-    val bandIndex: Int,
-    val executedMl: Double,
-    val fillCount: Int,
-    val buyExecutedMl: Double,
-    val sellExecutedMl: Double,
-    val restingBidMl: Double,
-    val restingAskMl: Double,
-    val totalDensityMl: Double,
-    val usdValue: Double,
-    val buySharePercent: Int,
-    val dominantSide: HeatmapDominantSide,
-    val normalizedIntensity: Float
-) {
-    val restingTotalMl: Double
-        get() = restingBidMl + restingAskMl
-}
-
-data class OrderBookHeatmapState(
-    val bands: List<OrderBookPriceBand> = emptyList(),
-    val venues: List<ExchangeType> = ExchangeType.CORE_VENUES,
-    val allAvailableVenues: List<ExchangeType> = ExchangeType.CORE_VENUES,
-    val cells: Map<Pair<ExchangeType, Int>, OrderBookHeatmapCell> = emptyMap(),
-    val bandSummaries: Map<Int, BandAggregateSummary> = emptyMap(),
-    val venueTotalsMl: Map<ExchangeType, Double> = emptyMap(),
-    val venueTotalsUsd: Map<ExchangeType, Double> = emptyMap(),
-    val venueBuySharePercent: Map<ExchangeType, Int> = emptyMap(),
-    val referenceMidPrice: Double = 0.0,
-    val totalExecutedMl: Double = 0.0,
-    val totalFillCount: Int = 0,
-    val totalRestingDepthMl: Double = 0.0,
-    val totalDensityUsd: Double = 0.0,
-    val overallBuySharePercent: Int = 50,
-    val peakCell: OrderBookHeatmapCell? = null,
-    val responsiveOrderBookCount: Int = 0
-) {
-    val totalDensityMl: Double
-        get() = totalExecutedMl + totalRestingDepthMl
-
-    fun cellAt(exchange: ExchangeType, bandIndex: Int): OrderBookHeatmapCell? =
-        cells[exchange to bandIndex]
-
-    fun bandSummaryAt(bandIndex: Int): BandAggregateSummary? =
-        bandSummaries[bandIndex]
-}
-
-private fun formatHeatmapCompactPrice(price: Double): String {
-    if (price <= 0.0) return "$0.0000"
-    return when {
-        price >= 1.0 -> String.format(java.util.Locale.US, "$%.3f", price)
-        price >= 0.01 -> String.format(java.util.Locale.US, "$%.4f", price)
-        else -> String.format(java.util.Locale.US, "$%.5f", price)
-    }
-}
-
-fun buildNativeDexOrderBookSnapshot(
-    atomicSwapOrders: List<AtomicSwapOrder>,
-    fallbackSpotPrice: Double
-): VenueOrderBookDepthSnapshot? {
-    if (atomicSwapOrders.isEmpty()) return null
-    val refPx = fallbackSpotPrice.takeIf { it > 0.000001 } ?: 0.04
-    val openNativeOrders = atomicSwapOrders.filter { order ->
-        !order.isRealHtlcContract &&
-            order.dexOrBridgeVenue == DexAndBridgeVenue.NATIVE_DEX &&
-            order.mlAmount > 0.0 &&
-            order.fillPercent < 100 &&
-            !order.htlcState.startsWith("CONCLUDED", ignoreCase = true) &&
-            !order.htlcState.equals("FILLED", ignoreCase = true) &&
-            !MintlayerNetwork.isTestnetAddress(order.orderIdBech32) &&
-            !MintlayerNetwork.isTestnetAddress(order.makerWallet)
-    }
-    if (openNativeOrders.isEmpty()) return null
-
-    val bids = mutableListOf<OrderBookPriceLevel>()
-    val asks = mutableListOf<OrderBookPriceLevel>()
-    var latestTs = 0L
-
-    for (order in openNativeOrders) {
-        if (order.timestamp > latestTs) latestTs = order.timestamp
-        val px = order.impliedMlUsdPrice.takeIf { it > 0.000001 } ?: refPx
-        val isBidForMl = (order.askAssetSymbol.equals("ML", ignoreCase = true) &&
-            !order.giveAssetSymbol.equals("ML", ignoreCase = true)) ||
-            order.direction.endsWith("→ ML")
-        if (isBidForMl) {
-            val bidMl = order.askedMlAmount.takeIf { it > 0.0 } ?: order.mlAmount
-            if (bidMl > 0.0) bids.add(OrderBookPriceLevel(price = px, amountMl = bidMl))
-        } else {
-            val askMl = order.lockedMlAmount.takeIf { it > 0.0 } ?: order.mlAmount
-            if (askMl > 0.0) asks.add(OrderBookPriceLevel(price = px, amountMl = askMl))
-        }
-    }
-
-    if (bids.isEmpty() && asks.isEmpty()) return null
-    return VenueOrderBookDepthSnapshot(
-        exchange = ExchangeType.MINTLAYER_DEX,
-        bids = bids.sortedByDescending { it.price },
-        asks = asks.sortedBy { it.price },
-        timestampMs = latestTs.takeIf { it > 0L } ?: System.currentTimeMillis()
-    )
-}
-
-fun computeOrderBookDensityHeatmap(
-    trades: List<Trade>,
-    orderBooks: Map<ExchangeType, VenueOrderBookDepthSnapshot>,
-    fallbackSpotPrice: Double,
-    activeVenues: List<ExchangeType> = ExchangeType.CORE_VENUES,
-    atomicSwapOrders: List<AtomicSwapOrder> = emptyList()
-): OrderBookHeatmapState {
-    val effectiveOrderBooks = LinkedHashMap<ExchangeType, VenueOrderBookDepthSnapshot>(orderBooks)
-    val dexRestingSnapshot = buildNativeDexOrderBookSnapshot(
-        atomicSwapOrders = atomicSwapOrders,
-        fallbackSpotPrice = fallbackSpotPrice
-    )
-    if (dexRestingSnapshot != null && effectiveOrderBooks[ExchangeType.MINTLAYER_DEX] == null) {
-        effectiveOrderBooks[ExchangeType.MINTLAYER_DEX] = dexRestingSnapshot
-    }
-
-    val venues = buildList {
-        ExchangeType.CORE_VENUES.forEach { add(it) }
-        activeVenues.filter { it != ExchangeType.DYNAMIC_LISTING && it !in this }.forEach { add(it) }
-        effectiveOrderBooks.keys.filter { it != ExchangeType.DYNAMIC_LISTING && it !in this }.forEach { add(it) }
-        trades.asSequence()
-            .filter { !it.id.startsWith("dex_htlc_", ignoreCase = true) }
-            .map { it.exchange }
-            .filter { it != ExchangeType.DYNAMIC_LISTING && it !in this }
-            .forEach { add(it) }
-    }
-
-    val liveTrades = trades
-        .asSequence()
-        .filter {
-            !it.id.startsWith("dex_htlc_", ignoreCase = true) &&
-                it.price > 0.000001 &&
-                it.amount > 0.0 &&
-                it.exchange in venues
-        }
-        .take(400)
-        .toList()
-
-    val bookMids = effectiveOrderBooks.values.mapNotNull { snap ->
-        val bestBid = snap.bids.firstOrNull()?.price ?: 0.0
-        val bestAsk = snap.asks.firstOrNull()?.price ?: 0.0
-        when {
-            bestBid > 0.0 && bestAsk > 0.0 -> (bestBid + bestAsk) * 0.5
-            bestBid > 0.0 -> bestBid
-            bestAsk > 0.0 -> bestAsk
-            else -> null
-        }
-    }
-
-    val tradeWeightedMid = if (liveTrades.isNotEmpty()) {
-        val totalQty = liveTrades.sumOf { it.amount }.coerceAtLeast(1e-6)
-        liveTrades.sumOf { it.price * it.amount } / totalQty
-    } else {
-        null
-    }
-
-    val refMid = when {
-        bookMids.isNotEmpty() -> bookMids.average()
-        tradeWeightedMid != null && tradeWeightedMid > 0.000001 -> tradeWeightedMid
-        fallbackSpotPrice > 0.000001 -> fallbackSpotPrice
-        else -> 0.0400
-    }
-
-    // Gather nearby prices within ±18% of refMid across live streaming trades and live L2 order books
-    val candidateDeviations = mutableListOf<Double>()
-    liveTrades.forEach { t ->
-        val dev = kotlin.math.abs(t.price - refMid)
-        if (dev <= refMid * 0.18) candidateDeviations.add(dev)
-    }
-    effectiveOrderBooks.values.forEach { snap ->
-        snap.bids.take(15).forEach { lvl ->
-            val dev = kotlin.math.abs(lvl.price - refMid)
-            if (dev <= refMid * 0.18) candidateDeviations.add(dev)
-        }
-        snap.asks.take(15).forEach { lvl ->
-            val dev = kotlin.math.abs(lvl.price - refMid)
-            if (dev <= refMid * 0.18) candidateDeviations.add(dev)
-        }
-    }
-
-    val observedMaxDev = candidateDeviations.maxOrNull() ?: (refMid * 0.018)
-    val halfSpan = maxOf(refMid * 0.015, observedMaxDev * 1.04)
-        .coerceIn(refMid * 0.012, refMid * 0.14)
-
-    val bandCount = 6
-    val bandWidth = (halfSpan * 2.0) / bandCount.toDouble()
-    val lowestEdge = (refMid - halfSpan).coerceAtLeast(0.000001)
-    val roleLabels = listOf(
-        "Upper Ask",
-        "Near Ask",
-        "Mid Ask",
-        "Mid Bid",
-        "Near Bid",
-        "Deep Bid"
-    )
-
-    // Band 0 = highest price (top of order book), Band 5 = lowest price (bottom bid floor)
-    val bands = (0 until bandCount).map { bandIdx ->
-        val invertedIdx = (bandCount - 1) - bandIdx
-        val minP = lowestEdge + invertedIdx * bandWidth
-        val maxP = minP + bandWidth
-        val midP = (minP + maxP) * 0.5
-        val minStr = formatHeatmapCompactPrice(minP)
-        val maxStr = formatHeatmapCompactPrice(maxP)
-        OrderBookPriceBand(
-            bandIndex = bandIdx,
-            minPrice = minP,
-            maxPrice = maxP,
-            midPrice = midP,
-            zoneRoleLabel = roleLabels[bandIdx],
-            compactPriceLabel = formatHeatmapCompactPrice(midP),
-            rangeLabel = "$minStr – $maxStr"
-        )
-    }
-
-    fun resolveBandIndex(price: Double): Int {
-        if (bandWidth <= 0.0) return 2
-        val offsetFromLow = price - lowestEdge
-        val inverted = (offsetFromLow / bandWidth).toInt().coerceIn(0, bandCount - 1)
-        return (bandCount - 1) - inverted
-    }
-
-    data class MutableBucket(
-        var executedMl: Double = 0.0,
-        var fillCount: Int = 0,
-        var buyExecutedMl: Double = 0.0,
-        var sellExecutedMl: Double = 0.0,
-        var restingBidMl: Double = 0.0,
-        var restingAskMl: Double = 0.0
-    )
-
-    val buckets = HashMap<Pair<ExchangeType, Int>, MutableBucket>(venues.size * bandCount)
-    for (venue in venues) {
-        for (b in 0 until bandCount) {
-            buckets[venue to b] = MutableBucket()
-        }
-    }
-
-    // 1. Bin live streaming spot trades across all active venues
-    for (trade in liveTrades) {
-        val bIdx = resolveBandIndex(trade.price)
-        val bucket = buckets[trade.exchange to bIdx] ?: continue
-        bucket.executedMl += trade.amount
-        bucket.fillCount += 1
-        if (trade.type == TradeType.BUY) {
-            bucket.buyExecutedMl += trade.amount
-        } else {
-            bucket.sellExecutedMl += trade.amount
-        }
-    }
-
-    // 2. Bin live resting L2 order-book depth across all active venues (including resting Native DEX mordr1 depth)
-    for ((venue, snap) in effectiveOrderBooks) {
-        if (venue !in venues) continue
-        for (bid in snap.bids) {
-            if (bid.price <= 0.0 || bid.amountMl <= 0.0) continue
-            val bIdx = resolveBandIndex(bid.price)
-            buckets[venue to bIdx]?.let { it.restingBidMl += bid.amountMl }
-        }
-        for (ask in snap.asks) {
-            if (ask.price <= 0.0 || ask.amountMl <= 0.0) continue
-            val bIdx = resolveBandIndex(ask.price)
-            buckets[venue to bIdx]?.let { it.restingAskMl += ask.amountMl }
-        }
-    }
-
-    fun computeWeightedSignal(b: MutableBucket): Double {
-        return (b.executedMl * 1.35) + (b.fillCount * 180.0) + b.restingBidMl + b.restingAskMl
-    }
-
-    val maxLogSignal = buckets.values
-        .maxOfOrNull { kotlin.math.ln(1.0 + computeWeightedSignal(it)) }
-        ?.coerceAtLeast(1e-6) ?: 1.0
-
-    val builtCells = LinkedHashMap<Pair<ExchangeType, Int>, OrderBookHeatmapCell>(venues.size * bandCount)
-    val venueTotalsMl = LinkedHashMap<ExchangeType, Double>(venues.size)
-    val venueTotalsUsd = LinkedHashMap<ExchangeType, Double>(venues.size)
-    val venueBuyShare = LinkedHashMap<ExchangeType, Int>(venues.size)
-
-    var totalExecMl = 0.0
-    var totalFills = 0
-    var totalRestingMl = 0.0
-    var totalDensityUsd = 0.0
-    var globalBuySideMl = 0.0
-    var globalSellSideMl = 0.0
-    var peak: OrderBookHeatmapCell? = null
-    var peakScore = -1.0
-
-    for (venue in venues) {
-        var vMl = 0.0
-        var vUsd = 0.0
-        var vBuyMl = 0.0
-        var vSellMl = 0.0
-
-        for (bIdx in 0 until bandCount) {
-            val b = buckets[venue to bIdx] ?: MutableBucket()
-            val bandMid = bands.getOrNull(bIdx)?.midPrice?.takeIf { it > 0.0 } ?: refMid
-            val totalCellMl = b.executedMl + b.restingBidMl + b.restingAskMl
-            val cellUsd = totalCellMl * bandMid
-
-            totalExecMl += b.executedMl
-            totalFills += b.fillCount
-            totalRestingMl += (b.restingBidMl + b.restingAskMl)
-            totalDensityUsd += cellUsd
-
-            val buySideTotal = b.buyExecutedMl + b.restingBidMl
-            val sellSideTotal = b.sellExecutedMl + b.restingAskMl
-            val directionalSum = buySideTotal + sellSideTotal
-
-            vMl += totalCellMl
-            vUsd += cellUsd
-            vBuyMl += buySideTotal
-            vSellMl += sellSideTotal
-            globalBuySideMl += buySideTotal
-            globalSellSideMl += sellSideTotal
-
-            val buyPct = if (directionalSum > 0.0) {
-                ((buySideTotal / directionalSum) * 100.0).toInt().coerceIn(0, 100)
-            } else {
-                50
-            }
-            val domSide = when {
-                directionalSum <= 0.0 -> HeatmapDominantSide.NEUTRAL
-                buyPct >= 55 -> HeatmapDominantSide.BUY_BID
-                buyPct <= 45 -> HeatmapDominantSide.SELL_ASK
-                else -> HeatmapDominantSide.NEUTRAL
-            }
-            val rawSig = computeWeightedSignal(b)
-            val norm = if (rawSig <= 0.0) {
-                0f
-            } else {
-                (kotlin.math.ln(1.0 + rawSig) / maxLogSignal).toFloat().coerceIn(0.08f, 1f)
-            }
-
-            val cell = OrderBookHeatmapCell(
-                exchange = venue,
-                bandIndex = bIdx,
-                executedMl = b.executedMl,
-                fillCount = b.fillCount,
-                buyExecutedMl = b.buyExecutedMl,
-                sellExecutedMl = b.sellExecutedMl,
-                restingBidMl = b.restingBidMl,
-                restingAskMl = b.restingAskMl,
-                totalDensityMl = totalCellMl,
-                usdValue = cellUsd,
-                buySharePercent = buyPct,
-                dominantSide = domSide,
-                normalizedIntensity = norm
-            )
-            builtCells[venue to bIdx] = cell
-            if (rawSig > peakScore && totalCellMl > 0.0) {
-                peakScore = rawSig
-                peak = cell
-            }
-        }
-
-        venueTotalsMl[venue] = vMl
-        venueTotalsUsd[venue] = vUsd
-        val vDirSum = vBuyMl + vSellMl
-        venueBuyShare[venue] = if (vDirSum > 0.0) {
-            ((vBuyMl / vDirSum) * 100.0).toInt().coerceIn(0, 100)
-        } else {
-            50
-        }
-    }
-
-    // Build cross-market "ALL" summary cell for each of the 6 price bands
-    val bandRawBuckets = Array(bandCount) { MutableBucket() }
-    for (bIdx in 0 until bandCount) {
-        val agg = bandRawBuckets[bIdx]
-        for (venue in venues) {
-            val b = buckets[venue to bIdx] ?: continue
-            agg.executedMl += b.executedMl
-            agg.fillCount += b.fillCount
-            agg.buyExecutedMl += b.buyExecutedMl
-            agg.sellExecutedMl += b.sellExecutedMl
-            agg.restingBidMl += b.restingBidMl
-            agg.restingAskMl += b.restingAskMl
-        }
-    }
-    val maxBandLogSignal = bandRawBuckets
-        .maxOfOrNull { kotlin.math.ln(1.0 + computeWeightedSignal(it)) }
-        ?.coerceAtLeast(1e-6) ?: 1.0
-
-    val bandSummaries = LinkedHashMap<Int, BandAggregateSummary>(bandCount)
-    for (bIdx in 0 until bandCount) {
-        val agg = bandRawBuckets[bIdx]
-        val bandMid = bands.getOrNull(bIdx)?.midPrice?.takeIf { it > 0.0 } ?: refMid
-        val bandMl = agg.executedMl + agg.restingBidMl + agg.restingAskMl
-        val bandUsd = bandMl * bandMid
-        val buySide = agg.buyExecutedMl + agg.restingBidMl
-        val sellSide = agg.sellExecutedMl + agg.restingAskMl
-        val dirSum = buySide + sellSide
-        val buyPct = if (dirSum > 0.0) {
-            ((buySide / dirSum) * 100.0).toInt().coerceIn(0, 100)
-        } else {
-            50
-        }
-        val domSide = when {
-            dirSum <= 0.0 -> HeatmapDominantSide.NEUTRAL
-            buyPct >= 55 -> HeatmapDominantSide.BUY_BID
-            buyPct <= 45 -> HeatmapDominantSide.SELL_ASK
-            else -> HeatmapDominantSide.NEUTRAL
-        }
-        val rawSig = computeWeightedSignal(agg)
-        val norm = if (rawSig <= 0.0) {
-            0f
-        } else {
-            (kotlin.math.ln(1.0 + rawSig) / maxBandLogSignal).toFloat().coerceIn(0.08f, 1f)
-        }
-        bandSummaries[bIdx] = BandAggregateSummary(
-            bandIndex = bIdx,
-            executedMl = agg.executedMl,
-            fillCount = agg.fillCount,
-            buyExecutedMl = agg.buyExecutedMl,
-            sellExecutedMl = agg.sellExecutedMl,
-            restingBidMl = agg.restingBidMl,
-            restingAskMl = agg.restingAskMl,
-            totalDensityMl = bandMl,
-            usdValue = bandUsd,
-            buySharePercent = buyPct,
-            dominantSide = domSide,
-            normalizedIntensity = norm
-        )
-    }
-
-    val globalDirSum = globalBuySideMl + globalSellSideMl
-    val overallBuyPct = if (globalDirSum > 0.0) {
-        ((globalBuySideMl / globalDirSum) * 100.0).toInt().coerceIn(0, 100)
-    } else {
-        50
-    }
-
-    return OrderBookHeatmapState(
-        bands = bands,
-        venues = venues,
-        allAvailableVenues = venues,
-        cells = builtCells,
-        bandSummaries = bandSummaries,
-        venueTotalsMl = venueTotalsMl,
-        venueTotalsUsd = venueTotalsUsd,
-        venueBuySharePercent = venueBuyShare,
-        referenceMidPrice = refMid,
-        totalExecutedMl = totalExecMl,
-        totalFillCount = totalFills,
-        totalRestingDepthMl = totalRestingMl,
-        totalDensityUsd = totalDensityUsd,
-        overallBuySharePercent = overallBuyPct,
-        peakCell = peak ?: builtCells[venues.first() to 2],
-        responsiveOrderBookCount = effectiveOrderBooks.count { (_, s) -> s.bids.isNotEmpty() || s.asks.isNotEmpty() }
-    )
-}
-
 data class BridgedEvmDexPoolSnapshot(
     val pairAddress: String,
     val chainId: String,
@@ -3777,169 +3079,6 @@ data class BridgedEvmDexPoolSnapshot(
     val pairUrl: String = "",
     val updatedAtMs: Long = System.currentTimeMillis()
 )
-
-data class DexBridgeVenueMetric(
-    val venue: DexAndBridgeVenue,
-    val activeOrderOrPoolCount: Int,
-    val observedEventCount: Int,
-    val volumeMl: Double,
-    val liquidityUsd: Double,
-    val statusLabel: String
-)
-
-data class DexBridgeTelemetrySummary(
-    val venueMetrics: List<DexBridgeVenueMetric> = DexAndBridgeVenue.entries.map { v ->
-        DexBridgeVenueMetric(
-            venue = v,
-            activeOrderOrPoolCount = 0,
-            observedEventCount = 0,
-            volumeMl = 0.0,
-            liquidityUsd = 0.0,
-            statusLabel = "AWAITING MAINNET EVENTS"
-        )
-    },
-    val activeNativeDexOrders: Int = 0,
-    val activeRioSwapHtlcs: Int = 0,
-    val activeEvmPoolsCount: Int = 0,
-    val totalDecentralizedVolumeMl: Double = 0.0,
-    val totalDecentralizedLiquidityUsd: Double = 0.0,
-    val decentralizedShareOfTrackedPct: Double = 0.0,
-    val evmPools: List<BridgedEvmDexPoolSnapshot> = emptyList()
-)
-
-fun computeDexBridgeTelemetrySummary(
-    trades: List<Trade>,
-    flows: List<ExchangeFlow>,
-    atomicSwapOrders: List<AtomicSwapOrder>,
-    evmDexPools: List<BridgedEvmDexPoolSnapshot>,
-    spotPriceUsd: Double
-): DexBridgeTelemetrySummary {
-    val safeSpot = spotPriceUsd.takeIf { it > 0.00001 } ?: 0.04
-    val nativeOrders = atomicSwapOrders.filter {
-        !it.isRealHtlcContract && it.dexOrBridgeVenue == DexAndBridgeVenue.NATIVE_DEX && it.mlAmount > 0.0
-    }
-    val htlcOrders = atomicSwapOrders.filter {
-        (it.isRealHtlcContract || it.dexOrBridgeVenue == DexAndBridgeVenue.RIOSWAP_HTLC) && it.mlAmount > 0.0
-    }
-
-    val metrics = DexAndBridgeVenue.entries.map { venue ->
-        val venueTrades = trades.filter { it.dexOrBridgeVenue == venue }
-        val venueFlows = flows.filter { it.dexOrBridgeVenue == venue }
-        when (venue) {
-            DexAndBridgeVenue.NATIVE_DEX -> {
-                val orderMl = nativeOrders.sumOf { it.mlAmount }
-                // Avoid double counting projected mordr1 trades that already match orderIdBech32
-                val orderIds = nativeOrders.mapTo(HashSet()) { it.orderIdBech32 }
-                val extraTradeMl = venueTrades.filter { it.txHash !in orderIds }.sumOf { it.amount }
-                val flowMl = venueFlows.sumOf { it.amount }
-                val volMl = orderMl + extraTradeMl + flowMl
-                val liqUsd = orderMl * safeSpot
-                val events = nativeOrders.size + venueFlows.size
-                DexBridgeVenueMetric(
-                    venue = venue,
-                    activeOrderOrPoolCount = nativeOrders.size,
-                    observedEventCount = events,
-                    volumeMl = volMl,
-                    liquidityUsd = liqUsd,
-                    statusLabel = if (events > 0) "${nativeOrders.size} LIVE ORDERS" else "SCANNING /order"
-                )
-            }
-            DexAndBridgeVenue.RIOSWAP_HTLC -> {
-                val orderMl = htlcOrders.sumOf { it.mlAmount }
-                val orderIds = htlcOrders.mapTo(HashSet()) { it.orderIdBech32 }
-                val extraTradeMl = venueTrades.filter { it.txHash !in orderIds }.sumOf { it.amount }
-                val flowMl = venueFlows.sumOf { it.amount }
-                val volMl = orderMl + extraTradeMl + flowMl
-                val liqUsd = orderMl * safeSpot
-                val events = htlcOrders.size + venueFlows.size
-                DexBridgeVenueMetric(
-                    venue = venue,
-                    activeOrderOrPoolCount = htlcOrders.size,
-                    observedEventCount = events,
-                    volumeMl = volMl,
-                    liquidityUsd = liqUsd,
-                    statusLabel = if (events > 0) "${htlcOrders.size} ACTIVE HTLCs" else "SCANNING HTLC UTXOs"
-                )
-            }
-            DexAndBridgeVenue.EVM_BRIDGE_DEX -> {
-                val poolVolMl = evmDexPools.sumOf { p ->
-                    val px = p.priceUsd.takeIf { it > 0.00001 } ?: safeSpot
-                    p.volume24hUsd / px
-                }
-                val poolLiqUsd = evmDexPools.sumOf { it.liquidityUsd }
-                val poolTxns = evmDexPools.sumOf { it.buys24h + it.sells24h }
-                val onChainMl = venueTrades.sumOf { it.amount } + venueFlows.sumOf { it.amount }
-                val events = venueFlows.size + venueTrades.size + poolTxns
-                DexBridgeVenueMetric(
-                    venue = venue,
-                    activeOrderOrPoolCount = evmDexPools.size,
-                    observedEventCount = events,
-                    volumeMl = poolVolMl + onChainMl,
-                    liquidityUsd = poolLiqUsd + (venueFlows.sumOf { it.totalUsd }),
-                    statusLabel = when {
-                        evmDexPools.isNotEmpty() -> "${evmDexPools.size} LIVE EVM POOLS"
-                        events > 0 -> "$events MLS-01 BRIDGE TXS"
-                        else -> "LEGACY ERC-20 EXCLUDED"
-                    }
-                )
-            }
-            DexAndBridgeVenue.ZK_THUNDER_BRIDGE -> {
-                val onChainMl = venueTrades.sumOf { it.amount } + venueFlows.sumOf { it.amount }
-                val events = venueFlows.size + venueTrades.size
-                DexBridgeVenueMetric(
-                    venue = venue,
-                    activeOrderOrPoolCount = events,
-                    observedEventCount = events,
-                    volumeMl = onChainMl,
-                    liquidityUsd = onChainMl * safeSpot,
-                    statusLabel = if (events > 0) "$events L3 ROLLUP TXS" else "MONITORING L3 ANCHORS"
-                )
-            }
-            DexAndBridgeVenue.KYA_AGENT_SETTLEMENT -> {
-                val onChainMl = venueTrades.sumOf { it.amount } + venueFlows.sumOf { it.amount }
-                val events = venueFlows.size + venueTrades.size
-                DexBridgeVenueMetric(
-                    venue = venue,
-                    activeOrderOrPoolCount = events,
-                    observedEventCount = events,
-                    volumeMl = onChainMl,
-                    liquidityUsd = onChainMl * safeSpot,
-                    statusLabel = if (events > 0) "$events KYA AGENT TXS" else "KYA CREDENTIAL HOOK READY"
-                )
-            }
-            DexAndBridgeVenue.AI_COPERNICUS_MWS -> {
-                val onChainMl = venueTrades.sumOf { it.amount } + venueFlows.sumOf { it.amount }
-                val events = venueFlows.size + venueTrades.size
-                DexBridgeVenueMetric(
-                    venue = venue,
-                    activeOrderOrPoolCount = events,
-                    observedEventCount = events,
-                    volumeMl = onChainMl,
-                    liquidityUsd = onChainMl * safeSpot,
-                    statusLabel = if (events > 0) "$events MWS / AI TXS" else "MWS / COPERNICUS READY"
-                )
-            }
-        }
-    }
-
-    val totalDecentralizedMl = metrics.sumOf { it.volumeMl }
-    val totalDecentralizedLiqUsd = metrics.sumOf { it.liquidityUsd }
-    val totalCexMl = trades.filter { it.dexOrBridgeVenue == null }.sumOf { it.amount } +
-        flows.filter { it.dexOrBridgeVenue == null }.sumOf { it.amount }
-    val denomMl = totalDecentralizedMl + totalCexMl
-    val sharePct = if (denomMl > 0.0) ((totalDecentralizedMl / denomMl) * 100.0).coerceIn(0.0, 100.0) else 0.0
-
-    return DexBridgeTelemetrySummary(
-        venueMetrics = metrics,
-        activeNativeDexOrders = nativeOrders.size,
-        activeRioSwapHtlcs = htlcOrders.size,
-        activeEvmPoolsCount = evmDexPools.size,
-        totalDecentralizedVolumeMl = totalDecentralizedMl,
-        totalDecentralizedLiquidityUsd = totalDecentralizedLiqUsd,
-        decentralizedShareOfTrackedPct = sharePct,
-        evmPools = evmDexPools
-    )
-}
 
 
 

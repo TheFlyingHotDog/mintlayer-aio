@@ -13,12 +13,12 @@ Always download compiled APKs from the **Releases** section of this GitHub repos
 
 ```powershell
 # Windows (PowerShell)
-Get-FileHash .\Mintlayer-AIO-v2.1.4-Mainnet.apk -Algorithm SHA256
+Get-FileHash .\Mintlayer-AIO-v2.1.5-arm64-v8a-Mainnet.apk -Algorithm SHA256
 ```
 
 ```bash
 # Linux / macOS
-sha256sum Mintlayer-AIO-v2.1.4-Mainnet.apk
+sha256sum Mintlayer-AIO-v2.1.5-arm64-v8a-Mainnet.apk
 ```
 
 ## Reporting a Vulnerability

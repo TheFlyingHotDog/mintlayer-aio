@@ -99,12 +99,14 @@ import com.example.wallet.MintlayerHtlcSwapEngine
 import com.example.wallet.MintlayerTransactionBuilder
 import com.example.wallet.PersistedHtlcSwapRecord
 import com.example.wallet.PreparedBitcoinSendPlan
+import com.example.wallet.PreparedVaultDecryptCipher
 import com.example.wallet.TransactionDetailRecord
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.util.Locale
+import javax.crypto.Cipher
 
 private val BitcoinOrange = Color(0xFFF7931A)
 
@@ -289,7 +291,16 @@ fun BitcoinSendBottomSheet(
         plan: PreparedBitcoinSendPlan,
         onResult: (Result<BroadcastBitcoinOutcome>) -> Unit
     ) -> Unit,
-    onInspectBroadcastTx: (TransactionDetailRecord) -> Unit
+    onInspectBroadcastTx: (TransactionDetailRecord) -> Unit,
+    requiresHardwareCryptoObject: Boolean = false,
+    onPrepareDecryptCipher: (() -> Result<PreparedVaultDecryptCipher>)? = null,
+    onSignAndBroadcastWithCipher: (
+        (
+            plan: PreparedBitcoinSendPlan,
+            unlockedCipher: Cipher?,
+            onResult: (Result<BroadcastBitcoinOutcome>) -> Unit
+        ) -> Unit
+    )? = null
 ) {
     val context = LocalContext.current
     val fees = snapshot.recommendedFees
@@ -433,15 +444,25 @@ fun BitcoinSendBottomSheet(
                             // P1-20: Lock button BEFORE launching biometric/PIN prompt to block double-tap race.
                             isWorking = true
                             errorMsg = null
-                            InAppAuthPromptGuard.authenticateGuarded(
+                            InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
                                 context = context,
                                 title = "Sign Bitcoin Transaction",
                                 subtitle = "Send ${BitcoinWalletSyncAndTxEngine.formatBtc(plan.amountSats)} BTC",
-                                onSuccess = {
-                                    onSignAndBroadcast(plan) { res ->
+                                requiresHardwareCryptoObject = requiresHardwareCryptoObject,
+                                prepareDecryptCipher = {
+                                    onPrepareDecryptCipher?.invoke()
+                                        ?: Result.failure(IllegalStateException("Hardware decryption cipher provider is not configured."))
+                                },
+                                onSuccess = { unlockedCipher ->
+                                    val handleResult: (Result<BroadcastBitcoinOutcome>) -> Unit = { res ->
                                         isWorking = false
                                         res.onSuccess { broadcastOutcome = it }
                                             .onFailure { errorMsg = it.message ?: "BTC broadcast failed." }
+                                    }
+                                    if (onSignAndBroadcastWithCipher != null) {
+                                        onSignAndBroadcastWithCipher(plan, unlockedCipher, handleResult)
+                                    } else {
+                                        onSignAndBroadcast(plan, handleResult)
                                     }
                                 },
                                 onError = { err ->
@@ -695,7 +716,42 @@ fun BitcoinHtlcBottomSheet(
         ) -> Unit
     )? = null,
     initialRecoveryRecord: PersistedHtlcSwapRecord? = null,
-    initialMode: Int = 0
+    initialMode: Int = 0,
+    requiresHardwareCryptoObject: Boolean = false,
+    onPrepareDecryptCipher: (() -> Result<PreparedVaultDecryptCipher>)? = null,
+    onSignAndBroadcastFundWithCipher: (
+        (
+            plan: PreparedBitcoinSendPlan,
+            unlockedCipher: Cipher?,
+            onResult: (Result<BroadcastBitcoinOutcome>) -> Unit
+        ) -> Unit
+    )? = null,
+    onSignAndBroadcastClaimWithCipher: (
+        (
+            htlcTxid: String,
+            vout: Int,
+            amountSats: Long,
+            witnessScriptHex: String,
+            secretPreimageHex: String,
+            destAddr: String,
+            feeRateSatPerVb: Int,
+            unlockedCipher: Cipher?,
+            onResult: (Result<BroadcastBitcoinOutcome>) -> Unit
+        ) -> Unit
+    )? = null,
+    onSignAndBroadcastRefundWithCipher: (
+        (
+            htlcTxid: String,
+            vout: Int,
+            amountSats: Long,
+            witnessScriptHex: String,
+            refundCsvBlocks: Int,
+            destAddr: String,
+            feeRateSatPerVb: Int,
+            unlockedCipher: Cipher?,
+            onResult: (Result<BroadcastBitcoinOutcome>) -> Unit
+        ) -> Unit
+    )? = null
 ) {
     val context = LocalContext.current
     val initialAmountBtc = remember(initialRecoveryRecord) {
@@ -955,14 +1011,24 @@ fun BitcoinHtlcBottomSheet(
                             // P1-20: Lock button BEFORE launching biometric/PIN prompt to block double-tap race.
                             isWorking = true
                             errorMsg = null
-                            InAppAuthPromptGuard.authenticateGuarded(
+                            InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
                                 context = context,
                                 title = "Fund Bitcoin P2WSH HTLC",
                                 subtitle = "Lock ${BitcoinWalletSyncAndTxEngine.formatBtc(plan.amountSats)} BTC → ${plan.recipientAddress.take(18)}…",
-                                onSuccess = {
-                                    onSignAndBroadcastFund(plan) { r ->
+                                requiresHardwareCryptoObject = requiresHardwareCryptoObject,
+                                prepareDecryptCipher = {
+                                    onPrepareDecryptCipher?.invoke()
+                                        ?: Result.failure(IllegalStateException("Hardware decryption cipher provider is not configured."))
+                                },
+                                onSuccess = { unlockedCipher ->
+                                    val handleResult: (Result<BroadcastBitcoinOutcome>) -> Unit = { r ->
                                         isWorking = false
                                         r.onSuccess { outcome = it }.onFailure { errorMsg = it.message }
+                                    }
+                                    if (onSignAndBroadcastFundWithCipher != null) {
+                                        onSignAndBroadcastFundWithCipher(plan, unlockedCipher, handleResult)
+                                    } else {
+                                        onSignAndBroadcastFund(plan, handleResult)
                                     }
                                 },
                                 onError = { err ->
@@ -1054,13 +1120,18 @@ fun BitcoinHtlcBottomSheet(
                             val isClaimSnap = review.isClaim
                             isWorking = true
                             errorMsg = null
-                            InAppAuthPromptGuard.authenticateGuarded(
+                            InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
                                 context = context,
                                 title = if (isClaimSnap) "Claim Bitcoin P2WSH HTLC" else "Refund Expired Bitcoin HTLC",
                                 subtitle = if (isClaimSnap) "Reveal secret & sweep BTC" else "Reclaim BTC after CSV timelock",
-                                onSuccess = {
+                                requiresHardwareCryptoObject = requiresHardwareCryptoObject,
+                                prepareDecryptCipher = {
+                                    onPrepareDecryptCipher?.invoke()
+                                        ?: Result.failure(IllegalStateException("Hardware decryption cipher provider is not configured."))
+                                },
+                                onSuccess = { unlockedCipher ->
                                     if (isClaimSnap) {
-                                        onSignAndBroadcastClaim(txidSnap, voutSnap, satsSnap, scriptSnap, preimageSnap, destSnap, feeRateSnap) { r ->
+                                        val handleClaim: (Result<BroadcastBitcoinOutcome>) -> Unit = { r ->
                                             isWorking = false
                                             preimageInput = ""
                                             r.onSuccess {
@@ -1068,13 +1139,43 @@ fun BitcoinHtlcBottomSheet(
                                                 outcome = it
                                             }.onFailure { errorMsg = it.message }
                                         }
+                                        if (onSignAndBroadcastClaimWithCipher != null) {
+                                            onSignAndBroadcastClaimWithCipher(
+                                                txidSnap,
+                                                voutSnap,
+                                                satsSnap,
+                                                scriptSnap,
+                                                preimageSnap,
+                                                destSnap,
+                                                feeRateSnap,
+                                                unlockedCipher,
+                                                handleClaim
+                                            )
+                                        } else {
+                                            onSignAndBroadcastClaim(txidSnap, voutSnap, satsSnap, scriptSnap, preimageSnap, destSnap, feeRateSnap, handleClaim)
+                                        }
                                     } else {
-                                        onSignAndBroadcastRefund(txidSnap, voutSnap, satsSnap, scriptSnap, csvSnap, destSnap, feeRateSnap) { r ->
+                                        val handleRefund: (Result<BroadcastBitcoinOutcome>) -> Unit = { r ->
                                             isWorking = false
                                             r.onSuccess {
                                                 pendingSpendReview = null
                                                 outcome = it
                                             }.onFailure { errorMsg = it.message }
+                                        }
+                                        if (onSignAndBroadcastRefundWithCipher != null) {
+                                            onSignAndBroadcastRefundWithCipher(
+                                                txidSnap,
+                                                voutSnap,
+                                                satsSnap,
+                                                scriptSnap,
+                                                csvSnap,
+                                                destSnap,
+                                                feeRateSnap,
+                                                unlockedCipher,
+                                                handleRefund
+                                            )
+                                        } else {
+                                            onSignAndBroadcastRefund(txidSnap, voutSnap, satsSnap, scriptSnap, csvSnap, destSnap, feeRateSnap, handleRefund)
                                         }
                                     }
                                 },

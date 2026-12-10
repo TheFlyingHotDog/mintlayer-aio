@@ -575,13 +575,25 @@ fun TradeDexHtlcBridgeCard(
                                                 )
                                                 IconButton(
                                                     onClick = {
-                                                        revealedSecretIds = if (isSecretRevealed) {
-                                                            revealedSecretIds - rec.swapId
+                                                        if (isSecretRevealed) {
+                                                            revealedSecretIds = revealedSecretIds - rec.swapId
                                                         } else {
-                                                            revealedSecretIds + rec.swapId
+                                                            InAppAuthPromptGuard.authenticateGuarded(
+                                                                context = context,
+                                                                title = "Reveal HTLC Secret Preimage",
+                                                                subtitle = "Authenticate to view your 32-byte atomic swap secret",
+                                                                onSuccess = {
+                                                                    revealedSecretIds = revealedSecretIds + rec.swapId
+                                                                },
+                                                                onError = { err ->
+                                                                    Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                                                }
+                                                            )
                                                         }
                                                     },
-                                                    modifier = Modifier.size(30.dp)
+                                                    modifier = Modifier
+                                                        .size(30.dp)
+                                                        .testTag("htlc_recovery_reveal_secret_${rec.swapId}")
                                                 ) {
                                                     Icon(
                                                         imageVector = if (isSecretRevealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
@@ -596,12 +608,26 @@ fun TradeDexHtlcBridgeCard(
                                             if (rec.secretPreimageHex.isNotBlank()) {
                                                 OutlinedButton(
                                                     onClick = {
-                                                        copySensitiveToClipboard(
+                                                        InAppAuthPromptGuard.authenticateGuarded(
                                                             context = context,
-                                                            label = "HTLC Secret Preimage",
-                                                            secret = rec.secretPreimageHex
+                                                            title = "Copy HTLC Secret Preimage",
+                                                            subtitle = "Authenticate to copy your 32-byte atomic swap secret",
+                                                            onSuccess = {
+                                                                copySensitiveToClipboard(
+                                                                    context = context,
+                                                                    label = "HTLC Secret Preimage",
+                                                                    secret = rec.secretPreimageHex
+                                                                )
+                                                                Toast.makeText(
+                                                                    context,
+                                                                    "Copied HTLC secret preimage (auto-clears in 45s)",
+                                                                    Toast.LENGTH_SHORT
+                                                                ).show()
+                                                            },
+                                                            onError = { err ->
+                                                                Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                                            }
                                                         )
-                                                        Toast.makeText(context, "Copied HTLC secret preimage (sensitive)", Toast.LENGTH_SHORT).show()
                                                     },
                                                     border = BorderStroke(1.dp, FieryRed),
                                                     modifier = Modifier
@@ -1032,7 +1058,44 @@ fun TradeExecutionDeskHost(
                 )
             },
             initialRecoveryRecord = btcHtlcRecoveryTarget?.first,
-            initialMode = btcHtlcRecoveryTarget?.second ?: 0
+            initialMode = btcHtlcRecoveryTarget?.second ?: 0,
+            requiresHardwareCryptoObject = viewModel.requiresVaultCryptoObjectUnlock(profile?.accountId),
+            onPrepareDecryptCipher = { viewModel.prepareVaultDecryptCipher(profile?.accountId) },
+            onSignAndBroadcastFundWithCipher = { plan, unlockedCipher, cb ->
+                viewModel.signAndBroadcastBitcoinSend(
+                    plan = plan,
+                    onResult = cb,
+                    unlockedCipher = unlockedCipher
+                )
+            },
+            onSignAndBroadcastClaimWithCipher = { txid, vout, sats, script, preimage, dest, rate, unlockedCipher, cb ->
+                viewModel.signAndBroadcastBitcoinHtlcClaim(
+                    htlcTxid = txid,
+                    htlcVout = vout,
+                    htlcAmountSats = sats,
+                    witnessScriptHex = script,
+                    secretPreimageHex = preimage,
+                    destinationAddress = dest,
+                    feeRateSatPerVb = rate,
+                    expectedAccountId = profile?.accountId.orEmpty(),
+                    onResult = cb,
+                    unlockedCipher = unlockedCipher
+                )
+            },
+            onSignAndBroadcastRefundWithCipher = { txid, vout, sats, script, csv, dest, rate, unlockedCipher, cb ->
+                viewModel.signAndBroadcastBitcoinHtlcRefund(
+                    htlcTxid = txid,
+                    htlcVout = vout,
+                    htlcAmountSats = sats,
+                    witnessScriptHex = script,
+                    refundCsvBlocks = csv,
+                    destinationAddress = dest,
+                    feeRateSatPerVb = rate,
+                    expectedAccountId = profile?.accountId.orEmpty(),
+                    onResult = cb,
+                    unlockedCipher = unlockedCipher
+                )
+            }
         )
     }
 
@@ -1112,6 +1175,29 @@ fun TradeExecutionDeskHost(
                     evmTxHash = evmHash,
                     requireLiveSchedule = true,
                     onResult = cb
+                )
+            },
+            requiresHardwareCryptoObject = viewModel.requiresVaultCryptoObjectUnlock(profile?.accountId),
+            onPrepareDecryptCipher = { viewModel.prepareVaultDecryptCipher(profile?.accountId) },
+            onSignAndBroadcastDexWithCipher = { plan, unlockedCipher, cb ->
+                viewModel.signAndBroadcastDexPlan(
+                    plan = plan,
+                    onResult = cb,
+                    unlockedCipher = unlockedCipher
+                )
+            },
+            onSignAndBroadcastHtlcWithCipher = { plan, unlockedCipher, cb ->
+                viewModel.signAndBroadcastHtlcPlan(
+                    plan = plan,
+                    onResult = cb,
+                    unlockedCipher = unlockedCipher
+                )
+            },
+            onExecuteBridgeWithCipher = { plan, unlockedCipher, cb ->
+                viewModel.executeBridgeTransfer(
+                    plan = plan,
+                    onResult = cb,
+                    unlockedCipher = unlockedCipher
                 )
             }
         )

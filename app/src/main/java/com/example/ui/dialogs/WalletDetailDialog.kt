@@ -1,4 +1,4 @@
-﻿package com.example.ui.dialogs
+package com.example.ui.dialogs
 import androidx.compose.ui.text.style.TextOverflow
 
 import android.content.ClipData

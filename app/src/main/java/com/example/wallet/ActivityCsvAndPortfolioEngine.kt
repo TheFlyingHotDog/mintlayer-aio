@@ -4,12 +4,14 @@ import android.content.Context
 import android.net.Uri
 import androidx.core.content.FileProvider
 import java.io.File
+import java.math.BigDecimal
+import java.math.BigInteger
+import java.math.RoundingMode
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
-import kotlin.math.abs
 
 enum class PortfolioDateRange(val shortLabel: String, val displayName: String) {
     LAST_7D("7D", "Last 7 Days"),
@@ -50,7 +52,22 @@ data class WalletPortfolioSummary(
     val estimatedMlUsd: Double,
     val totalBtcControlled: Double,
     val activeDelegationCount: Int,
-    val tokenHoldingCount: Int
+    val tokenHoldingCount: Int,
+    val mlInflowDecimal: BigDecimal = BigDecimal.valueOf(mlInflow),
+    val mlOutflowDecimal: BigDecimal = BigDecimal.valueOf(mlOutflow),
+    val mlNetFlowDecimal: BigDecimal = BigDecimal.valueOf(mlNetFlow),
+    val mlTotalFeesDecimal: BigDecimal = BigDecimal.valueOf(mlTotalFees),
+    val btcInflowDecimal: BigDecimal = BigDecimal.valueOf(btcInflow),
+    val btcOutflowDecimal: BigDecimal = BigDecimal.valueOf(btcOutflow),
+    val btcNetFlowDecimal: BigDecimal = BigDecimal.valueOf(btcNetFlow),
+    val btcTotalFeesDecimal: BigDecimal = BigDecimal.valueOf(btcTotalFees),
+    val spendableMlDecimal: BigDecimal = BigDecimal.valueOf(spendableMl),
+    val stakedMlDecimal: BigDecimal = BigDecimal.valueOf(stakedMl),
+    val unbondingMlDecimal: BigDecimal = BigDecimal.valueOf(unbondingMl),
+    val dexLockedMlDecimal: BigDecimal = BigDecimal.valueOf(dexLockedMl),
+    val totalMlControlledDecimal: BigDecimal = BigDecimal.valueOf(totalMlControlled),
+    val estimatedMlUsdDecimal: BigDecimal = BigDecimal.valueOf(estimatedMlUsd),
+    val totalBtcControlledDecimal: BigDecimal = BigDecimal.valueOf(totalBtcControlled)
 ) {
     val spendableFraction: Float
         get() = if (totalMlControlled > 0.0) (spendableMl / totalMlControlled).toFloat().coerceIn(0f, 1f) else 0f
@@ -121,6 +138,15 @@ object ActivityCsvAndPortfolioEngine {
         }.sortedByDescending { it.timestampMs }
     }
 
+    private val ATOMS_PER_ML = BigDecimal("100000000000")
+    private val SATS_PER_BTC = BigDecimal("100000000")
+
+    private fun atomsToMlDecimal(atoms: BigInteger): BigDecimal =
+        BigDecimal(atoms).divide(ATOMS_PER_ML, 11, RoundingMode.HALF_UP)
+
+    private fun satsToBtcDecimal(sats: Long): BigDecimal =
+        BigDecimal.valueOf(sats).divide(SATS_PER_BTC, 8, RoundingMode.HALF_UP)
+
     fun computePortfolioSummary(
         records: List<TransactionDetailRecord>,
         snapshot: NonCustodialWalletSnapshot?,
@@ -136,13 +162,13 @@ object ActivityCsvAndPortfolioEngine {
         var stakingCount = 0
         var tradeSwapCount = 0
 
-        var mlIn = 0.0
-        var mlOut = 0.0
-        var mlFees = 0.0
+        var mlInAtoms = BigInteger.ZERO
+        var mlOutAtoms = BigInteger.ZERO
+        var mlFeeAtoms = BigInteger.ZERO
 
-        var btcIn = 0.0
-        var btcOut = 0.0
-        var btcFees = 0.0
+        var btcInSats = 0L
+        var btcOutSats = 0L
+        var btcFeeSats = 0L
 
         scoped.forEach { tx ->
             if (tx.actionType == WalletTxActionType.STAKED_DELEGATION ||
@@ -164,23 +190,51 @@ object ActivityCsvAndPortfolioEngine {
 
             if (tx.isBitcoinTx) {
                 btcTxCount++
-                val delta = tx.netBtcDelta
-                if (delta >= 0.0) btcIn += delta else btcOut += abs(delta)
-                btcFees += tx.feeBtc.coerceAtLeast(0.0)
+                val deltaSats = tx.btcNetSats
+                if (deltaSats >= 0L) {
+                    btcInSats += deltaSats
+                } else {
+                    btcOutSats += kotlin.math.abs(deltaSats)
+                }
+                btcFeeSats += tx.btcFeeSats.coerceAtLeast(0L)
             } else {
                 mlTxCount++
-                val delta = tx.netMlDelta
-                if (delta >= 0.0) mlIn += delta else mlOut += abs(delta)
-                mlFees += tx.feeMl.coerceAtLeast(0.0)
+                val deltaAtoms = tx.netMlDeltaAtoms
+                if (deltaAtoms >= BigInteger.ZERO) {
+                    mlInAtoms += deltaAtoms
+                } else {
+                    mlOutAtoms += deltaAtoms.abs()
+                }
+                mlFeeAtoms += tx.feeAtoms.max(BigInteger.ZERO)
             }
         }
 
-        val spendableMl = snapshot?.spendableMl ?: 0.0
-        val stakedMl = snapshot?.stakedMl ?: 0.0
-        val unbondingMl = snapshot?.unbondingLockedMl ?: 0.0
-        val dexLockedMl = snapshot?.dexLockedMl ?: 0.0
-        val totalMl = snapshot?.totalControlledMl ?: (spendableMl + stakedMl + unbondingMl + dexLockedMl)
-        val totalBtc = (btcSnapshot?.totalSats ?: 0L) / 100_000_000.0
+        val mlInDec = atomsToMlDecimal(mlInAtoms)
+        val mlOutDec = atomsToMlDecimal(mlOutAtoms)
+        val mlNetDec = mlInDec.subtract(mlOutDec)
+        val mlFeesDec = atomsToMlDecimal(mlFeeAtoms)
+
+        val btcInDec = satsToBtcDecimal(btcInSats)
+        val btcOutDec = satsToBtcDecimal(btcOutSats)
+        val btcNetDec = btcInDec.subtract(btcOutDec)
+        val btcFeesDec = satsToBtcDecimal(btcFeeSats)
+
+        val spendableMlDec = atomsToMlDecimal(snapshot?.spendableMlAtoms ?: BigInteger.ZERO)
+        val stakedMlDec = atomsToMlDecimal(snapshot?.stakedMlAtoms ?: BigInteger.ZERO)
+        val unbondingMlDec = atomsToMlDecimal(snapshot?.unbondingLockedMlAtoms ?: BigInteger.ZERO)
+        val dexLockedMlDec = atomsToMlDecimal(snapshot?.dexLockedMlAtoms ?: BigInteger.ZERO)
+        val totalMlDec = if (snapshot != null) {
+            atomsToMlDecimal(snapshot.totalControlledMlAtoms)
+        } else {
+            spendableMlDec.add(stakedMlDec).add(unbondingMlDec).add(dexLockedMlDec)
+        }
+        val safeSpotUsd = if (mlSpotUsd.isFinite() && mlSpotUsd > 0.0) {
+            BigDecimal.valueOf(mlSpotUsd)
+        } else {
+            BigDecimal.ZERO
+        }
+        val estimatedMlUsdDec = totalMlDec.multiply(safeSpotUsd)
+        val totalBtcDec = satsToBtcDecimal(btcSnapshot?.totalSats ?: 0L)
 
         return WalletPortfolioSummary(
             dateRange = dateRange,
@@ -189,23 +243,38 @@ object ActivityCsvAndPortfolioEngine {
             bitcoinTxCount = btcTxCount,
             stakingTxCount = stakingCount,
             tradeSwapBridgeCount = tradeSwapCount,
-            mlInflow = mlIn,
-            mlOutflow = mlOut,
-            mlNetFlow = mlIn - mlOut,
-            mlTotalFees = mlFees,
-            btcInflow = btcIn,
-            btcOutflow = btcOut,
-            btcNetFlow = btcIn - btcOut,
-            btcTotalFees = btcFees,
-            spendableMl = spendableMl,
-            stakedMl = stakedMl,
-            unbondingMl = unbondingMl,
-            dexLockedMl = dexLockedMl,
-            totalMlControlled = totalMl,
-            estimatedMlUsd = totalMl * mlSpotUsd.coerceAtLeast(0.0),
-            totalBtcControlled = totalBtc,
+            mlInflow = mlInDec.toDouble(),
+            mlOutflow = mlOutDec.toDouble(),
+            mlNetFlow = mlNetDec.toDouble(),
+            mlTotalFees = mlFeesDec.toDouble(),
+            btcInflow = btcInDec.toDouble(),
+            btcOutflow = btcOutDec.toDouble(),
+            btcNetFlow = btcNetDec.toDouble(),
+            btcTotalFees = btcFeesDec.toDouble(),
+            spendableMl = spendableMlDec.toDouble(),
+            stakedMl = stakedMlDec.toDouble(),
+            unbondingMl = unbondingMlDec.toDouble(),
+            dexLockedMl = dexLockedMlDec.toDouble(),
+            totalMlControlled = totalMlDec.toDouble(),
+            estimatedMlUsd = estimatedMlUsdDec.toDouble(),
+            totalBtcControlled = totalBtcDec.toDouble(),
             activeDelegationCount = snapshot?.delegations?.size ?: 0,
-            tokenHoldingCount = snapshot?.tokenHoldings?.size ?: 0
+            tokenHoldingCount = snapshot?.tokenHoldings?.size ?: 0,
+            mlInflowDecimal = mlInDec,
+            mlOutflowDecimal = mlOutDec,
+            mlNetFlowDecimal = mlNetDec,
+            mlTotalFeesDecimal = mlFeesDec,
+            btcInflowDecimal = btcInDec,
+            btcOutflowDecimal = btcOutDec,
+            btcNetFlowDecimal = btcNetDec,
+            btcTotalFeesDecimal = btcFeesDec,
+            spendableMlDecimal = spendableMlDec,
+            stakedMlDecimal = stakedMlDec,
+            unbondingMlDecimal = unbondingMlDec,
+            dexLockedMlDecimal = dexLockedMlDec,
+            totalMlControlledDecimal = totalMlDec,
+            estimatedMlUsdDecimal = estimatedMlUsdDec,
+            totalBtcControlledDecimal = totalBtcDec
         )
     }
 

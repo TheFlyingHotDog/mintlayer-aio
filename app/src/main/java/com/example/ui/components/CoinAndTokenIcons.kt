@@ -53,9 +53,48 @@ import java.net.URI
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+import okhttp3.MediaType
 import okhttp3.OkHttpClient
+import okhttp3.ResponseBody
+import okio.Buffer
+import okio.BufferedSource
+import okio.ForwardingSource
+import okio.buffer
 
 private const val MAX_TOKEN_ICON_BYTES = 2L * 1024L * 1024L // 2 MB cap per remote icon
+
+/**
+ * Enforces a hard cumulative byte ceiling on streamed HTTP bodies (including `Transfer-Encoding: chunked`
+ * responses where `Content-Length == -1L`) so untrusted remote MLS-01 token icons cannot bypass the cap.
+ */
+private class BoundedTokenIconResponseBody(
+    private val delegate: ResponseBody,
+    private val maxBytes: Long
+) : ResponseBody() {
+    override fun contentType(): MediaType? = delegate.contentType()
+
+    override fun contentLength(): Long = delegate.contentLength()
+
+    override fun source(): BufferedSource {
+        val countingSource = object : ForwardingSource(delegate.source()) {
+            private var totalRead = 0L
+
+            override fun read(sink: Buffer, byteCount: Long): Long {
+                val read = super.read(sink, byteCount)
+                if (read > 0L) {
+                    totalRead += read
+                    if (totalRead > maxBytes) {
+                        throw IOException("Token icon stream exceeded maximum allowed size ($maxBytes bytes).")
+                    }
+                }
+                return read
+            }
+        }
+        return countingSource.buffer()
+    }
+
+    override fun close() = delegate.close()
+}
 
 internal fun isSafePublicHttpsImageUrl(rawUrl: String): Boolean {
     val clean = rawUrl.trim()
@@ -89,10 +128,16 @@ internal fun buildHardenedTokenIconOkHttpClient(): OkHttpClient {
                 throw IOException("Blocked unsafe token icon request to '${url.host}'.")
             }
             val resp = chain.proceed(req)
-            val contentLen = resp.body?.contentLength() ?: -1L
-            if (contentLen > MAX_TOKEN_ICON_BYTES) {
-                resp.close()
-                throw IOException("Token icon exceeds maximum allowed size ($contentLen bytes).")
+            val body = resp.body
+            if (body != null) {
+                val contentLen = body.contentLength()
+                if (contentLen > MAX_TOKEN_ICON_BYTES) {
+                    resp.close()
+                    throw IOException("Token icon exceeds maximum allowed size ($contentLen bytes).")
+                }
+                return@addInterceptor resp.newBuilder()
+                    .body(BoundedTokenIconResponseBody(body, MAX_TOKEN_ICON_BYTES))
+                    .build()
             }
             resp
         }
@@ -241,60 +286,6 @@ fun CoinOrTokenIcon(
             size = size,
             modifier = baseModifier
         )
-    }
-}
-
-/**
- * Overlapping dual-coin/token pair emblem (e.g. `ML / USDT`, `GOLD -> ML`, `ML -> FKU`).
- */
-@Composable
-fun AssetPairIconBadge(
-    primarySymbol: String,
-    secondarySymbol: String,
-    modifier: Modifier = Modifier,
-    primaryTokenId: String = "",
-    secondaryTokenId: String = "",
-    primaryIconUrl: String = "",
-    secondaryIconUrl: String = "",
-    iconSize: Dp = 20.dp
-) {
-    val overlapOffset = iconSize * 0.66f
-    val totalWidth = overlapOffset + iconSize
-    val pClean = primarySymbol.trim().ifBlank { "ML" }
-    val sClean = secondarySymbol.trim().ifBlank { "USDT" }
-
-    Box(
-        modifier = modifier
-            .width(totalWidth)
-            .size(width = totalWidth, height = iconSize)
-            .semantics(mergeDescendants = true) {
-                contentDescription = "$pClean and $sClean pair icons"
-                role = Role.Image
-            },
-        contentAlignment = Alignment.CenterStart
-    ) {
-        CoinOrTokenIcon(
-            symbol = pClean,
-            tokenId = primaryTokenId,
-            iconUrl = primaryIconUrl,
-            size = iconSize
-        )
-        Box(
-            modifier = Modifier
-                .offset(x = overlapOffset)
-                .size(iconSize)
-                .clip(CircleShape)
-                .background(ObsidianBackground)
-                .padding(1.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            CoinOrTokenIcon(
-                symbol = sClean,
-                tokenId = secondaryTokenId,
-                iconUrl = secondaryIconUrl,
-                size = iconSize - 2.dp
-            )
-        }
     }
 }
 
