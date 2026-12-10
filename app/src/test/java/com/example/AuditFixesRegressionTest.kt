@@ -254,6 +254,35 @@ class AuditFixesRegressionTest {
         AppUpdateChecker.clearDismissed(ctx)
     }
 
+    @Test
+    fun appUpdateChecker_resolvesRecommendedApkAbiAndBannerDisplaysIt() {
+        assertEquals("arm64-v8a", AppUpdateChecker.resolveRecommendedApkAbi(arrayOf("arm64-v8a", "armeabi-v7a")))
+        assertEquals("armeabi-v7a", AppUpdateChecker.resolveRecommendedApkAbi(arrayOf("armeabi-v7a", "armeabi")))
+        assertEquals("arm64-v8a", AppUpdateChecker.resolveRecommendedApkAbi(arrayOf("x86_64", "arm64-v8a")))
+        assertEquals("armeabi-v7a", AppUpdateChecker.resolveRecommendedApkAbi(arrayOf("x86", "armeabi-v7a")))
+        assertNull(AppUpdateChecker.resolveRecommendedApkAbi(arrayOf("x86_64", "x86")))
+        assertNull(AppUpdateChecker.resolveRecommendedApkAbi(emptyArray()))
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                AppUpdateNoticeBanner(
+                    notice = AppUpdateNotice(
+                        latestVersionTag = "v2.2.0",
+                        installedVersion = "v2.1.5",
+                        summary = "Smaller per-ABI APKs",
+                        releaseUrl = "https://github.com/TheFlyingHotDog/mintlayer-aio/releases/tag/v2.2.0"
+                    ),
+                    onOpenRelease = {},
+                    onDismiss = {},
+                    deviceAbi = "arm64-v8a"
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("app_update_banner_installed").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Installed: v2.1.5 · Device ABI: arm64-v8a").assertIsDisplayed()
+    }
+
     // ───────────────────────────────────────────────────────────────────────────
     // 2. PoolOpsCoreUpgradeReadiness & PoolOpsCompanionClient.parseHealthJson
     // ───────────────────────────────────────────────────────────────────────────

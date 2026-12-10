@@ -44,6 +44,7 @@ object AppUpdateChecker {
     const val RELEASES_URL_PREFIX =
         "https://github.com/TheFlyingHotDog/mintlayer-aio/releases/"
     const val CHECK_THROTTLE_MS = 6L * 60L * 60L * 1000L // 6 hours
+    val SUPPORTED_RELEASE_APK_ABIS: List<String> = listOf("arm64-v8a", "armeabi-v7a")
     private const val MAX_RESPONSE_BYTES = 256 * 1024
 
     private const val PREFS_NAME = "mintlayer_aio_app_update_prefs"
@@ -221,6 +222,21 @@ object AppUpdateChecker {
             info.versionName?.trim().orEmpty()
         }.getOrDefault("")
         return fromPm.ifEmpty { BuildConfig.VERSION_NAME.trim() }
+    }
+
+    /**
+     * Resolves the highest-priority shipped Mintlayer AIO release APK ABI supported by this device
+     * (`arm64-v8a` or `armeabi-v7a`), or `null` if none match.
+     */
+    fun resolveRecommendedApkAbi(
+        supportedAbis: Array<String> = Build.SUPPORTED_ABIS ?: emptyArray()
+    ): String? {
+        for (rawAbi in supportedAbis) {
+            val normalized = rawAbi.trim().lowercase()
+            val match = SUPPORTED_RELEASE_APK_ABIS.firstOrNull { it == normalized }
+            if (match != null) return match
+        }
+        return null
     }
 
     private fun prefs(context: Context) =
