@@ -68,6 +68,7 @@ import com.example.data.model.WalletLabelType
 import com.example.data.model.WalletSummary
 import com.example.data.model.formatEmbeddedBech32mInText
 import com.example.ui.components.LocalBech32mDisplayMode
+import com.example.ui.components.SimpleConfirmDialog
 import com.example.ui.components.TapToCopyIdentifier
 import com.example.ui.components.currentCardSpacing
 import com.example.ui.theme.AppThemeBorderWidth
@@ -111,6 +112,7 @@ fun WalletExplorerScreen(
 
     var showAddDialog by remember { mutableStateOf(false) }
     var typeFilter by remember { mutableStateOf(AddressBookTypeFilter.ALL) }
+    var pendingDeleteWallet by remember { mutableStateOf<TrackedWalletEntity?>(null) }
 
     val poolCount = remember(trackedWallets) {
         trackedWallets.count { it.address.trim().startsWith("mpool1", ignoreCase = true) }
@@ -334,7 +336,7 @@ fun WalletExplorerScreen(
                                 ).show()
                             },
                             onInspect = openInspection,
-                            onDelete = { viewModel.removeTrackedWallet(wallet.address) }
+                            onDelete = { pendingDeleteWallet = wallet }
                         )
                     }
                 }
@@ -360,6 +362,22 @@ fun WalletExplorerScreen(
                     Toast.LENGTH_SHORT
                 ).show()
             }
+        )
+    }
+
+    pendingDeleteWallet?.let { target ->
+        SimpleConfirmDialog(
+            title = "REMOVE SAVED ADDRESS?",
+            body = "Remove \"${target.nickname.ifBlank { target.address.take(18) }}\" from your Address Book and stop its custom tracking alerts? This does not delete any non-custodial wallet keys.",
+            confirmLabel = "Remove",
+            accentColor = FieryRed,
+            confirmContentColor = TextPrimary,
+            confirmTestTag = "confirm_remove_saved_wallet_btn",
+            onConfirm = {
+                pendingDeleteWallet = null
+                viewModel.removeTrackedWallet(target.address)
+            },
+            onDismiss = { pendingDeleteWallet = null }
         )
     }
 }
@@ -677,7 +695,7 @@ fun AddWalletDialog(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Mintlayer Testnet addresses (tmt1 / tmpool1 / tmdelg1) cannot be saved. Enter a Mintlayer Mainnet address (mtc1 / mpool1 / mdelg1).",
+                                text = "Mintlayer Testnet addresses (tmt1 / tpool1 / tdelg1) cannot be saved. Enter a Mintlayer Mainnet address (mtc1 / mpool1 / mdelg1).",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextPrimary
                             )

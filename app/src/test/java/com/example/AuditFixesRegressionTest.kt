@@ -18,6 +18,7 @@ import com.example.ui.components.AppUpdateNoticeBanner
 import com.example.ui.components.buildHardenedTokenIconOkHttpClient
 import com.example.ui.screens.isSafeExternalHttpsUrl
 import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
 import com.example.util.AppUpdateChecker
 import com.example.util.AppUpdateNotice
 import com.example.wallet.BridgeDirection
@@ -321,8 +322,11 @@ class AuditFixesRegressionTest {
         assertEquals(false, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("1.4.5"))
         assertEquals("1.5.0", PoolOpsCoreUpgradeReadiness.normalizeTargetVersion("vv1.5.0"))
         assertEquals("1.5.0", PoolOpsCoreUpgradeReadiness.normalizeTargetVersion("v1.5.0"))
+        assertEquals("1.5.1", PoolOpsCoreUpgradeReadiness.normalizeTargetVersion(""))
+        assertEquals("1.5.1", PoolOpsCoreUpgradeReadiness.normalizeTargetVersion("vv1.5.1"))
 
         // 1. Compatible RBB Lab Official v1.5.0 + double-v target_version normalized cleanly
+        // Must NOT falsely claim "CORE v1.5.1 READY" on a v1.5.0 node, and must NOT duplicate headline into warningMessage.
         val okJson = """
             {
               "schema_version": 1,
@@ -333,7 +337,10 @@ class AuditFixesRegressionTest {
               "sync": { "is_synced": true, "best_block_height": 805000 },
               "telemetry": {
                 "core_upgrade": {
+                  "node_daemon_version": "1.5.0",
+                  "wallet_daemon_version": "1.5.0",
                   "target_version": "vv1.5.0",
+                  "recommended_version": "v1.5.1",
                   "activation_block_height": 806500,
                   "is_core_v150_compatible": true,
                   "headline": "Mintlayer Core v1.5.0 ready for Mainnet fork"
@@ -347,11 +354,69 @@ class AuditFixesRegressionTest {
         assertFalse(okReady.upgradeRequired)
         assertFalse(okReady.requiresPoolOpsUpdate)
         assertEquals("1.5.0", okReady.targetVersion)
+        assertEquals("1.5.1", okReady.recommendedVersion)
+        assertEquals("1.5.0", okReady.nodeDaemonVersion)
+        assertEquals("1.5.0", okReady.walletDaemonVersion)
         assertFalse("Status label must never contain double-v: ${okReady.statusLabel}", okReady.statusLabel.contains("vv", ignoreCase = true))
+        assertEquals("CORE v1.5.0 COMPATIBLE (v1.5.1 AVAILABLE)", okReady.statusLabel)
         assertEquals(806_500L, okReady.consensusForkHeight)
         assertEquals(1_500L, okReady.blocksRemaining)
         assertEquals("Mintlayer Core v1.5.0 ready for Mainnet fork", okReady.headline)
+        assertEquals("warningMessage must not duplicate headline when warning/detail absent", "", okReady.warningMessage)
         assertEquals(PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_COMPATIBLE, okReady.compatibilityStatus)
+
+        // 1b. Installed v1.5.1 with recommended v1.5.1 -> "CORE v1.5.1 READY" and separate detail preserved without duplicating headline
+        val v151Json = """
+            {
+              "schema_version": 1,
+              "node_id": "poolops-151",
+              "network": "mainnet",
+              "node_version": "mintlayer-core v1.5.1 (RBB Lab Official)",
+              "status": "HEALTHY",
+              "sync": { "is_synced": true, "best_block_height": 805000 },
+              "telemetry": {
+                "core_upgrade": {
+                  "installed_version": "v1.5.1",
+                  "node_daemon_version": "1.5.1",
+                  "wallet_daemon_version": "1.5.1",
+                  "target_version": "v1.5.1",
+                  "recommended_version": "v1.5.1",
+                  "activation_block_height": 806500,
+                  "is_core_v150_compatible": true,
+                  "headline": "Mintlayer Core v1.5.1 ready for Block #806,500 activation",
+                  "detail": "Running recommended stable Core v1.5.1."
+                }
+              }
+            }
+        """.trimIndent()
+        val v151Ready = PoolOpsCompanionClient.parseHealthJson(v151Json).upgradeReadiness!!
+        assertTrue(v151Ready.isNodeReady)
+        assertEquals("CORE v1.5.1 READY", v151Ready.statusLabel)
+        assertEquals("Running recommended stable Core v1.5.1.", v151Ready.detail)
+        assertEquals("Running recommended stable Core v1.5.1.", v151Ready.warningMessage)
+
+        // 1c. Core release-notes parser strips GitHub download/Docker/SHA-256 boilerplate and preserves curated notes
+        val boilerplateBody = """
+            Release version 1.5.1
+
+            Please download the appropriate package for your system.
+
+            Docker Images
+            Find docker images in the docker hub:
+            https://hub.docker.com/u/mintlayer
+
+            File Hashes (SHA256):
+            ```
+            33b934cf90a66b23b62894d688d3243fa1f241c8489c6d006e5db50f21a9c356  Mintlayer_Node_win_1.5.1.zip
+            ```
+        """.trimIndent()
+        val curatedFallback = listOf("Refreshed Babbage testnet genesis and added local scanner catch-up RPC profile.")
+        val extractedNotes = MintlayerSurveillanceViewModel.extractSubstantiveCoreReleaseNotes(
+            rawBody = boilerplateBody,
+            tag = "v1.5.1",
+            curatedFallback = curatedFallback
+        )
+        assertEquals(curatedFallback, extractedNotes)
 
         // 2. Unsupported newer Core v1.6.0 -> unsupported_newer_core & requiresPoolOpsUpdate == true
         val v16Json = """

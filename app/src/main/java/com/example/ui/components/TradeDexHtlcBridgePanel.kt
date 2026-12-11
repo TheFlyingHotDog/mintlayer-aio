@@ -125,9 +125,14 @@ fun TradeDexHtlcBridgeCard(
     val bech32mMode = LocalBech32mDisplayMode.current
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var revealedSecretIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var isAuthenticatingSecret by remember { mutableStateOf(false) }
+    var pendingCopySecretSwap by remember { mutableStateOf<PersistedHtlcSwapRecord?>(null) }
+    var pendingDismissSwap by remember { mutableStateOf<PersistedHtlcSwapRecord?>(null) }
     SecureScreenEffect(enabled = revealedSecretIds.isNotEmpty())
     ClearSecretsOnBackgroundEffect {
-        revealedSecretIds = emptySet()
+        if (!InAppAuthPromptGuard.isPromptActive()) {
+            revealedSecretIds = emptySet()
+        }
     }
 
     val ownOrders = snapshot?.dexLockedOrders.orEmpty()
@@ -574,25 +579,30 @@ fun TradeDexHtlcBridgeCard(
                                                     modifier = Modifier.weight(1f)
                                                 )
                                                 IconButton(
+                                                    enabled = !isAuthenticatingSecret,
                                                     onClick = {
                                                         if (isSecretRevealed) {
                                                             revealedSecretIds = revealedSecretIds - rec.swapId
                                                         } else {
+                                                            if (isAuthenticatingSecret) return@IconButton
+                                                            isAuthenticatingSecret = true
                                                             InAppAuthPromptGuard.authenticateGuarded(
                                                                 context = context,
                                                                 title = "Reveal HTLC Secret Preimage",
                                                                 subtitle = "Authenticate to view your 32-byte atomic swap secret",
                                                                 onSuccess = {
+                                                                    isAuthenticatingSecret = false
                                                                     revealedSecretIds = revealedSecretIds + rec.swapId
                                                                 },
                                                                 onError = { err ->
+                                                                    isAuthenticatingSecret = false
                                                                     Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
                                                                 }
                                                             )
                                                         }
                                                     },
                                                     modifier = Modifier
-                                                        .size(30.dp)
+                                                        .size(40.dp)
                                                         .testTag("htlc_recovery_reveal_secret_${rec.swapId}")
                                                 ) {
                                                     Icon(
@@ -607,28 +617,8 @@ fun TradeDexHtlcBridgeCard(
                                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             if (rec.secretPreimageHex.isNotBlank()) {
                                                 OutlinedButton(
-                                                    onClick = {
-                                                        InAppAuthPromptGuard.authenticateGuarded(
-                                                            context = context,
-                                                            title = "Copy HTLC Secret Preimage",
-                                                            subtitle = "Authenticate to copy your 32-byte atomic swap secret",
-                                                            onSuccess = {
-                                                                copySensitiveToClipboard(
-                                                                    context = context,
-                                                                    label = "HTLC Secret Preimage",
-                                                                    secret = rec.secretPreimageHex
-                                                                )
-                                                                Toast.makeText(
-                                                                    context,
-                                                                    "Copied HTLC secret preimage (auto-clears in 45s)",
-                                                                    Toast.LENGTH_SHORT
-                                                                ).show()
-                                                            },
-                                                            onError = { err ->
-                                                                Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                                                            }
-                                                        )
-                                                    },
+                                                    enabled = !isAuthenticatingSecret,
+                                                    onClick = { pendingCopySecretSwap = rec },
                                                     border = BorderStroke(1.dp, FieryRed),
                                                     modifier = Modifier
                                                         .defaultMinSize(minHeight = 36.dp)
@@ -642,9 +632,12 @@ fun TradeDexHtlcBridgeCard(
                                             if (rec.witnessScriptHex.isNotBlank()) {
                                                 OutlinedButton(
                                                     onClick = {
-                                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                        cm?.setPrimaryClip(ClipData.newPlainText("BTC HTLC Witness Script", rec.witnessScriptHex))
-                                                        Toast.makeText(context, "Copied witness script hex", Toast.LENGTH_SHORT).show()
+                                                        copySensitiveToClipboard(
+                                                            context = context,
+                                                            label = "BTC HTLC Witness Script",
+                                                            secret = rec.witnessScriptHex
+                                                        )
+                                                        Toast.makeText(context, "Copied witness script hex (auto-clears in 45s)", Toast.LENGTH_SHORT).show()
                                                     },
                                                     border = BorderStroke(1.dp, NeonCyan),
                                                     modifier = Modifier
@@ -689,7 +682,7 @@ fun TradeDexHtlcBridgeCard(
                                             }
                                             if (rec.status.isTerminal && onRemoveConfirmedHtlcSwap != null) {
                                                 OutlinedButton(
-                                                    onClick = { onRemoveConfirmedHtlcSwap(rec.swapId) },
+                                                    onClick = { pendingDismissSwap = rec },
                                                     border = BorderStroke(1.dp, BorderSubtle),
                                                     modifier = Modifier
                                                         .defaultMinSize(minHeight = 36.dp)
@@ -896,6 +889,62 @@ fun TradeDexHtlcBridgeCard(
                 }
             }
         }
+    }
+
+    pendingCopySecretSwap?.let { target ->
+        SimpleConfirmDialog(
+            title = "COPY HTLC SECRET TO CLIPBOARD?",
+            body = "Copying your 32-byte atomic swap secret places it in the Android clipboard (auto-cleared after 45 seconds). Anyone with this secret can claim the counterparty leg. Only copy if you need to paste it into a recovery form right now.",
+            confirmLabel = "Authenticate & Copy",
+            accentColor = FieryRed,
+            confirmContentColor = TextPrimary,
+            secureWindow = true,
+            confirmTestTag = "htlc_recovery_confirm_copy_secret_btn",
+            onConfirm = {
+                pendingCopySecretSwap = null
+                if (isAuthenticatingSecret) return@SimpleConfirmDialog
+                isAuthenticatingSecret = true
+                InAppAuthPromptGuard.authenticateGuarded(
+                    context = context,
+                    title = "Copy HTLC Secret Preimage",
+                    subtitle = "Authenticate to copy your 32-byte atomic swap secret",
+                    onSuccess = {
+                        isAuthenticatingSecret = false
+                        copySensitiveToClipboard(
+                            context = context,
+                            label = "HTLC Secret Preimage",
+                            secret = target.secretPreimageHex
+                        )
+                        Toast.makeText(
+                            context,
+                            "Copied HTLC secret preimage (auto-clears in 45s)",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onError = { err ->
+                        isAuthenticatingSecret = false
+                        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                    }
+                )
+            },
+            onDismiss = { pendingCopySecretSwap = null }
+        )
+    }
+
+    pendingDismissSwap?.let { target ->
+        SimpleConfirmDialog(
+            title = "REMOVE HTLC RECOVERY RECORD?",
+            body = "Permanently remove this settled HTLC recovery entry (${target.secretHashHex.take(16)}…) from local swap history? Confirm both sides of the swap have fully finalized before dismissing.",
+            confirmLabel = "Remove Record",
+            accentColor = FieryRed,
+            confirmContentColor = TextPrimary,
+            confirmTestTag = "htlc_recovery_confirm_dismiss_btn",
+            onConfirm = {
+                pendingDismissSwap = null
+                onRemoveConfirmedHtlcSwap?.invoke(target.swapId)
+            },
+            onDismiss = { pendingDismissSwap = null }
+        )
     }
 }
 

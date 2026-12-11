@@ -114,6 +114,7 @@ import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WhaleGold
 import com.example.ui.theme.appThemeTactileSurface
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
+import com.example.wallet.BiometricAuthHelper
 import com.example.wallet.DecodedColdDecommissionRequest
 import com.example.wallet.NativeMintlayerCryptoEngine
 import com.example.wallet.PoolOperatorWalletRole
@@ -144,6 +145,8 @@ fun PoolOpsMonitorHost(
     var showPairingDialog by remember { mutableStateOf(false) }
     var showImportJsonDialog by remember { mutableStateOf(false) }
     var showDisconnectConfirm by remember { mutableStateOf(false) }
+    var isDisconnecting by remember { mutableStateOf(false) }
+    var disconnectAuthError by remember { mutableStateOf<String?>(null) }
 
     val spacing = currentCardSpacing()
 
@@ -303,11 +306,11 @@ fun PoolOpsMonitorHost(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(44.dp)
                                 .clip(RoundedCornerShape(7.dp))
                                 .background(SurfaceElevated)
                                 .border(1.dp, NeonCyan.copy(alpha = 0.6f), RoundedCornerShape(7.dp))
@@ -317,20 +320,23 @@ fun PoolOpsMonitorHost(
                             if (isSyncing) {
                                 CircularProgressIndicator(color = NeonCyan, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                             } else {
-                                Icon(Icons.Default.Refresh, contentDescription = "Refresh PoolOps", tint = NeonCyan, modifier = Modifier.size(17.dp))
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh PoolOps", tint = NeonCyan, modifier = Modifier.size(18.dp))
                             }
                         }
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(44.dp)
                                 .clip(RoundedCornerShape(7.dp))
                                 .background(SurfaceElevated)
                                 .border(1.dp, FieryRed.copy(alpha = 0.55f), RoundedCornerShape(7.dp))
-                                .clickable { showDisconnectConfirm = true }
+                                .clickable {
+                                    disconnectAuthError = null
+                                    showDisconnectConfirm = true
+                                }
                                 .testTag("poolops_unpair_btn")
                         ) {
-                            Icon(Icons.Default.LinkOff, contentDescription = "Disconnect PoolOps", tint = FieryRed, modifier = Modifier.size(17.dp))
+                            Icon(Icons.Default.LinkOff, contentDescription = "Disconnect PoolOps", tint = FieryRed, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -407,7 +413,9 @@ fun PoolOpsMonitorHost(
                 // Core v1.5.x / block 806,500 upgrade readiness & compatibility banner (never silently hides v1.6.0/prerelease/skew alerts)
                 val readiness = h?.upgradeReadiness
                 if (readiness != null) {
-                    val cleanTargetVer = PoolOpsCoreUpgradeReadiness.normalizeTargetVersion(readiness.targetVersion)
+                    val cleanRecommendedVer = PoolOpsCoreUpgradeReadiness.normalizeTargetVersion(
+                        readiness.recommendedVersion.ifBlank { readiness.targetVersion }
+                    )
                     val isBlockedCompat = readiness.compatibilityStatus in setOf(
                         PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UPGRADE_REQUIRED,
                         PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UNSUPPORTED_NEWER,
@@ -420,6 +428,7 @@ fun PoolOpsMonitorHost(
                     val shouldShowReadinessBanner = isCriticalReadiness ||
                         readiness.daemonVersionSkew ||
                         readiness.warningMessage.isNotBlank() ||
+                        readiness.detail.isNotBlank() ||
                         readiness.headline.isNotBlank()
                     if (shouldShowReadinessBanner) {
                         val accent = when {
@@ -432,8 +441,8 @@ fun PoolOpsMonitorHost(
                             else " • Consensus height #${String.format(Locale.US, "%,d", readiness.consensusForkHeight)} active"
                         }.orEmpty()
                         val titlePrefix = readiness.statusLabel.ifBlank {
-                            if (isCriticalReadiness) "Core v$cleanTargetVer Action Required"
-                            else "Core v$cleanTargetVer Ready"
+                            if (isCriticalReadiness) "Core v$cleanRecommendedVer Action Required"
+                            else "Core v1.5.x Ready"
                         }
                         Column(
                             modifier = Modifier
@@ -475,6 +484,12 @@ fun PoolOpsMonitorHost(
                                 } else if (readiness.daemonVersionSkew) {
                                     add("Daemon version skew")
                                 }
+                                if ((readiness.daemonVersionSkew || readiness.daemonVersionSkewCritical) &&
+                                    readiness.nodeDaemonVersion.isNotBlank() &&
+                                    readiness.walletDaemonVersion.isNotBlank()
+                                ) {
+                                    add("node ${readiness.nodeDaemonVersion} / wallet ${readiness.walletDaemonVersion}")
+                                }
                             }.joinToString(" • ")
                             if (rangeAndFlags.isNotBlank()) {
                                 Text(
@@ -486,16 +501,20 @@ fun PoolOpsMonitorHost(
                                     modifier = Modifier.testTag("poolops_core_readiness_range")
                                 )
                             }
-                            val detailMsg = readiness.warningMessage.ifBlank {
+                            val nonDuplicateWarning = readiness.warningMessage
+                                .ifBlank { readiness.detail }
+                                .takeIf { it.isNotBlank() && !it.equals(readiness.headline, ignoreCase = true) }
+                                .orEmpty()
+                            val detailMsg = nonDuplicateWarning.ifBlank {
                                 when {
                                     readiness.requiresPoolOpsUpdate ->
-                                        "Update ML-PoolOps Desktop to support this Mintlayer Core release (supported range: ${readiness.supportedCoreRange.ifBlank { "Core v$cleanTargetVer" }})."
+                                        "Update ML-PoolOps Desktop to support this Mintlayer Core release (supported range: ${readiness.supportedCoreRange.ifBlank { "Core v$cleanRecommendedVer" }})."
                                     readiness.daemonVersionSkewCritical ->
                                         "node-daemon and wallet-rpc-daemon versions are mismatched across a critical boundary. Update both binaries together."
                                     readiness.compatibilityStatus == PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_PRERELEASE_BLOCKED ->
-                                        "Pre-release Mintlayer Core builds are blocked on Mainnet. Install a stable Core v$cleanTargetVer release."
+                                        "Pre-release Mintlayer Core builds are blocked on Mainnet. Install a stable Core v$cleanRecommendedVer release."
                                     readiness.upgradeRequired ->
-                                        "Upgrade node daemon to Mintlayer Core v$cleanTargetVer before Mainnet block #${String.format(Locale.US, "%,d", readiness.consensusForkHeight)}."
+                                        "Upgrade node daemon to Mintlayer Core v$cleanRecommendedVer before Mainnet block #${String.format(Locale.US, "%,d", readiness.consensusForkHeight)}."
                                     else -> ""
                                 }
                             }
@@ -504,7 +523,8 @@ fun PoolOpsMonitorHost(
                                     text = detailMsg,
                                     color = TextSecondary,
                                     fontSize = 11.sp,
-                                    softWrap = true
+                                    softWrap = true,
+                                    modifier = Modifier.testTag("poolops_core_readiness_detail")
                                 )
                             }
                         }
@@ -696,7 +716,7 @@ fun PoolOpsMonitorHost(
             onDismiss = {
                 showPairingDialog = false
             },
-            onConfirmPair = { baseUrl, token, nodeId, label, fp, allowPrivateHttp ->
+            onConfirmPair = { baseUrl, token, nodeId, label, fp ->
                 if (isManualPairBusy) return@PoolOpsPairingDialog
                 isManualPairBusy = true
                 viewModel.pairPoolOpsManual(
@@ -704,8 +724,7 @@ fun PoolOpsMonitorHost(
                     bearerToken = token,
                     nodeId = nodeId,
                     label = label,
-                    certFingerprintSha256 = fp,
-                    allowPrivateHttp = allowPrivateHttp
+                    certFingerprintSha256 = fp
                 ) { res ->
                     isManualPairBusy = false
                     res.onSuccess { paired ->
@@ -815,9 +834,19 @@ fun PoolOpsMonitorHost(
     }
 
     if (showDisconnectConfirm && config != null) {
+        val activeNodeLabel = config!!.label
         AlertDialog(
-            onDismissRequest = { showDisconnectConfirm = false },
-            properties = DialogProperties(securePolicy = LocalSecureDialogPolicy.current),
+            onDismissRequest = {
+                if (!isDisconnecting) {
+                    showDisconnectConfirm = false
+                    disconnectAuthError = null
+                }
+            },
+            properties = DialogProperties(
+                securePolicy = LocalSecureDialogPolicy.current,
+                dismissOnBackPress = !isDisconnecting,
+                dismissOnClickOutside = !isDisconnecting
+            ),
             containerColor = SurfaceDark,
             title = {
                 Text(
@@ -829,27 +858,71 @@ fun PoolOpsMonitorHost(
                 )
             },
             text = {
-                Text(
-                    text = "Remove the encrypted companion token for \"${config!!.label}\" from this phone? Your saved addresses and standalone Mainnet staking features stay untouched.",
-                    color = TextSecondary,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.disconnectPoolOps()
-                        showDisconnectConfirm = false
-                        Toast.makeText(context, "Disconnected ML PoolOps node", Toast.LENGTH_SHORT).show()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = FieryRed, contentColor = TextPrimary)
-                ) {
-                    Text("Disconnect", fontWeight = FontWeight.Bold)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Remove the encrypted companion token and TLS certificate pin for \"$activeNodeLabel\" from this phone? You will need to re-pair via QR or pairing code from ML-PoolOps Desktop to reconnect. Your saved addresses and non-custodial wallets stay untouched.",
+                        color = TextSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp
+                    )
+                    disconnectAuthError?.let { err ->
+                        Text(
+                            text = err,
+                            color = FieryRed,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    HoldToConfirmButton(
+                        text = "HOLD TO DISCONNECT NODE",
+                        holdingText = "KEEP HOLDING TO UNPAIR…",
+                        busyText = "DISCONNECTING…",
+                        holdDurationMs = AccidentalTapGuardDefaults.STANDARD_HOLD_DURATION_MS,
+                        enabled = !isDisconnecting,
+                        isBusy = isDisconnecting,
+                        containerColor = FieryRed,
+                        contentColor = TextPrimary,
+                        leadingIcon = Icons.Default.LinkOff,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("poolops_confirm_disconnect_btn"),
+                        onConfirmed = {
+                            if (isDisconnecting) return@HoldToConfirmButton
+                            disconnectAuthError = null
+                            val performDisconnect = {
+                                viewModel.disconnectPoolOps()
+                                isDisconnecting = false
+                                showDisconnectConfirm = false
+                                Toast.makeText(context, "Disconnected ML PoolOps node", Toast.LENGTH_SHORT).show()
+                            }
+                            if (BiometricAuthHelper.isDeviceCredentialConfigured(context)) {
+                                isDisconnecting = true
+                                InAppAuthPromptGuard.authenticateGuarded(
+                                    context = context,
+                                    title = "Disconnect ML PoolOps Node",
+                                    subtitle = "Confirm identity to remove companion credentials for \"$activeNodeLabel\"",
+                                    onSuccess = { performDisconnect() },
+                                    onError = { err ->
+                                        isDisconnecting = false
+                                        disconnectAuthError = err
+                                    }
+                                )
+                            } else {
+                                performDisconnect()
+                            }
+                        }
+                    )
                 }
             },
+            confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { showDisconnectConfirm = false }) {
+                TextButton(
+                    enabled = !isDisconnecting,
+                    onClick = {
+                        showDisconnectConfirm = false
+                        disconnectAuthError = null
+                    }
+                ) {
                     Text("Cancel", color = TextMuted)
                 }
             }
@@ -882,7 +955,7 @@ fun PoolOpsGlobalDialogsHost(
             onDismiss = {
                 viewModel.clearPendingPoolOpsPairUri()
             },
-            onConfirmPair = { baseUrl, token, nodeId, label, fp, allowPrivateHttp ->
+            onConfirmPair = { baseUrl, token, nodeId, label, fp ->
                 if (isManualPairBusy) return@PoolOpsPairingDialog
                 isManualPairBusy = true
                 viewModel.pairPoolOpsManual(
@@ -890,8 +963,7 @@ fun PoolOpsGlobalDialogsHost(
                     bearerToken = token,
                     nodeId = nodeId,
                     label = label,
-                    certFingerprintSha256 = fp,
-                    allowPrivateHttp = allowPrivateHttp
+                    certFingerprintSha256 = fp
                 ) { res ->
                     isManualPairBusy = false
                     res.onSuccess { paired ->
@@ -1178,6 +1250,11 @@ internal fun ColdDecommissionReturnDialog(
     }
     val decoded = decodedResult?.getOrNull()
     val decodeError = decodedResult?.exceptionOrNull()?.message
+    var permanentDecommConfirmed by remember(request, decoded?.txId) { mutableStateOf(false) }
+    val isDecodeArmed = rememberTransitionArmGuard(
+        stepKey = decoded?.txId ?: activeRequest.unsignedHex,
+        cooldownMs = AccidentalTapGuardDefaults.DEFAULT_TRANSITION_ARM_COOLDOWN_MS
+    )
 
     val ownedColdLowerSet = remember(coldVaultAddress, coldVaultOwnedAddresses) {
         (coldVaultOwnedAddresses + coldVaultAddress)
@@ -1637,6 +1714,51 @@ internal fun ColdDecommissionReturnDialog(
                     }
                 }
 
+                // Mandatory irreversible pool-decommission acknowledgment before any sign/broadcast action
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(FieryRed.copy(alpha = 0.12f))
+                        .border(
+                            1.dp,
+                            if (permanentDecommConfirmed) WhaleGold else FieryRed.copy(alpha = 0.75f),
+                            RoundedCornerShape(8.dp)
+                        )
+                        .clickable(enabled = !isSubmitting) {
+                            permanentDecommConfirmed = !permanentDecommConfirmed
+                        }
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "IRREVERSIBLE POOL DECOMMISSION",
+                        color = FieryRed,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 10.5.sp
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = permanentDecommConfirmed,
+                            onCheckedChange = { if (!isSubmitting) permanentDecommConfirmed = it },
+                            enabled = !isSubmitting,
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = WhaleGold,
+                                uncheckedColor = TextSecondary,
+                                checkmarkColor = OnAccentPrimary
+                            ),
+                            modifier = Modifier.testTag("cold_decomm_permanent_ack_checkbox")
+                        )
+                        Text(
+                            text = "I understand decommissioning this pool is PERMANENT (cannot be undone) and locks the returned pledge for ~7,200 blocks.",
+                            color = TextPrimary,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+                }
+
                 // Primary In-App Cold Vault Signing Path
                 if (coldVaultAddress.isNotBlank()) {
                     Row(
@@ -1662,10 +1784,27 @@ internal fun ColdDecommissionReturnDialog(
                         )
                     }
 
-                    val canSignColdDecomm = !isSubmitting && isFullySafeToSign && (!isExternalUntrustedOrigin || externalOriginConfirmed)
-                    Button(
-                        onClick = {
-                            if (!canSignColdDecomm) return@Button
+                    val canSignColdDecomm = !isSubmitting &&
+                        isFullySafeToSign &&
+                        permanentDecommConfirmed &&
+                        (!isExternalUntrustedOrigin || externalOriginConfirmed)
+                    HoldToConfirmButton(
+                        text = if (directMainnetMode) "HOLD TO SIGN & BROADCAST" else "HOLD TO SIGN & RETURN TO POOLOPS",
+                        holdingText = "KEEP HOLDING TO DECOMMISSION…",
+                        armingText = "REVIEW DECODED TX…",
+                        busyText = "SIGNING & BROADCASTING…",
+                        holdDurationMs = AccidentalTapGuardDefaults.CRITICAL_HOLD_DURATION_MS,
+                        enabled = canSignColdDecomm,
+                        armed = isDecodeArmed,
+                        isBusy = isSubmitting,
+                        containerColor = WhaleGold,
+                        contentColor = OnAccentPrimary,
+                        leadingIcon = Icons.Default.Lock,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("cold_decomm_sign_with_vault_btn"),
+                        onConfirmed = {
+                            if (!canSignColdDecomm) return@HoldToConfirmButton
                             // P0-1: Anchor outputAddress strictly to this phone's verified Cold Decommission Vault address.
                             val updatedReq = activeRequest.copy(
                                 poolId = expectedPoolId,
@@ -1699,36 +1838,8 @@ internal fun ColdDecommissionReturnDialog(
                                     Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
                                 }
                             )
-                        },
-                        enabled = canSignColdDecomm,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = WhaleGold,
-                            contentColor = OnAccentPrimary
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 44.dp)
-                            .testTag("cold_decomm_sign_with_vault_btn")
-                    ) {
-                        if (isSubmitting) {
-                            CircularProgressIndicator(
-                                color = OnAccentPrimary,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("SIGNING & BROADCASTING…", fontWeight = FontWeight.Black, fontSize = 11.5.sp)
-                        } else {
-                            Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (directMainnetMode) "SIGN WITH COLD VAULT & BROADCAST" else "SIGN WITH COLD VAULT & RETURN TO POOLOPS",
-                                fontFamily = RobotoMonoFontFamily,
-                                fontWeight = FontWeight.Black,
-                                fontSize = 11.sp
-                            )
                         }
-                    }
+                    )
                 }
 
                 // Collapsible Manual External Hardware / Air-Gapped Signer Fallback
@@ -1790,12 +1901,12 @@ internal fun ColdDecommissionReturnDialog(
                             modifier = Modifier.testTag("cold_decomm_manual_error")
                         )
                     }
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         TextButton(
+                            enabled = !isSubmitting,
                             onClick = {
                                 val clip = safeReadClipboardText(context)
                                 if (!clip.isNullOrBlank()) {
@@ -1809,11 +1920,26 @@ internal fun ColdDecommissionReturnDialog(
                             Text("Paste Signed Hex", color = NeonCyan, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
                         }
                         val canManualBroadcast = !isSubmitting &&
+                            permanentDecommConfirmed &&
                             signedHexInput.trim().length >= 20 &&
                             (!isExternalUntrustedOrigin || externalOriginConfirmed)
-                        Button(
-                            onClick = {
-                                if (!canManualBroadcast) return@Button
+                        HoldToConfirmButton(
+                            text = "HOLD TO BROADCAST MANUAL HEX",
+                            holdingText = "KEEP HOLDING TO BROADCAST…",
+                            armingText = "REVIEW SIGNED HEX…",
+                            busyText = "BROADCASTING…",
+                            holdDurationMs = AccidentalTapGuardDefaults.CRITICAL_HOLD_DURATION_MS,
+                            enabled = canManualBroadcast,
+                            armed = isDecodeArmed,
+                            isBusy = isSubmitting,
+                            containerColor = MintlayerGreen,
+                            contentColor = OnAccentPrimary,
+                            leadingIcon = Icons.Default.Lock,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("cold_decomm_broadcast_manual_btn"),
+                            onConfirmed = {
+                                if (!canManualBroadcast) return@HoldToConfirmButton
                                 val trimmedSignedHex = signedHexInput.trim()
                                 manualBroadcastError = null
                                 isSubmitting = true
@@ -1858,13 +1984,8 @@ internal fun ColdDecommissionReturnDialog(
                                         }
                                     )
                                 }
-                            },
-                            enabled = canManualBroadcast,
-                            colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentPrimary),
-                            modifier = Modifier.testTag("cold_decomm_broadcast_manual_btn")
-                        ) {
-                            Text("Broadcast Manual Hex", fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
-                        }
+                            }
+                        )
                     }
                 }
             }
@@ -2026,8 +2147,7 @@ internal fun PoolOpsPairingDialog(
         token: String,
         nodeId: String,
         label: String,
-        certFingerprint: String,
-        allowPrivateHttp: Boolean
+        certFingerprint: String
     ) -> Unit,
     onConfirmCodePair: (
         baseUrl: String,
@@ -2140,8 +2260,7 @@ internal fun PoolOpsPairingDialog(
     val pairingPolicyResult = remember(effectiveUrl, effectiveCertFp) {
         if (effectiveUrl.isBlank()) null else PoolOpsTransportGuard.validatePairingConfig(
             baseUrl = effectiveUrl,
-            certFingerprintSha256 = effectiveCertFp,
-            allowPrivateHttp = false
+            certFingerprintSha256 = effectiveCertFp
         )
     }
 
@@ -2583,7 +2702,7 @@ internal fun PoolOpsPairingDialog(
                     when (mode) {
                         PoolOpsPairMode.QR_OR_URI -> {
                             val p = parsedUriResult?.getOrNull() ?: return@Button
-                            onConfirmPair(p.baseUrl, p.token, p.nodeId, p.label, p.certFingerprintSha256, false)
+                            onConfirmPair(p.baseUrl, p.token, p.nodeId, p.label, p.certFingerprintSha256)
                         }
                         PoolOpsPairMode.WIFI_CODE -> {
                             isExchangingCode = true
@@ -2592,7 +2711,7 @@ internal fun PoolOpsPairingDialog(
                             }
                         }
                         PoolOpsPairMode.MANUAL -> {
-                            onConfirmPair(baseUrl, token, nodeId, label, certFp, false)
+                            onConfirmPair(baseUrl, token, nodeId, label, certFp)
                         }
                     }
                 },

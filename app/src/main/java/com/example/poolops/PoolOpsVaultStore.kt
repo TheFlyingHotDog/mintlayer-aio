@@ -52,7 +52,6 @@ class PoolOpsVaultStore internal constructor(
             label = prefs.getString(KEY_LABEL, nodeId).orEmpty().ifBlank { nodeId },
             baseUrl = baseUrl,
             certFingerprintSha256 = prefs.getString(KEY_CERT_FP, "").orEmpty(),
-            allowPrivateHttp = prefs.getBoolean(KEY_ALLOW_PRIVATE_HTTP, false),
             pairedAtMs = prefs.getLong(KEY_PAIRED_AT_MS, 0L)
         )
     }
@@ -64,23 +63,20 @@ class PoolOpsVaultStore internal constructor(
         }
         val (normalizedBaseUrl, normalizedPin) = PoolOpsTransportGuard.validatePairingConfig(
             baseUrl = config.baseUrl,
-            certFingerprintSha256 = config.certFingerprintSha256,
-            allowPrivateHttp = false
+            certFingerprintSha256 = config.certFingerprintSha256
         ).getOrElse { err -> return Result.failure(err) }
         runCatching {
             val normalized = config.copy(
                 nodeId = config.nodeId.trim(),
                 label = config.label.trim().ifBlank { config.nodeId.trim() },
                 baseUrl = normalizedBaseUrl,
-                certFingerprintSha256 = normalizedPin,
-                allowPrivateHttp = false
+                certFingerprintSha256 = normalizedPin
             )
             val plainBytes = cleanToken.toByteArray(Charsets.UTF_8)
             val aad = buildTokenAadV3(
                 nodeId = normalized.nodeId,
                 baseUrl = normalized.baseUrl,
-                certFp = normalized.certFingerprintSha256,
-                allowPrivateHttp = normalized.allowPrivateHttp
+                certFp = normalized.certFingerprintSha256
             )
             val (iv, ct) = try {
                 encrypt(plainBytes, aad)
@@ -93,7 +89,7 @@ class PoolOpsVaultStore internal constructor(
                 .putString(KEY_LABEL, normalized.label)
                 .putString(KEY_BASE_URL, normalized.baseUrl)
                 .putString(KEY_CERT_FP, normalized.certFingerprintSha256)
-                .putBoolean(KEY_ALLOW_PRIVATE_HTTP, normalized.allowPrivateHttp)
+                .remove(LEGACY_KEY_ALLOW_PRIVATE_HTTP)
                 .putLong(KEY_PAIRED_AT_MS, normalized.pairedAtMs)
                 .putString(KEY_TOKEN_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
                 .putString(KEY_TOKEN_CT, Base64.encodeToString(ct, Base64.NO_WRAP))
@@ -110,14 +106,12 @@ class PoolOpsVaultStore internal constructor(
         val nodeId = prefs.getString(KEY_NODE_ID, null)?.trim().orEmpty()
         val baseUrl = prefs.getString(KEY_BASE_URL, null)?.trim().orEmpty()
         val certFp = prefs.getString(KEY_CERT_FP, null)?.trim().orEmpty()
-        val allowPrivateHttp = prefs.getBoolean(KEY_ALLOW_PRIVATE_HTTP, false)
         runCatching {
             val aad = when {
                 aadVersion >= CURRENT_AAD_VERSION -> buildTokenAadV3(
                     nodeId = nodeId,
                     baseUrl = baseUrl,
-                    certFp = certFp,
-                    allowPrivateHttp = allowPrivateHttp
+                    certFp = certFp
                 )
                 aadVersion == 2 -> buildTokenAadV2(nodeId)
                 else -> null
@@ -145,7 +139,7 @@ class PoolOpsVaultStore internal constructor(
             .remove(KEY_LABEL)
             .remove(KEY_BASE_URL)
             .remove(KEY_CERT_FP)
-            .remove(KEY_ALLOW_PRIVATE_HTTP)
+            .remove(LEGACY_KEY_ALLOW_PRIVATE_HTTP)
             .remove(KEY_PAIRED_AT_MS)
             .remove(KEY_TOKEN_IV)
             .remove(KEY_TOKEN_CT)
@@ -214,10 +208,10 @@ class PoolOpsVaultStore internal constructor(
     private fun buildTokenAadV3(
         nodeId: String,
         baseUrl: String,
-        certFp: String,
-        allowPrivateHttp: Boolean
+        certFp: String
     ): ByteArray {
-        return "poolops_v3:${nodeId.trim()}|${baseUrl.trim()}|${certFp.trim().lowercase(Locale.US)}|$allowPrivateHttp"
+        // Preserve literal "|false" suffix for backward compatibility with existing AES-GCM v3 paired tokens.
+        return "poolops_v3:${nodeId.trim()}|${baseUrl.trim()}|${certFp.trim().lowercase(Locale.US)}|false"
             .toByteArray(Charsets.UTF_8)
     }
 
@@ -305,7 +299,7 @@ class PoolOpsVaultStore internal constructor(
         private const val KEY_LABEL = "label"
         private const val KEY_BASE_URL = "base_url"
         private const val KEY_CERT_FP = "cert_fp"
-        private const val KEY_ALLOW_PRIVATE_HTTP = "allow_private_http"
+        private const val LEGACY_KEY_ALLOW_PRIVATE_HTTP = "allow_private_http"
         private const val KEY_PAIRED_AT_MS = "paired_at_ms"
         private const val KEY_TOKEN_IV = "token_iv"
         private const val KEY_TOKEN_CT = "token_ct"

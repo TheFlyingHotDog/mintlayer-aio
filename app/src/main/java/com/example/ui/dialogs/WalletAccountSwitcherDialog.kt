@@ -51,6 +51,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import com.example.ui.components.AccidentalTapGuardDefaults
+import com.example.ui.components.DestructiveTypedConfirmDialog
 import com.example.ui.components.InAppAuthPromptGuard
 import com.example.ui.components.LocalSecureDialogPolicy
 import com.example.ui.theme.BorderSubtle
@@ -85,6 +87,7 @@ fun WalletAccountSwitcherDialog(
     var renameInput by remember { mutableStateOf("") }
     var confirmingRemove by remember { mutableStateOf<NonCustodialVaultProfile?>(null) }
     var removeAuthError by remember { mutableStateOf<String?>(null) }
+    var isRemoving by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -175,35 +178,41 @@ fun WalletAccountSwitcherDialog(
                                     softWrap = true
                                 )
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 IconButton(
                                     onClick = {
                                         renamingAccount = account
                                         renameInput = account.walletName
                                     },
                                     modifier = Modifier
-                                        .size(34.dp)
+                                        .size(44.dp)
                                         .testTag("rename_account_btn_${account.accountId}")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Edit,
                                         contentDescription = "Rename account",
                                         tint = NeonCyan,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                                 if (accounts.size > 1) {
                                     IconButton(
-                                        onClick = { confirmingRemove = account },
+                                        onClick = {
+                                            removeAuthError = null
+                                            confirmingRemove = account
+                                        },
                                         modifier = Modifier
-                                            .size(34.dp)
+                                            .size(44.dp)
                                             .testTag("remove_account_btn_${account.accountId}")
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Delete,
                                             contentDescription = "Remove account",
                                             tint = FieryRed,
-                                            modifier = Modifier.size(16.dp)
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
@@ -351,70 +360,46 @@ fun WalletAccountSwitcherDialog(
 
     if (confirmingRemove != null) {
         val target = confirmingRemove!!
-        AlertDialog(
-            onDismissRequest = {
-                confirmingRemove = null
-                removeAuthError = null
+        DestructiveTypedConfirmDialog(
+            title = "REMOVE WALLET ACCOUNT?",
+            warningBody = "Remove \"${target.walletName}\" from this device's encrypted vault? If you have not written down its recovery phrase offline, its funds cannot be recovered. Your other ${accounts.size - 1} account(s) will remain untouched.",
+            extraRiskBanner = if (!target.backupVerified) {
+                "WARNING: Backup has NOT been verified for \"${target.walletName}\". Removing it without an offline seed backup risks permanent loss of funds."
+            } else {
+                null
             },
-            properties = DialogProperties(securePolicy = LocalSecureDialogPolicy.current),
-            containerColor = SurfaceDark,
-            title = {
-                Text(
-                    text = "REMOVE ACCOUNT?",
-                    color = FieryRed,
-                    fontFamily = RobotoMonoFontFamily,
-                    fontWeight = FontWeight.Black,
-                    fontSize = 15.sp
+            acknowledgeCheckboxText = "I have written down the recovery phrase for \"${target.walletName}\" offline.",
+            requiredKeyword = "REMOVE",
+            confirmButtonLabel = "HOLD TO REMOVE ACCOUNT",
+            holdDurationMs = AccidentalTapGuardDefaults.CRITICAL_HOLD_DURATION_MS,
+            isBusy = isRemoving,
+            errorMessage = removeAuthError,
+            confirmButtonTestTag = "switcher_confirm_remove_btn",
+            keywordInputTestTag = "switcher_remove_keyword_input",
+            checkboxTestTag = "switcher_remove_checkbox",
+            onConfirm = {
+                if (isRemoving) return@DestructiveTypedConfirmDialog
+                isRemoving = true
+                removeAuthError = null
+                InAppAuthPromptGuard.authenticateGuarded(
+                    context = context,
+                    title = "Remove Wallet Account",
+                    subtitle = "Confirm identity to remove \"${target.walletName}\" from this device",
+                    onSuccess = {
+                        isRemoving = false
+                        onRemoveAccount(target.accountId)
+                        confirmingRemove = null
+                    },
+                    onError = { err ->
+                        isRemoving = false
+                        removeAuthError = err
+                    }
                 )
             },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Remove \"${target.walletName}\" from this device? Make sure you have backed up its recovery phrase offline first. Your other accounts will remain untouched.",
-                        color = TextSecondary,
-                        fontSize = 13.5.sp,
-                        lineHeight = 19.sp
-                    )
-                    removeAuthError?.let { err ->
-                        Text(
-                            text = err,
-                            color = FieryRed,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        removeAuthError = null
-                        InAppAuthPromptGuard.authenticateGuarded(
-                            context = context,
-                            title = "Remove Wallet Account",
-                            subtitle = "Confirm identity to remove \"${target.walletName}\" from this device",
-                            onSuccess = {
-                                onRemoveAccount(target.accountId)
-                                confirmingRemove = null
-                            },
-                            onError = { err ->
-                                removeAuthError = err
-                            }
-                        )
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = FieryRed, contentColor = TextPrimary)
-                ) {
-                    Text("Remove", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        confirmingRemove = null
-                        removeAuthError = null
-                    }
-                ) {
-                    Text("Cancel", color = TextMuted)
+            onDismiss = {
+                if (!isRemoving) {
+                    confirmingRemove = null
+                    removeAuthError = null
                 }
             }
         )

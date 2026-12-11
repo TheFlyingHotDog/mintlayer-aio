@@ -583,7 +583,7 @@ class Wave1ColdDecommAndCompanionTest {
     }
 
     @Test
-    fun p1_11_vaultStoreV3Aad_detectsTamperingOfBaseUrlCertFpAndAllowPrivateHttp() {
+    fun p1_11_vaultStoreV3Aad_detectsTamperingOfBaseUrlAndCertFpAndPreservesLegacyV3Compatibility() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val vault = PoolOpsVaultStore(ctx, keyProvider = TestVaultKeyProviders.inMemoryPoolOpsKeyProvider())
         vault.clearPairing()
@@ -593,8 +593,7 @@ class Wave1ColdDecommAndCompanionTest {
             nodeId = "staker-01",
             label = "Home Staker",
             baseUrl = "https://192.168.1.50:3001",
-            certFingerprintSha256 = validPin,
-            allowPrivateHttp = false
+            certFingerprintSha256 = validPin
         )
         vault.savePairing(cfg, "mlpo_live_secret_token").getOrThrow()
         assertEquals("mlpo_live_secret_token", vault.loadDecryptedToken())
@@ -613,15 +612,14 @@ class Wave1ColdDecommAndCompanionTest {
         prefs.edit().putString("cert_fp", validPin).commit()
         assertEquals("mlpo_live_secret_token", vault.loadDecryptedToken())
 
-        // 3) Tamper allow_private_http -> decrypt MUST fail closed
+        // 3) Legacy allow_private_http pref is ignored/purged while v3 AAD literal "|false" keeps decrypting
+        assertFalse("savePairing must not persist removed allow_private_http key", prefs.contains("allow_private_http"))
         prefs.edit().putBoolean("allow_private_http", true).commit()
-        assertNull("Tampered allow_private_http must fail v3 AAD", vault.loadDecryptedToken())
-        prefs.edit().putBoolean("allow_private_http", false).commit()
-        assertEquals("mlpo_live_secret_token", vault.loadDecryptedToken())
+        assertEquals("Literal |false v3 AAD remains unaffected by stale pref key", "mlpo_live_secret_token", vault.loadDecryptedToken())
 
         // 4) Refuses saving cleartext HTTP or unpinned LAN HTTPS
         assertTrue(
-            vault.savePairing(cfg.copy(baseUrl = "http://192.168.1.50:3001", allowPrivateHttp = true), "tok").isFailure
+            vault.savePairing(cfg.copy(baseUrl = "http://192.168.1.50:3001"), "tok").isFailure
         )
         assertTrue(
             vault.savePairing(cfg.copy(certFingerprintSha256 = ""), "tok").isFailure

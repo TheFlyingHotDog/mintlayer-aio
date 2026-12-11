@@ -255,7 +255,7 @@ class Wave3UiSecurityAndWidgetTest {
                     initialPairingUri = "mintlayeraio://pair-poolops?v=1&base_url=https://staker.tailnet.ts.net&token=mlpo_live_1234567890&node_id=home-01&label=Home",
                     isExternalUntrustedOrigin = true,
                     onDismiss = {},
-                    onConfirmPair = { _, _, _, _, _, _ -> },
+                    onConfirmPair = { _, _, _, _, _ -> },
                     onConfirmCodePair = { _, _, _, _ -> }
                 )
             }

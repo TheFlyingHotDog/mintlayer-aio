@@ -253,8 +253,8 @@ class MintlayerRepository(
     private val client: OkHttpClient = httpClientOverride ?: SharedNetworkPool.baseHttpClient.newBuilder()
         .connectionSpecs(SharedNetworkPool.tlsOnlyConnectionSpecs)
         .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .callTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .callTimeout(35, TimeUnit.SECONDS)
         .build()
 
     // Isolated HTTP client for background telemetry sweeps so /chain/tip & /order polling
@@ -5992,7 +5992,7 @@ class MintlayerRepository(
 
             val resolvedData = if (existingCache != null &&
                 (now - existingCache.timestampMs) < adaptiveCacheTtlMs &&
-                (existingCache.isAuthoritativeLiveScan || existingCache.hasMeaningfulOnChainData() || lockedNonZero == null)
+                (existingCache.isAuthoritativeLiveScan || existingCache.hasMeaningfulOnChainData())
             ) {
                 existingCache
             } else if (!autoStartSimulation && httpClientOverride == null) {
@@ -8646,7 +8646,7 @@ class MintlayerRepository(
                     }
                 }
                 anyTruncatedListing ->
-                    "Large address: Mintlayer Core v1.5.0 API capped listing at 1,000 items (truncated=true); summary balances preserved."
+                    "Large address: Mintlayer Core v1.5+ API capped listing at 1,000 items (truncated=true); summary balances preserved."
                 else -> null
             }
 
@@ -9387,10 +9387,9 @@ class MintlayerRepository(
     }
 
     /**
-     * Parses `GET /api/v2/pool/{poolId}/delegations` payloads across all Mintlayer API v2 shapes:
+     * Parses `GET /api/v2/pool/{poolId}/delegations` payloads across Mintlayer Core v1.5+ API v2 shapes:
      *  - Bare JSON array `[...]` (<= 1,000 rows)
-     *  - Core v1.5.0 capped object `{ "items": [...], "truncated": true }` (> 1,000 rows)
-     *  - Legacy map `{ "mdelg1...": { ... } }`
+     *  - Capped object `{ "items": [...], "truncated": true }` (> 1,000 rows)
      * Returns `(delegators, isTruncated)` or `null` if the payload is blank/malformed.
      */
     internal fun parsePoolDelegationsPayload(
@@ -9402,67 +9401,35 @@ class MintlayerRepository(
         if (trimmed.isEmpty()) return null
         val denom = totalStakedMl.coerceAtLeast(1.0)
         val parsedListing = MintlayerApiV2Client.parsePossiblyTruncatedJsonArray(trimmed, "delegations", "data")
-        if (parsedListing != null) {
-            val arr = parsedListing.items
-            val items = mutableListOf<PoolDelegatorItem>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val dlgId = obj.optString("delegation_id", "").trim()
-                val bal = parseApiAmount(obj.optJSONObject("balance"))
-                    ?: parseFlexibleDelegationBalance(obj)
-                    ?: 0.0
-                val spendDest = obj.optString("spend_destination", "")
-                    .ifBlank { obj.optString("destination", "") }
-                    .trim()
-                if (dlgId.isNotBlank() && (bal > 0.0 || isDecommissioned)) {
-                    items.add(
-                        PoolDelegatorItem(
-                            delegationId = dlgId,
-                            spendDestination = spendDest,
-                            stakedAmountMl = bal,
-                            poolSharePercent = ((bal / denom) * 100.0).coerceIn(0.0, 100.0)
-                        )
+            ?: return null
+        val arr = parsedListing.items
+        val items = mutableListOf<PoolDelegatorItem>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val dlgId = obj.optString("delegation_id", "").trim()
+            val bal = parseApiAmount(obj.optJSONObject("balance"))
+                ?: parseFlexibleDelegationBalance(obj)
+                ?: 0.0
+            val spendDest = obj.optString("spend_destination", "")
+                .ifBlank { obj.optString("destination", "") }
+                .trim()
+            if (dlgId.isNotBlank() && (bal > 0.0 || isDecommissioned)) {
+                items.add(
+                    PoolDelegatorItem(
+                        delegationId = dlgId,
+                        spendDestination = spendDest,
+                        stakedAmountMl = bal,
+                        poolSharePercent = ((bal / denom) * 100.0).coerceIn(0.0, 100.0)
                     )
-                }
+                )
             }
-            return items.sortedByDescending { it.stakedAmountMl } to parsedListing.isTruncated
         }
-        if (trimmed.startsWith("{")) {
-            return runCatching {
-                val mapObj = JSONObject(trimmed)
-                val items = mutableListOf<PoolDelegatorItem>()
-                val keys = mapObj.keys()
-                while (keys.hasNext()) {
-                    val key = keys.next()
-                    val sub = mapObj.optJSONObject(key)
-                    val dlgId = sub?.optString("delegation_id", key)?.ifBlank { key } ?: key
-                    val bal = parseApiAmount(sub?.optJSONObject("balance"))
-                        ?: parseFlexibleDelegationBalance(sub)
-                        ?: 0.0
-                    val spendDest = sub?.optString("spend_destination", "")
-                        ?.ifBlank { sub.optString("destination", "") }
-                        ?.trim()
-                        .orEmpty()
-                    if (dlgId.startsWith("mdelg1", ignoreCase = true) && (bal > 0.0 || isDecommissioned)) {
-                        items.add(
-                            PoolDelegatorItem(
-                                delegationId = dlgId,
-                                spendDestination = spendDest,
-                                stakedAmountMl = bal,
-                                poolSharePercent = ((bal / denom) * 100.0).coerceIn(0.0, 100.0)
-                            )
-                        )
-                    }
-                }
-                items.sortedByDescending { it.stakedAmountMl } to mapObj.optBoolean("truncated", false)
-            }.getOrNull()
-        }
-        return null
+        return items.sortedByDescending { it.stakedAmountMl } to parsedListing.isTruncated
     }
 
     /**
      * Queries real delegators from GET /api/v2/pool/{poolId}/delegations.
-     * Supports both plain JSON arrays and Mintlayer Core v1.5.0 `{ "items": [...], "truncated": true }` responses.
+     * Supports both plain JSON arrays and Mintlayer Core v1.5+ `{ "items": [...], "truncated": true }` responses.
      * Zero fake fallback delegators are ever synthesized—if a pool has 0 delegators, returns emptyList().
      */
     suspend fun fetchPoolDelegators(pool: StakingPoolLeaderboardEntry): List<PoolDelegatorItem> = withContext(Dispatchers.IO) {
@@ -9490,22 +9457,6 @@ class MintlayerRepository(
                 }
             } else if (listingStatus == 404) {
                 succeeded = true
-            } else if (listingStatus == 200 || listingStatus == 400) {
-                // Fallback for legacy map-shaped payloads `{ "mdelg1...": { ... } }` or synthetic test pool IDs
-                val rawRes = telemetryApiV2Client.fetchRawEndpointWithRetry("pool", pool.poolId.trim(), "delegations")
-                if (rawRes.isSuccess) {
-                    val parsed = parsePoolDelegationsPayload(
-                        body = rawRes.body,
-                        totalStakedMl = pool.totalStakedMl,
-                        isDecommissioned = pool.isDecommissioned
-                    )
-                    if (parsed != null) {
-                        resolved = parsed.first
-                        succeeded = true
-                    }
-                } else if (rawRes.httpStatus == 404) {
-                    succeeded = true
-                }
             }
         } catch (ce: CancellationException) {
             throw ce

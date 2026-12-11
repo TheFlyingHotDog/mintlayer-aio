@@ -25,6 +25,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Dns
 import okhttp3.HttpUrl
@@ -111,6 +113,8 @@ class MintlayerApiV2Client(
     private val tokenMetadataCache = BoundedLruMap<String, Mls01TokenMetadata>(maxEntries = 256)
     private val resolvedLogoCache = BoundedLruMap<String, String>(maxEntries = 256)
     private val confirmedTxDetailCache = BoundedLruMap<String, String>(maxEntries = 300)
+    // Cap concurrent blocking HTTP calls across parallel HD scans so burst waves stay below Core/Cloudflare 429 limits.
+    private val inFlightApiSemaphore = Semaphore(permits = 8)
 
     private data class HttpPayload(
         val httpStatus: Int,
@@ -136,7 +140,8 @@ class MintlayerApiV2Client(
         val succeeded: Boolean,
         val parsedUtxos: List<MintlayerParsedUtxo> = emptyList(),
         val allCarryExplicitOutpoints: Boolean = false,
-        val isTruncated: Boolean = false
+        val isTruncated: Boolean = false,
+        val errorDetail: String? = null
     ) {
         val coinUtxos: List<MintlayerParsedUtxo>
             get() = parsedUtxos.filter { !it.isTokenV1 && it.coinAtoms > BigInteger.ZERO }
@@ -739,8 +744,7 @@ class MintlayerApiV2Client(
             UtxoReconciliationStatus.TRANSIENT_INDEXER_ERROR
         }
         val cleanErr = rawErrorDetail?.trim().orEmpty()
-        val isCatchup = httpStatus == 503 &&
-            (cleanErr.contains("catchup", ignoreCase = true) || cleanErr.contains("CatchupInProgress", ignoreCase = true))
+        val isCatchup = httpStatus == 503 && isCatchupInProgressBody(cleanErr)
         val detail = when {
             httpStatus == 400 -> "Mintlayer API v2 rejected the address syntax (HTTP 400)."
             isCatchup -> "Mintlayer API v2 is catching up / rescanning storage (HTTP 503 CatchupInProgress)."
@@ -810,6 +814,9 @@ class MintlayerApiV2Client(
         }
         return false
     }
+
+    private fun isTransientEndpointFailure(httpStatus: Int): Boolean =
+        httpStatus == 0 || httpStatus == 408 || httpStatus == 429 || httpStatus >= 500
 
     private fun assembleReconciliationReport(
         address: String,
@@ -936,7 +943,7 @@ class MintlayerApiV2Client(
             }
 
             val truncDiag = if (anyUtxoTruncated || summary.isTxHistoryTruncated) {
-                "Mintlayer Core v1.5.0 API capped listing at 1,000 items (truncated=true); authoritative /address summary balances preserved."
+                "Mintlayer Core v1.5+ API capped listing at 1,000 items (truncated=true); authoritative /address summary balances preserved."
             } else {
                 null
             }
@@ -971,7 +978,16 @@ class MintlayerApiV2Client(
         }
 
         // Case 2: /spendable-utxos succeeded, /all-utxos unavailable -> verify liquid UTXOs & preserve summary locked
+        // Never mask a transient /all-utxos failure (429/503/408/0) on an active address as verified when
+        // locked balances, tokens, or tx history require /all-utxos reconciliation.
         if (spendable.succeeded) {
+            if (isTransientEndpointFailure(all.httpStatus) &&
+                (summary.lockedAtoms > BigInteger.ZERO ||
+                    summary.summaryTokens.isNotEmpty() ||
+                    summary.txHistoryIds.isNotEmpty())
+            ) {
+                return buildFailureOrRejectedReport(address, all.httpStatus, all.errorDetail)
+            }
             val spendableCoins = spendable.coinUtxos.filter {
                 !it.isHtlcContract() && matchesAddress(it, address)
             }
@@ -1019,7 +1035,7 @@ class MintlayerApiV2Client(
                 mls01Tokens = reconciledTokens,
                 transactionHistoryIds = summary.txHistoryIds,
                 diagnosticDetail = if (spendable.isTruncated || summary.isTxHistoryTruncated) {
-                    "Mintlayer Core v1.5.0 API capped listing at 1,000 items (truncated=true); authoritative /address summary balances preserved."
+                    "Mintlayer Core v1.5+ API capped listing at 1,000 items (truncated=true); authoritative /address summary balances preserved."
                 } else null,
                 isTransactionHistoryTruncated = summary.isTxHistoryTruncated,
                 isSpendableUtxosTruncated = spendable.isTruncated,
@@ -1027,7 +1043,12 @@ class MintlayerApiV2Client(
             )
         }
 
-        // Case 3: /address/{address} summary succeeded while UTXO array endpoints returned 404/unavailable
+        // Case 3: /address/{address} summary succeeded while UTXO array endpoints failed/unavailable.
+        // Never mask a transient /spendable-utxos failure (429/503/408/0) as SUMMARY_ONLY_VERIFIED (HTTP 200),
+        // which would cause WalletHdSyncEngine to treat the address as freshly verified with zero spendable UTXOs.
+        if (isTransientEndpointFailure(spendable.httpStatus)) {
+            return buildFailureOrRejectedReport(address, spendable.httpStatus, spendable.errorDetail)
+        }
         val enrichedFallbackTokens = summary.summaryTokens.map { tk ->
             val meta = resolveTokenMetadataBlocking(tk.tokenId, fetchLogo = false)
             tk.copy(
@@ -1048,7 +1069,7 @@ class MintlayerApiV2Client(
             mls01Tokens = enrichedFallbackTokens,
             transactionHistoryIds = summary.txHistoryIds,
             diagnosticDetail = if (summary.isTxHistoryTruncated) {
-                "Mintlayer Core v1.5.0 API capped transaction_history at 1,000 items (truncated=true)."
+                "Mintlayer Core v1.5+ API capped transaction_history at 1,000 items (truncated=true)."
             } else null,
             isTransactionHistoryTruncated = summary.isTxHistoryTruncated,
             isSpendableUtxosTruncated = spendable.isTruncated,
@@ -1178,14 +1199,14 @@ class MintlayerApiV2Client(
     private suspend fun fetchAddressSummarySuspend(address: String): RawAddressSummarySnapshot {
         val url = buildApiUrl("address", address)
             ?: return RawAddressSummarySnapshot(httpStatus = 400, succeeded = false)
-        val payload = executeGetWithRetry(url)
+        val payload = executeGetWithRetry(url, fastAbortOn503BodyMatch = ::isCatchupInProgressBody)
         return parseAddressSummaryPayload(payload)
     }
 
     private fun fetchAddressSummaryBlocking(address: String): RawAddressSummarySnapshot {
         val url = buildApiUrl("address", address)
             ?: return RawAddressSummarySnapshot(httpStatus = 400, succeeded = false)
-        val payload = executeGetBlocking(url)
+        val payload = executeGetBlocking(url, fastAbortOn503BodyMatch = ::isCatchupInProgressBody)
         return parseAddressSummaryPayload(payload)
     }
 
@@ -1268,7 +1289,7 @@ class MintlayerApiV2Client(
     ): RawUtxoEndpointSnapshot {
         val url = buildApiUrl("address", address, endpointSuffix)
             ?: return RawUtxoEndpointSnapshot(httpStatus = 400, succeeded = false)
-        val payload = executeGetWithRetry(url)
+        val payload = executeGetWithRetry(url, fastAbortOn503BodyMatch = ::isCatchupInProgressBody)
         return parseUtxoEndpointPayload(payload, defaultLocked)
     }
 
@@ -1279,7 +1300,7 @@ class MintlayerApiV2Client(
     ): RawUtxoEndpointSnapshot {
         val url = buildApiUrl("address", address, endpointSuffix)
             ?: return RawUtxoEndpointSnapshot(httpStatus = 400, succeeded = false)
-        val payload = executeGetBlocking(url)
+        val payload = executeGetBlocking(url, fastAbortOn503BodyMatch = ::isCatchupInProgressBody)
         return parseUtxoEndpointPayload(payload, defaultLocked)
     }
 
@@ -1288,7 +1309,11 @@ class MintlayerApiV2Client(
         defaultLocked: Boolean
     ): RawUtxoEndpointSnapshot {
         if (!payload.isSuccess) {
-            return RawUtxoEndpointSnapshot(httpStatus = payload.httpStatus, succeeded = false)
+            return RawUtxoEndpointSnapshot(
+                httpStatus = payload.httpStatus,
+                succeeded = false,
+                errorDetail = payload.body
+            )
         }
         return runCatching {
             val listing = parsePossiblyTruncatedJsonArray(payload.body, "utxos", "data")
@@ -1649,7 +1674,9 @@ class MintlayerApiV2Client(
         var lastBody: String? = null
         val totalAttempts = (config.maxRetries + 1).coerceAtLeast(1)
         for (attempt in 0 until totalAttempts) {
-            val payload = executeSingleCall(url, maxBodyBytes = maxBodyBytes)
+            val payload = inFlightApiSemaphore.withPermit {
+                executeSingleCallSuspend(url, maxBodyBytes = maxBodyBytes)
+            }
             lastStatus = payload.httpStatus
             lastBody = payload.body
             if (payload.httpStatus in 200..299 || isNonRetryableClientError(payload.httpStatus)) {
@@ -1667,6 +1694,7 @@ class MintlayerApiV2Client(
 
     private fun executeGetBlocking(
         url: HttpUrl,
+        fastAbortOn503BodyMatch: ((String?) -> Boolean)? = null,
         maxBodyBytes: Int = 2 * 1024 * 1024
     ): HttpPayload {
         if (!url.isHttps) return HttpPayload(httpStatus = 0, body = null)
@@ -1680,6 +1708,9 @@ class MintlayerApiV2Client(
             if (payload.httpStatus in 200..299 || isNonRetryableClientError(payload.httpStatus)) {
                 return payload
             }
+            if (payload.httpStatus == 503 && fastAbortOn503BodyMatch?.invoke(payload.body) == true) {
+                return payload
+            }
             if (attempt < totalAttempts - 1) {
                 try {
                     Thread.sleep(computeRetryDelayMs(payload, attempt))
@@ -1690,6 +1721,52 @@ class MintlayerApiV2Client(
             }
         }
         return HttpPayload(httpStatus = lastStatus, body = lastBody)
+    }
+
+    private suspend fun executeSingleCallSuspend(
+        url: HttpUrl,
+        maxBodyBytes: Int = 2 * 1024 * 1024
+    ): HttpPayload = withContext(Dispatchers.IO) {
+        if (!url.isHttps) return@withContext HttpPayload(httpStatus = 0, body = null)
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("User-Agent", "MintlayerSurveillance-ApiV2Client/2.0")
+            .build()
+        val call = client.newCall(req)
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                call.cancel()
+            }
+        }
+        try {
+            call.execute().use { resp ->
+                val retryAfterMs = resp.header("Retry-After")
+                    ?.trim()
+                    ?.toLongOrNull()
+                    ?.let { (it * 1_000L).coerceIn(500L, 12_000L) }
+                HttpPayload(
+                    httpStatus = resp.code,
+                    body = resp.body.readBoundedUtf8(maxBytes = maxBodyBytes),
+                    retryAfterMs = retryAfterMs
+                )
+            }
+        } catch (ce: CancellationException) {
+            call.cancel()
+            throw ce
+        } catch (_: IOException) {
+            if (!currentCoroutineContext().isActive) {
+                throw CancellationException("Mintlayer API v2 request cancelled")
+            }
+            HttpPayload(httpStatus = 0, body = null)
+        } catch (_: Exception) {
+            if (!currentCoroutineContext().isActive) {
+                throw CancellationException("Mintlayer API v2 request cancelled")
+            }
+            HttpPayload(httpStatus = 0, body = null)
+        } finally {
+            cancelHandle?.dispose()
+        }
     }
 
     private fun executeSingleCall(
@@ -2355,7 +2432,6 @@ class MintlayerApiV2Client(
         internal val DEFAULT_FALLBACK_FEERATE_ATOMS_PER_KB = BigInteger("100000000000") // 1.0 ML / KB
         private val MAX_SAFE_FEERATE_ATOMS_PER_KB = BigInteger("5000000000000") // 50.0 ML / KB hard safety ceiling
         const val MAX_LEGACY_PAGINATION_OFFSET = 1_000_000
-        const val CORE_V150_CONSENSUS_HEIGHT = 806_500L
         private const val MAX_SSE_EVENT_BYTES = 256 * 1024
         private const val MAX_SSE_DRAIN_CHARS_PER_LINE = MAX_SSE_EVENT_BYTES * 4
 
@@ -2440,6 +2516,23 @@ class MintlayerApiV2Client(
                                 if (arr != null) break
                             }
                         }
+                        // Defensive fallback: if a Core v1.5+ capped response wraps rows under another
+                        // array key alongside `"truncated"`, extract the sole JSONArray field cleanly.
+                        if (arr == null && root.has("truncated")) {
+                            var soleArray: JSONArray? = null
+                            var arrayFieldCount = 0
+                            val keys = root.keys()
+                            while (keys.hasNext()) {
+                                val candidate = root.optJSONArray(keys.next())
+                                if (candidate != null) {
+                                    soleArray = candidate
+                                    arrayFieldCount++
+                                }
+                            }
+                            if (arrayFieldCount == 1) {
+                                arr = soleArray
+                            }
+                        }
                         if (arr == null) return@runCatching null
                         ParsedApiListingResult(
                             items = arr,
@@ -2466,5 +2559,17 @@ class MintlayerApiV2Client(
 
         fun parseConfirmationsLong(json: JSONObject): Long =
             parseOptionalConfirmationsLong(json) ?: 0L
+
+        /**
+         * Matches Mintlayer Core v1.5+ secondary-index catch-up HTTP 503 error payloads, including
+         * the hyphenated `"Indexing catch-up in progress"` string emitted by `api-server/web-server/src/api/v2.rs`.
+         */
+        fun isCatchupInProgressBody(body: String?): Boolean {
+            val clean = body?.trim().orEmpty()
+            if (clean.isEmpty()) return false
+            return clean.contains("catch-up", ignoreCase = true) ||
+                clean.contains("catchup", ignoreCase = true) ||
+                clean.contains("CatchupInProgress", ignoreCase = true)
+        }
     }
 }

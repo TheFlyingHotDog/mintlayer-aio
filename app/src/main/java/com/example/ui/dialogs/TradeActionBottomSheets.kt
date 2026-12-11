@@ -38,6 +38,8 @@ import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -71,9 +73,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.SecureFlagPolicy
 import com.example.data.model.AtomicSwapOrder
+import com.example.ui.components.AccidentalTapGuardDefaults
 import com.example.ui.components.ClearSecretsOnBackgroundEffect
+import com.example.ui.components.HoldToConfirmButton
 import com.example.ui.components.InAppAuthPromptGuard
 import com.example.ui.components.SecureScreenEffect
+import com.example.ui.components.SimpleConfirmDialog
+import com.example.ui.components.rememberTapDebounceGate
+import com.example.ui.components.rememberTransitionArmGuard
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
@@ -318,6 +325,7 @@ fun TradeActionBottomSheet(
 
     // HTLC Swap state
     var generatedPair by remember(request) { mutableStateOf<HtlcSecretPair?>(null) }
+    var showRegenerateSecretConfirm by remember(request) { mutableStateOf(false) }
     var htlcSecretClearedOnBackground by remember(request) { mutableStateOf(false) }
     var htlcAmountInput by remember(request) { mutableStateOf("") }
     var htlcSecretHashInput by remember(request) { mutableStateOf("") }
@@ -527,6 +535,13 @@ fun TradeActionBottomSheet(
             // =========================================================================
             else if (prepared != null) {
                 val activePlan = prepared!!
+                val isSignArmed = rememberTransitionArmGuard(
+                    stepKey = activePlan,
+                    cooldownMs = AccidentalTapGuardDefaults.DEFAULT_TRANSITION_ARM_COOLDOWN_MS
+                )
+                val needsBridgeDestAck = activePlan is PreparedTradeUnion.Bridge &&
+                    activePlan.plan.direction == BridgeDirection.MINTLAYER_TO_EVM
+                var bridgeDestConfirmed by remember(activePlan) { mutableStateOf(false) }
                 Surface(
                     color = ObsidianBackground,
                     shape = RoundedCornerShape(12.dp),
@@ -661,6 +676,43 @@ fun TradeActionBottomSheet(
                     }
                 }
 
+                if (needsBridgeDestAck) {
+                    val destAddr = (activePlan as PreparedTradeUnion.Bridge).plan.receiverAddress
+                    val shortDest = if (destAddr.length > 18) "${destAddr.take(12)}…${destAddr.takeLast(6)}" else destAddr
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(ObsidianBackground)
+                            .border(
+                                1.dp,
+                                if (bridgeDestConfirmed) NeonCyan else BorderSubtle,
+                                RoundedCornerShape(8.dp)
+                            )
+                            .clickable(enabled = !isWorking) { bridgeDestConfirmed = !bridgeDestConfirmed }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        Checkbox(
+                            checked = bridgeDestConfirmed,
+                            onCheckedChange = { if (!isWorking) bridgeDestConfirmed = it },
+                            enabled = !isWorking,
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = NeonCyan,
+                                uncheckedColor = TextSecondary,
+                                checkmarkColor = ObsidianBackground
+                            ),
+                            modifier = Modifier.testTag("bridge_confirm_receiver_checkbox")
+                        )
+                        Text(
+                            text = "I verified the Ethereum receiver address ($shortDest) — cross-chain bridge deposits are irreversible.",
+                            color = TextPrimary,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+                }
+
                 errorMsg?.let { err ->
                     Text(err, color = FieryRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
@@ -672,15 +724,34 @@ fun TradeActionBottomSheet(
                             prepared = null
                             errorMsg = null
                         },
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                        modifier = Modifier.weight(0.9f).defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text("EDIT", fontFamily = RobotoMonoFontFamily, color = TextPrimary)
                     }
                     val htlcTimelockBlocked = activePlan is PreparedTradeUnion.Htlc && activePlan.plan.refundTimelockBlocks <= 0L
-                    Button(
-                        enabled = !isWorking && !htlcTimelockBlocked,
-                        onClick = {
-                            if (isWorking || htlcTimelockBlocked) return@Button
+                    val isEvmToMlBridge = activePlan is PreparedTradeUnion.Bridge && activePlan.plan.direction == BridgeDirection.EVM_TO_MINTLAYER
+                    val holdDuration = if (activePlan is PreparedTradeUnion.Dex) {
+                        AccidentalTapGuardDefaults.STANDARD_HOLD_DURATION_MS
+                    } else {
+                        AccidentalTapGuardDefaults.CRITICAL_HOLD_DURATION_MS
+                    }
+                    HoldToConfirmButton(
+                        text = if (isEvmToMlBridge) "HOLD TO SUBMIT BRIDGE" else "HOLD TO SIGN & BROADCAST",
+                        holdingText = if (isEvmToMlBridge) "KEEP HOLDING TO SUBMIT…" else "KEEP HOLDING TO SIGN…",
+                        armingText = "REVIEW TRADE DETAILS…",
+                        busyText = "WORKING…",
+                        holdDurationMs = holdDuration,
+                        enabled = !isWorking && !htlcTimelockBlocked && (!needsBridgeDestAck || bridgeDestConfirmed),
+                        armed = isSignArmed,
+                        isBusy = isWorking,
+                        containerColor = accentColor,
+                        contentColor = ObsidianBackground,
+                        leadingIcon = Icons.Default.Fingerprint,
+                        modifier = Modifier.weight(1.7f).testTag("trade_confirm_sign_btn"),
+                        onConfirmed = {
+                            if (isWorking || htlcTimelockBlocked || (needsBridgeDestAck && !bridgeDestConfirmed)) {
+                                return@HoldToConfirmButton
+                            }
                             // P1-20: Lock button BEFORE launching biometric/PIN prompt to block double-tap race.
                             isWorking = true
                             errorMsg = null
@@ -750,30 +821,8 @@ fun TradeActionBottomSheet(
                                     }
                                 )
                             }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = ObsidianBackground),
-                        modifier = Modifier
-                            .weight(1.5f)
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("trade_confirm_sign_btn")
-                    ) {
-                        if (isWorking) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), color = ObsidianBackground, strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (activePlan is PreparedTradeUnion.Bridge && activePlan.plan.direction == BridgeDirection.EVM_TO_MINTLAYER) {
-                                    "SUBMIT BRIDGE"
-                                } else {
-                                    "SIGN & BROADCAST"
-                                },
-                                fontFamily = RobotoMonoFontFamily,
-                                fontWeight = FontWeight.Black,
-                                fontSize = 13.sp
-                            )
                         }
-                    }
+                    )
                 }
             }
             // =========================================================================
@@ -960,11 +1009,16 @@ fun TradeActionBottomSheet(
 
                     is ActiveTradeSheetRequest.InitiateHtlcSwap -> {
                         OutlinedButton(
+                            enabled = !isWorking,
                             onClick = {
-                                val pair = MintlayerHtlcSwapEngine.generateSwapSecretPair()
-                                generatedPair = pair
-                                htlcSecretHashInput = pair.sha256HashHex
-                                htlcSecretClearedOnBackground = false
+                                if (generatedPair != null) {
+                                    showRegenerateSecretConfirm = true
+                                } else {
+                                    val pair = MintlayerHtlcSwapEngine.generateSwapSecretPair()
+                                    generatedPair = pair
+                                    htlcSecretHashInput = pair.sha256HashHex
+                                    htlcSecretClearedOnBackground = false
+                                }
                             },
                             border = BorderStroke(1.dp, WhaleGold),
                             modifier = Modifier
@@ -1405,15 +1459,16 @@ fun TradeActionBottomSheet(
                     else -> false
                 }
 
+                val prepareDebounceGate = rememberTapDebounceGate()
                 Button(
                     enabled = !isWorking && !htlcInputLockMissing,
                     onClick = {
+                        if (isWorking) return@Button
                         if (htlcInputLockMissing) {
                             errorMsg = "Missing HTLC timelock metadata from indexer; refusing to sign (fail closed)."
                             return@Button
                         }
                         errorMsg = null
-                        isWorking = true
                         when (request) {
                             is ActiveTradeSheetRequest.CreateDexOrder -> {
                                 val giveAsset = selectableDexAssets.getOrElse(giveAssetIndex) { selectableDexAssets.first() }
@@ -1421,19 +1476,19 @@ fun TradeActionBottomSheet(
                                     raw = giveAmountInput,
                                     decimals = giveAsset.decimals
                                 ).getOrElse { err ->
-                                    isWorking = false
                                     errorMsg = err.message ?: "Enter a valid Give amount greater than 0."
                                     return@Button
                                 }
                                 val askSym = askSymbolInput.trim().uppercase(Locale.US).ifBlank { "GOLD" }
                                 val askIsMl = askSym == "ML"
                                 if (giveAtoms <= BigInteger.ZERO || askAmountInput.trim().isBlank()) {
-                                    isWorking = false
                                     errorMsg = "Enter valid Give and Ask amounts greater than 0."
                                     return@Button
                                 }
                                 val decimalHandler = onPrepareCreateOrderDecimal
                                 if (decimalHandler != null) {
+                                    if (!prepareDebounceGate.tryConsume()) return@Button
+                                    isWorking = true
                                     decimalHandler(
                                         giveAsset,
                                         giveAtoms,
@@ -1464,15 +1519,15 @@ fun TradeActionBottomSheet(
                                         raw = askAmountInput,
                                         decimals = askDec
                                     ).getOrElse { err ->
-                                        isWorking = false
                                         errorMsg = err.message ?: "Enter a valid Ask amount greater than 0."
                                         return@Button
                                     }
                                     if (askAtoms <= BigInteger.ZERO) {
-                                        isWorking = false
                                         errorMsg = "Enter valid Give and Ask amounts greater than 0."
                                         return@Button
                                     }
+                                    if (!prepareDebounceGate.tryConsume()) return@Button
+                                    isWorking = true
                                     onPrepareCreateOrder(giveAsset, giveAtoms, askAsset, askAtoms, destinationInput) { res ->
                                         isWorking = false
                                         res.onSuccess { prepared = PreparedTradeUnion.Dex(it) }
@@ -1487,15 +1542,15 @@ fun TradeActionBottomSheet(
                                     raw = fillAskInput,
                                     decimals = askDec
                                 ).getOrElse { err ->
-                                    isWorking = false
                                     errorMsg = err.message ?: "Enter a valid fill amount greater than 0."
                                     return@Button
                                 }
                                 if (fillAtoms <= BigInteger.ZERO) {
-                                    isWorking = false
                                     errorMsg = "Enter a valid fill amount greater than 0."
                                     return@Button
                                 }
+                                if (!prepareDebounceGate.tryConsume()) return@Button
+                                isWorking = true
                                 onPrepareFillOrder(request.order, fillAtoms, destinationInput) { res ->
                                     isWorking = false
                                     res.onSuccess { prepared = PreparedTradeUnion.Dex(it) }
@@ -1504,6 +1559,8 @@ fun TradeActionBottomSheet(
                             }
 
                             is ActiveTradeSheetRequest.ConcludeDexOrder -> {
+                                if (!prepareDebounceGate.tryConsume()) return@Button
+                                isWorking = true
                                 onPrepareConcludeOrder(request.ownOrder, destinationInput) { res ->
                                     isWorking = false
                                     res.onSuccess { prepared = PreparedTradeUnion.Dex(it) }
@@ -1513,20 +1570,17 @@ fun TradeActionBottomSheet(
 
                             is ActiveTradeSheetRequest.InitiateHtlcSwap -> {
                                 val atoms = MintlayerTransactionBuilder.parseStrictMlToAtoms(htlcAmountInput).getOrElse { err ->
-                                    isWorking = false
                                     errorMsg = err.message ?: "Enter a valid ML amount to lock in the HTLC."
                                     return@Button
                                 }
                                 val timelock = htlcTimelockInput.trim().toLongOrNull()
                                 if (timelock == null || timelock <= 0L) {
-                                    isWorking = false
                                     errorMsg = "Enter a valid positive ML refund timelock in blocks."
                                     return@Button
                                 }
                                 // P0-3: Companion BTC CSV timelock + swap role are MANDATORY before locking HTLC funds.
                                 val btcCsv = htlcCompanionBtcCsvInput.trim().toIntOrNull()
                                 if (btcCsv == null || btcCsv !in 6..65_535) {
-                                    isWorking = false
                                     errorMsg = "Companion BTC CSV timelock is required (6–65,535 BTC blocks) to enforce asymmetric swap safety."
                                     return@Button
                                 }
@@ -1535,15 +1589,15 @@ fun TradeActionBottomSheet(
                                     mlLockBlocks = timelock,
                                     role = htlcSwapRole
                                 ).onFailure { err ->
-                                    isWorking = false
                                     errorMsg = err.message ?: "Asymmetric timelock check failed."
                                     return@Button
                                 }
                                 if (atoms <= BigInteger.ZERO) {
-                                    isWorking = false
                                     errorMsg = "Enter a valid ML amount to lock in the HTLC."
                                     return@Button
                                 }
+                                if (!prepareDebounceGate.tryConsume()) return@Button
+                                isWorking = true
                                 val withTimelockHandler = onPrepareInitiateHtlcWithTimelock
                                 if (withTimelockHandler != null) {
                                     withTimelockHandler(
@@ -1577,6 +1631,8 @@ fun TradeActionBottomSheet(
                             }
 
                             is ActiveTradeSheetRequest.ClaimHtlcSwap -> {
+                                if (!prepareDebounceGate.tryConsume()) return@Button
+                                isWorking = true
                                 onPrepareClaimHtlc(request.htlc, htlcPreimageInput, destinationInput) { res ->
                                     isWorking = false
                                     res.onSuccess { prepared = PreparedTradeUnion.Htlc(it) }
@@ -1585,6 +1641,8 @@ fun TradeActionBottomSheet(
                             }
 
                             is ActiveTradeSheetRequest.RefundHtlcSwap -> {
+                                if (!prepareDebounceGate.tryConsume()) return@Button
+                                isWorking = true
                                 onPrepareRefundHtlc(request.htlc, destinationInput) { res ->
                                     isWorking = false
                                     res.onSuccess { prepared = PreparedTradeUnion.Htlc(it) }
@@ -1595,19 +1653,16 @@ fun TradeActionBottomSheet(
                             is ActiveTradeSheetRequest.BridgeTransfer -> {
                                 val selectedAsset = effectiveFees.getOrElse(selectedBridgeAssetIdx) { effectiveFees.first() }
                                 if (!selectedAsset.isLiveFromBridgeApi) {
-                                    isWorking = false
                                     errorMsg = "Live Bridge API fees have not been synced. Tap Refresh in the Bridge tab before submitting."
                                     return@Button
                                 }
                                 if (bridgeDirection == BridgeDirection.MINTLAYER_TO_EVM) {
                                     val evmCheck = MintlayerBridgeOrchestrator.evaluateEvmAddress(bridgeReceiverInput)
                                     if (evmCheck == EvmAddressChecksumStatus.INVALID_CHECKSUM) {
-                                        isWorking = false
                                         errorMsg = "Ethereum receiver address failed EIP-55 checksum verification. Correct any typos before bridging."
                                         return@Button
                                     }
                                     if (evmCheck == EvmAddressChecksumStatus.INVALID_FORMAT) {
-                                        isWorking = false
                                         errorMsg = "Enter a valid Ethereum/EVM receiver address (0x followed by 40 hex chars)."
                                         return@Button
                                     }
@@ -1616,17 +1671,17 @@ fun TradeActionBottomSheet(
                                     raw = bridgeAmountInput,
                                     maxDecimals = selectedAsset.decimals
                                 ).getOrElse { err ->
-                                    isWorking = false
                                     errorMsg = err.message ?: "Enter a valid bridge amount greater than 0."
                                     return@Button
                                 }
                                 if (amtDec <= BigDecimal.ZERO) {
-                                    isWorking = false
                                     errorMsg = "Enter a valid bridge amount greater than 0."
                                     return@Button
                                 }
                                 val decimalHandler = onPrepareBridgeDecimal
                                 if (decimalHandler != null) {
+                                    if (!prepareDebounceGate.tryConsume()) return@Button
+                                    isWorking = true
                                     decimalHandler(
                                         bridgeDirection,
                                         selectedAsset,
@@ -1642,10 +1697,11 @@ fun TradeActionBottomSheet(
                                 } else {
                                     val amt = amtDec.toDouble()
                                     if (!amt.isFinite() || amt <= 0.0) {
-                                        isWorking = false
                                         errorMsg = "Enter a valid bridge amount greater than 0."
                                         return@Button
                                     }
+                                    if (!prepareDebounceGate.tryConsume()) return@Button
+                                    isWorking = true
                                     onPrepareBridge(
                                         bridgeDirection,
                                         selectedAsset,
@@ -1676,6 +1732,26 @@ fun TradeActionBottomSheet(
                 }
             }
         }
+    }
+
+    if (showRegenerateSecretConfirm) {
+        SimpleConfirmDialog(
+            title = "REPLACE GENERATED SWAP SECRET?",
+            body = "You already generated a 32-byte HTLC secret and SHA-256 hash. Generating a new one will permanently overwrite the current un-broadcast secret — if you already shared its hash with a counterparty, they will not match.",
+            confirmLabel = "Replace Secret",
+            accentColor = WhaleGold,
+            confirmContentColor = ObsidianBackground,
+            secureWindow = true,
+            confirmTestTag = "htlc_confirm_regenerate_secret_btn",
+            onConfirm = {
+                showRegenerateSecretConfirm = false
+                val pair = MintlayerHtlcSwapEngine.generateSwapSecretPair()
+                generatedPair = pair
+                htlcSecretHashInput = pair.sha256HashHex
+                htlcSecretClearedOnBackground = false
+            },
+            onDismiss = { showRegenerateSecretConfirm = false }
+        )
     }
 }
 

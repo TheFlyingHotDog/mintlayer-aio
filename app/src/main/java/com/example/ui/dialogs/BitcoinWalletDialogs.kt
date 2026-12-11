@@ -71,11 +71,15 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.SecureFlagPolicy
+import com.example.ui.components.AccidentalTapGuardDefaults
 import com.example.ui.components.ClearSecretsOnBackgroundEffect
+import com.example.ui.components.HoldToConfirmButton
 import com.example.ui.components.InAppAuthPromptGuard
 import com.example.ui.components.LocalSecureDialogPolicy
 import com.example.ui.components.SecureScreenEffect
 import com.example.ui.components.copySensitiveToClipboard
+import com.example.ui.components.rememberTapDebounceGate
+import com.example.ui.components.rememberTransitionArmGuard
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
@@ -390,6 +394,12 @@ fun BitcoinSendBottomSheet(
                 }
             } else if (preparedPlan != null) {
                 val plan = preparedPlan!!
+                val isSignArmed = rememberTransitionArmGuard(
+                    stepKey = plan,
+                    cooldownMs = AccidentalTapGuardDefaults.DEFAULT_TRANSITION_ARM_COOLDOWN_MS
+                )
+                val isHighFee = plan.feeRateSatPerVb > 100 ||
+                    (plan.amountSats > 0L && plan.feeSats * 20L >= plan.amountSats)
                 Surface(
                     color = ObsidianBackground,
                     shape = RoundedCornerShape(12.dp),
@@ -424,6 +434,25 @@ fun BitcoinSendBottomSheet(
                             fontFamily = RobotoMonoFontFamily,
                             fontSize = 12.sp
                         )
+                        if (isHighFee) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(FieryRed.copy(alpha = 0.14f))
+                                    .border(1.dp, FieryRed, RoundedCornerShape(8.dp))
+                                    .padding(10.dp)
+                                    .testTag("btc_send_high_fee_warning")
+                            ) {
+                                Text(
+                                    text = "HIGH FEE WARNING: Fee is ${plan.feeRateSatPerVb} sat/vB (${String.format(Locale.US, "%,d", plan.feeSats)} sats). Double-check the fee rate before holding to sign.",
+                                    color = FieryRed,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -433,14 +462,25 @@ fun BitcoinSendBottomSheet(
                     OutlinedButton(
                         enabled = !isWorking,
                         onClick = { preparedPlan = null; errorMsg = null },
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                        modifier = Modifier.weight(0.9f).defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text("EDIT", fontFamily = RobotoMonoFontFamily, color = TextPrimary)
                     }
-                    Button(
+                    HoldToConfirmButton(
+                        text = "HOLD TO SIGN & SEND BTC",
+                        holdingText = "KEEP HOLDING TO SEND BTC…",
+                        armingText = "REVIEW BTC DETAILS…",
+                        busyText = "SIGNING BTC…",
+                        holdDurationMs = AccidentalTapGuardDefaults.STANDARD_HOLD_DURATION_MS,
                         enabled = !isWorking,
-                        onClick = {
-                            if (isWorking) return@Button
+                        armed = isSignArmed,
+                        isBusy = isWorking,
+                        containerColor = BitcoinOrange,
+                        contentColor = ObsidianBackground,
+                        leadingIcon = Icons.Default.Fingerprint,
+                        modifier = Modifier.weight(1.7f).testTag("btc_send_confirm_sign_btn"),
+                        onConfirmed = {
+                            if (isWorking) return@HoldToConfirmButton
                             // P1-20: Lock button BEFORE launching biometric/PIN prompt to block double-tap race.
                             isWorking = true
                             errorMsg = null
@@ -470,18 +510,8 @@ fun BitcoinSendBottomSheet(
                                     errorMsg = err
                                 }
                             )
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = BitcoinOrange, contentColor = ObsidianBackground),
-                        modifier = Modifier.weight(1.5f).defaultMinSize(minHeight = 48.dp).testTag("btc_send_confirm_sign_btn")
-                    ) {
-                        if (isWorking) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), color = ObsidianBackground, strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("SIGN & SEND BTC", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)
                         }
-                    }
+                    )
                 }
             } else {
                 Text(
@@ -607,9 +637,11 @@ fun BitcoinSendBottomSheet(
 
                 errorMsg?.let { Text(it, color = FieryRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
 
+                val prepareBtcSendGate = rememberTapDebounceGate()
                 Button(
                     enabled = !isWorking,
                     onClick = {
+                        if (isWorking) return@Button
                         errorMsg = null
                         val sats = MintlayerTransactionBuilder.parseStrictBtcToSats(amountBtcInput).getOrElse { err ->
                             errorMsg = err.message ?: "Enter a valid BTC amount greater than 0 (max 21,000,000 BTC)."
@@ -627,6 +659,7 @@ fun BitcoinSendBottomSheet(
                         } else {
                             selectedFeeRate
                         }
+                        if (!prepareBtcSendGate.tryConsume()) return@Button
                         isWorking = true
                         onPrepareSend(recipientInput, sats, effectiveFeeRate) { res ->
                             isWorking = false
@@ -950,6 +983,10 @@ fun BitcoinHtlcBottomSheet(
             } else if (preparedFundPlan != null) {
                 val plan = preparedFundPlan!!
                 val spec = plan.htlcContractSpec
+                val isFundSignArmed = rememberTransitionArmGuard(
+                    stepKey = plan,
+                    cooldownMs = AccidentalTapGuardDefaults.DEFAULT_TRANSITION_ARM_COOLDOWN_MS
+                )
                 Surface(
                     color = ObsidianBackground,
                     shape = RoundedCornerShape(10.dp),
@@ -1000,14 +1037,25 @@ fun BitcoinHtlcBottomSheet(
                             preparedFundPlan = null
                             errorMsg = null
                         },
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                        modifier = Modifier.weight(0.9f).defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text("EDIT", color = TextSecondary, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold)
                     }
-                    Button(
+                    HoldToConfirmButton(
+                        text = "HOLD TO FUND BTC HTLC",
+                        holdingText = "KEEP HOLDING TO FUND HTLC…",
+                        armingText = "REVIEW HTLC DETAILS…",
+                        busyText = "SIGNING & BROADCASTING…",
+                        holdDurationMs = AccidentalTapGuardDefaults.CRITICAL_HOLD_DURATION_MS,
                         enabled = !isWorking,
-                        onClick = {
-                            if (isWorking) return@Button
+                        armed = isFundSignArmed,
+                        isBusy = isWorking,
+                        containerColor = BitcoinOrange,
+                        contentColor = ObsidianBackground,
+                        leadingIcon = Icons.Default.Fingerprint,
+                        modifier = Modifier.weight(1.7f).testTag("btc_htlc_fund_sign_btn"),
+                        onConfirmed = {
+                            if (isWorking) return@HoldToConfirmButton
                             // P1-20: Lock button BEFORE launching biometric/PIN prompt to block double-tap race.
                             isWorking = true
                             errorMsg = null
@@ -1036,17 +1084,17 @@ fun BitcoinHtlcBottomSheet(
                                     errorMsg = err
                                 }
                             )
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = BitcoinOrange, contentColor = ObsidianBackground),
-                        modifier = Modifier.weight(1.6f).defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text(if (isWorking) "SIGNING & BROADCASTING…" else "SIGN & FUND BTC HTLC", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)
-                    }
+                        }
+                    )
                 }
             } else if (pendingSpendReview != null) {
                 // P1-18 + P2-12: Pre-sign confirmation summary for BTC HTLC Claim & Refund using the
                 // exact unified BitcoinWalletSyncAndTxEngine vByte/fee estimator (180/170 vB, min 250 sats).
                 val review = pendingSpendReview!!
+                val isSpendSignArmed = rememberTransitionArmGuard(
+                    stepKey = review,
+                    cooldownMs = AccidentalTapGuardDefaults.DEFAULT_TRANSITION_ARM_COOLDOWN_MS
+                )
                 val estVbytes = if (review.isClaim) {
                     BitcoinWalletSyncAndTxEngine.HTLC_CLAIM_ESTIMATED_VBYTES
                 } else {
@@ -1100,14 +1148,25 @@ fun BitcoinHtlcBottomSheet(
                             pendingSpendReview = null
                             errorMsg = null
                         },
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                        modifier = Modifier.weight(0.9f).defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text("EDIT", color = TextSecondary, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold)
                     }
-                    Button(
+                    HoldToConfirmButton(
+                        text = if (review.isClaim) "HOLD TO CLAIM BTC" else "HOLD TO REFUND BTC",
+                        holdingText = if (review.isClaim) "KEEP HOLDING TO CLAIM…" else "KEEP HOLDING TO REFUND…",
+                        armingText = "REVIEW HTLC DETAILS…",
+                        busyText = "SIGNING…",
+                        holdDurationMs = AccidentalTapGuardDefaults.CRITICAL_HOLD_DURATION_MS,
                         enabled = !isWorking,
-                        onClick = {
-                            if (isWorking) return@Button
+                        armed = isSpendSignArmed,
+                        isBusy = isWorking,
+                        containerColor = BitcoinOrange,
+                        contentColor = ObsidianBackground,
+                        leadingIcon = Icons.Default.Fingerprint,
+                        modifier = Modifier.weight(1.7f).testTag("btc_htlc_spend_sign_btn"),
+                        onConfirmed = {
+                            if (isWorking) return@HoldToConfirmButton
                             // P1-18: Snapshot preimage into a local variable BEFORE auth so PIN/Biometric ON_PAUSE cannot wipe it!
                             val txidSnap = review.txid
                             val voutSnap = review.vout
@@ -1184,20 +1243,8 @@ fun BitcoinHtlcBottomSheet(
                                     errorMsg = err
                                 }
                             )
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = BitcoinOrange, contentColor = ObsidianBackground),
-                        modifier = Modifier.weight(1.6f).defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text(
-                            text = when {
-                                isWorking -> "SIGNING…"
-                                review.isClaim -> "SIGN & CLAIM BTC"
-                                else -> "SIGN & REFUND BTC"
-                            },
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Black
-                        )
-                    }
+                        }
+                    )
                 }
             } else {
                 when (mode) {
@@ -1212,7 +1259,7 @@ fun BitcoinHtlcBottomSheet(
                                     color = if (active) NeonCyan.copy(alpha = 0.2f) else SurfaceElevated,
                                     shape = RoundedCornerShape(7.dp),
                                     border = BorderStroke(1.dp, if (active) NeonCyan else BorderSubtle),
-                                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 36.dp).clickable {
+                                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 36.dp).clickable(enabled = !isWorking) {
                                         htlcRole = roleOpt
                                         if (roleOpt == HtlcSwapRole.RESPONDER && csvBlocksInput == "144" && companionMlTimelockInput == "360") {
                                             csvBlocksInput = MintlayerHtlcSwapEngine.DEFAULT_BTC_HTLC_CSV_BLOCKS.toString()
@@ -1291,9 +1338,11 @@ fun BitcoinHtlcBottomSheet(
 
                 errorMsg?.let { Text(it, color = FieryRed, fontSize = 12.sp) }
 
+                val prepareBtcHtlcGate = rememberTapDebounceGate()
                 Button(
                     enabled = !isWorking,
                     onClick = {
+                        if (isWorking) return@Button
                         errorMsg = null
                         val sats = MintlayerTransactionBuilder.parseStrictBtcToSats(amountBtcInput).getOrElse { err ->
                             errorMsg = err.message ?: "Enter a valid BTC HTLC amount greater than 0 (max 21,000,000 BTC)."
@@ -1326,6 +1375,7 @@ fun BitcoinHtlcBottomSheet(
                                         ?: "Asymmetric timelock check failed."
                                     return@Button
                                 }
+                                if (!prepareBtcHtlcGate.tryConsume()) return@Button
                                 isWorking = true
                                 val withTimelock = onPrepareFundBtcHtlcWithTimelock
                                 if (withTimelock != null) {
@@ -1382,6 +1432,7 @@ fun BitcoinHtlcBottomSheet(
                                     errorMsg = "Enter a valid Mainnet claim BTC destination address."
                                     return@Button
                                 }
+                                if (!prepareBtcHtlcGate.tryConsume()) return@Button
                                 pendingSpendReview = PendingBtcHtlcSpendReview(
                                     isClaim = true,
                                     txid = cleanTxid,
@@ -1430,6 +1481,7 @@ fun BitcoinHtlcBottomSheet(
                                     errorMsg = "Enter a valid Mainnet refund BTC destination address."
                                     return@Button
                                 }
+                                if (!prepareBtcHtlcGate.tryConsume()) return@Button
                                 pendingSpendReview = PendingBtcHtlcSpendReview(
                                     isClaim = false,
                                     txid = cleanTxid,
@@ -1445,7 +1497,7 @@ fun BitcoinHtlcBottomSheet(
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = BitcoinOrange, contentColor = ObsidianBackground),
-                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("btc_htlc_prepare_btn")
                 ) {
                     Text(
                         text = when (mode) {

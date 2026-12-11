@@ -1829,7 +1829,7 @@ object NativeMintlayerCryptoEngine : MintlayerCryptoEngine {
                         "TokenTransfer output requires a valid MLS-01 token ID."
                     }
                     require(spec.amountAtoms > BigInteger.ZERO) {
-                        "Zero-amount token transfer is forbidden under Mintlayer Core v1.5.0 consensus (ZeroTokenTransferForbidden)."
+                        "Zero-amount token transfer is forbidden under Mintlayer Core v1.5+ consensus (ZeroTokenTransferForbidden)."
                     }
                 }
                 is TransferOutputSpec.CoinTransfer -> {

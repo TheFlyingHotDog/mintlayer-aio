@@ -1,5 +1,6 @@
 package com.example.poolops
 
+import com.example.BuildConfig
 import com.example.util.BoundedLruMap
 import com.example.util.SharedNetworkPool
 import com.example.util.optCleanString
@@ -69,8 +70,7 @@ class PoolOpsCompanionClient(
     ): Pair<String, OkHttpClient> {
         val (normalizedUrl, normalizedPin) = PoolOpsTransportGuard.validatePairingConfig(
             baseUrl = baseUrl,
-            certFingerprintSha256 = rawCertPinSha256,
-            allowPrivateHttp = false
+            certFingerprintSha256 = rawCertPinSha256
         ).getOrThrow()
         if (normalizedPin.isEmpty()) return normalizedUrl to base
         val pinned = cache.getOrPut(normalizedPin) {
@@ -82,8 +82,7 @@ class PoolOpsCompanionClient(
     suspend fun exchangePairingCode(
         baseUrl: String,
         sixDigitCode: String,
-        certFingerprintSha256: String = "",
-        allowPrivateHttp: Boolean = false
+        certFingerprintSha256: String = ""
     ): Result<ParsedPoolOpsPairingUri> = withContext(Dispatchers.IO) {
         val cleanCode = sixDigitCode.filter { it.isDigit() }
         if (cleanCode.length != 6) {
@@ -128,8 +127,7 @@ class PoolOpsCompanionClient(
     ): Result<ParsedPoolOpsPairingUri> {
         val validated = PoolOpsTransportGuard.validatePairingConfig(
             baseUrl = baseUrl,
-            certFingerprintSha256 = certFingerprintSha256,
-            allowPrivateHttp = false
+            certFingerprintSha256 = certFingerprintSha256
         )
         if (validated.isFailure) {
             return Result.failure(validated.exceptionOrNull()!!)
@@ -483,12 +481,15 @@ class PoolOpsCompanionClient(
 
     companion object {
         const val API_PREFIX = "/api/poolops/v1"
-        const val CLIENT_HEADER_VALUE = "mintlayer-aio-android/2.1.6"
+        val CLIENT_HEADER_VALUE: String = "mintlayer-aio-android/${BuildConfig.VERSION_NAME}"
         const val DECOMMISSION_NONCE_HEADER = "X-PoolOps-Decommission-Nonce"
         const val MAX_REST_BODY_BYTES = 2 * 1024 * 1024
         const val MAX_SSE_EVENT_BYTES = 256 * 1024
         const val DEFAULT_EVENT_TYPES =
-            "pool_decommissioned,pool_margin_changed,pool_cost_changed,delegation_surge,block_produced,node_lag,staking_stopped,mempool_tx_seen"
+            "pool_decommissioned,pool_margin_changed,pool_cost_changed,delegation_surge,block_produced,node_lag,staking_stopped,mempool_tx_seen," +
+                "vpn_dropped,clock_drift,low_disk_brake,wallet_locked_after_reboot,power_on_battery,windows_reboot_pending," +
+                "exposed_rpc_socket,thermal_throttling,unexpected_wallet_spend,ransomware_canary_tripped,ssd_smart_warning," +
+                "binary_integrity_alert,backup_exposure_warning"
 
         fun sha256Hex(bytes: ByteArray): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
@@ -684,51 +685,33 @@ class PoolOpsCompanionClient(
             val nodeVersionStr = obj.optCleanString("node_version")
             val networkStr = obj.optCleanString("network", "mainnet")
             val bestBlockHeightVal = syncObj?.optLong("best_block_height", 0L) ?: 0L
-            val isIbdVal = when {
-                syncObj != null && syncObj.has("is_initial_block_download") && !syncObj.isNull("is_initial_block_download") ->
-                    syncObj.optBoolean("is_initial_block_download", false)
-                obj.has("is_initial_block_download") && !obj.isNull("is_initial_block_download") ->
-                    obj.optBoolean("is_initial_block_download", false)
-                telObj != null && telObj.has("is_initial_block_download") && !telObj.isNull("is_initial_block_download") ->
-                    telObj.optBoolean("is_initial_block_download", false)
-                else -> false
-            }
+            val isIbdVal = syncObj?.optBoolean("is_initial_block_download", false) ?: false
 
-            // Forward-compatible Core v1.5.0 / Mainnet block 806,500 upgrade readiness parsing
-            val upgradeObj = obj.optJSONObject("upgrade_readiness")
+            // Canonical Core v1.5.x / Mainnet block 806,500 upgrade readiness parsing (`telemetry.core_upgrade`)
+            val upgradeObj = telObj?.optJSONObject("core_upgrade")
                 ?: obj.optJSONObject("core_upgrade")
-                ?: obj.optJSONObject("consensus_upgrade")
-                ?: telObj?.optJSONObject("upgrade_readiness")
-                ?: telObj?.optJSONObject("core_upgrade")
-            val hasTopLevelUpgradeHint = obj.has("v150_ready") ||
-                obj.has("upgrade_required") ||
-                obj.has("consensus_fork_height") ||
-                obj.has("activation_block_height") ||
-                obj.has("is_core_v150_compatible")
-            val effectiveVersionStr = upgradeObj?.optCleanString("installed_version").orEmpty()
+            val installedVersionStr = upgradeObj?.optCleanString("installed_version").orEmpty()
                 .ifBlank { nodeVersionStr }
-            val inferredAtLeastV150 = PoolOpsCoreUpgradeReadiness.isVersionAtLeast(effectiveVersionStr, 1, 5, 0)
+            val nodeDaemonVerStr = upgradeObj?.optCleanString("node_daemon_version").orEmpty()
+            val walletDaemonVerStr = upgradeObj?.optCleanString("wallet_daemon_version").orEmpty()
+            val inferredAtLeastV150 = PoolOpsCoreUpgradeReadiness.isVersionAtLeast(installedVersionStr, 1, 5, 0)
             val parsedUpgradeReadiness: PoolOpsCoreUpgradeReadiness? = if (
-                upgradeObj != null || hasTopLevelUpgradeHint || inferredAtLeastV150 != null
+                upgradeObj != null || inferredAtLeastV150 != null
             ) {
                 val targetVer = PoolOpsCoreUpgradeReadiness.normalizeTargetVersion(
                     upgradeObj?.optCleanString("target_version").orEmpty()
-                        .ifBlank { upgradeObj?.optCleanString("required_version").orEmpty() }
                 )
-                val forkHeight = listOf(
-                    upgradeObj?.optLong("activation_block_height", -1L),
-                    upgradeObj?.optLong("consensus_fork_height", -1L),
-                    upgradeObj?.optLong("activation_height", -1L),
-                    upgradeObj?.optLong("fork_height", -1L),
-                    obj.optLong("activation_block_height", -1L).takeIf { obj.has("activation_block_height") },
-                    obj.optLong("consensus_fork_height", -1L).takeIf { obj.has("consensus_fork_height") }
-                ).firstOrNull { it != null && it > 0L } ?: PoolOpsCoreUpgradeReadiness.CORE_V150_MAINNET_FORK_HEIGHT
-                val explicitBlocksRem = listOf(
-                    upgradeObj?.takeIf { it.has("blocks_remaining") && !it.isNull("blocks_remaining") }
-                        ?.optLong("blocks_remaining", -1L),
-                    upgradeObj?.takeIf { it.has("blocks_until_activation") && !it.isNull("blocks_until_activation") }
-                        ?.optLong("blocks_until_activation", -1L)
-                ).firstOrNull { it != null && it >= 0L }
+                val recommendedVer = PoolOpsCoreUpgradeReadiness.normalizeTargetVersion(
+                    upgradeObj?.optCleanString("recommended_version").orEmpty()
+                        .ifBlank { PoolOpsCoreUpgradeReadiness.CORE_RECOMMENDED_VERSION }
+                )
+                val forkHeight = upgradeObj?.optLong("activation_block_height", -1L)
+                    ?.takeIf { it > 0L }
+                    ?: PoolOpsCoreUpgradeReadiness.CORE_V150_MAINNET_FORK_HEIGHT
+                val explicitBlocksRem = upgradeObj
+                    ?.takeIf { it.has("blocks_remaining") && !it.isNull("blocks_remaining") }
+                    ?.optLong("blocks_remaining", -1L)
+                    ?.takeIf { it >= 0L }
                 val computedBlocksRem = explicitBlocksRem ?: if (bestBlockHeightVal > 0L) {
                     (forkHeight - bestBlockHeightVal).coerceAtLeast(0L)
                 } else {
@@ -737,7 +720,7 @@ class PoolOpsCompanionClient(
                 val supportedRange = upgradeObj?.optCleanString("supported_core_range").orEmpty()
                     .ifBlank { PoolOpsCoreUpgradeReadiness.SUPPORTED_CORE_RANGE }
                 val compatStatusRaw = upgradeObj?.optCleanString("compatibility_status").orEmpty()
-                    .ifBlank { PoolOpsCoreUpgradeReadiness.classifyCoreCompatibility(effectiveVersionStr) }
+                    .ifBlank { PoolOpsCoreUpgradeReadiness.classifyCoreCompatibility(installedVersionStr) }
                 val requiresPoolOpsUpdate = when {
                     upgradeObj != null && upgradeObj.has("requires_poolops_update") && !upgradeObj.isNull("requires_poolops_update") ->
                         upgradeObj.optBoolean("requires_poolops_update", false)
@@ -748,20 +731,12 @@ class PoolOpsCompanionClient(
                 }
                 val daemonVersionSkew = upgradeObj?.optBoolean("daemon_version_skew", false) ?: false
                 val daemonVersionSkewCritical = upgradeObj?.optBoolean("daemon_version_skew_critical", false) ?: false
-                val explicitReadyFlag: Boolean? = when {
-                    upgradeObj != null && upgradeObj.has("is_core_v150_compatible") && !upgradeObj.isNull("is_core_v150_compatible") ->
-                        upgradeObj.optBoolean("is_core_v150_compatible", false)
-                    upgradeObj != null && upgradeObj.has("is_ready") && !upgradeObj.isNull("is_ready") ->
-                        upgradeObj.optBoolean("is_ready", false)
-                    upgradeObj != null && upgradeObj.has("node_ready") && !upgradeObj.isNull("node_ready") ->
-                        upgradeObj.optBoolean("node_ready", false)
-                    upgradeObj != null && upgradeObj.has("v150_ready") && !upgradeObj.isNull("v150_ready") ->
-                        upgradeObj.optBoolean("v150_ready", false)
-                    obj.has("is_core_v150_compatible") && !obj.isNull("is_core_v150_compatible") ->
-                        obj.optBoolean("is_core_v150_compatible", false)
-                    obj.has("v150_ready") && !obj.isNull("v150_ready") ->
-                        obj.optBoolean("v150_ready", false)
-                    else -> null
+                val explicitReadyFlag: Boolean? = if (
+                    upgradeObj != null && upgradeObj.has("is_core_v150_compatible") && !upgradeObj.isNull("is_core_v150_compatible")
+                ) {
+                    upgradeObj.optBoolean("is_core_v150_compatible", false)
+                } else {
+                    null
                 }
                 val blockedByCompatOrSkew = daemonVersionSkewCritical ||
                     requiresPoolOpsUpdate ||
@@ -779,8 +754,6 @@ class PoolOpsCompanionClient(
                 val upgradeReq = when {
                     upgradeObj != null && upgradeObj.has("upgrade_required") && !upgradeObj.isNull("upgrade_required") ->
                         upgradeObj.optBoolean("upgrade_required", !isReady)
-                    obj.has("upgrade_required") && !obj.isNull("upgrade_required") ->
-                        obj.optBoolean("upgrade_required", !isReady)
                     compatStatusRaw.equals(PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UNSUPPORTED_NEWER, ignoreCase = true) ||
                         requiresPoolOpsUpdate -> false
                     else -> !isReady
@@ -792,6 +765,8 @@ class PoolOpsCompanionClient(
                         else -> PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UPGRADE_REQUIRED
                     }
                 }
+                val installedSemver = PoolOpsCoreUpgradeReadiness.parseSemver(installedVersionStr)
+                val recommendedSemver = PoolOpsCoreUpgradeReadiness.parseSemver(recommendedVer)
                 val statusLbl = upgradeObj?.optCleanString("status").orEmpty().ifBlank {
                     when {
                         daemonVersionSkewCritical -> "DAEMON VERSION SKEW CRITICAL"
@@ -806,23 +781,35 @@ class PoolOpsCompanionClient(
                         resolvedCompatStatus.equals(
                             PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UPGRADE_REQUIRED,
                             ignoreCase = true
-                        ) || upgradeReq -> "UPGRADE TO v$targetVer REQUIRED"
-                        isReady -> "CORE v$targetVer READY"
-                        else -> "UPGRADE TO v$targetVer REQUIRED"
+                        ) || upgradeReq -> "UPGRADE TO v$recommendedVer REQUIRED"
+                        isReady -> when {
+                            installedSemver != null && recommendedSemver != null && installedSemver < recommendedSemver ->
+                                "CORE v${installedSemver.versionString} COMPATIBLE (v$recommendedVer AVAILABLE)"
+                            installedSemver != null ->
+                                "CORE v${installedSemver.versionString} READY"
+                            else -> "CORE v1.5.x COMPATIBLE"
+                        }
+                        else -> "UPGRADE TO v$recommendedVer REQUIRED"
                     }
                 }
                 val headlineStr = upgradeObj?.optCleanString("headline").orEmpty()
-                val warningMsg = upgradeObj?.optCleanString("warning").orEmpty()
-                    .ifBlank { upgradeObj?.optCleanString("message").orEmpty() }
-                    .ifBlank { headlineStr }
+                val detailStr = upgradeObj?.optCleanString("detail").orEmpty()
+                val rawWarning = upgradeObj?.optCleanString("warning").orEmpty()
+                    .ifBlank { detailStr }
+                val warningMsg = if (rawWarning.equals(headlineStr, ignoreCase = true)) "" else rawWarning
                 PoolOpsCoreUpgradeReadiness(
                     targetVersion = targetVer,
+                    recommendedVersion = recommendedVer,
+                    installedVersion = installedVersionStr,
+                    nodeDaemonVersion = nodeDaemonVerStr,
+                    walletDaemonVersion = walletDaemonVerStr,
                     consensusForkHeight = forkHeight,
                     blocksRemaining = computedBlocksRem,
                     isNodeReady = isReady,
                     upgradeRequired = upgradeReq,
                     statusLabel = statusLbl,
                     warningMessage = warningMsg,
+                    detail = detailStr,
                     supportedCoreRange = supportedRange,
                     compatibilityStatus = resolvedCompatStatus,
                     requiresPoolOpsUpdate = requiresPoolOpsUpdate,

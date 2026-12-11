@@ -11,7 +11,8 @@ package com.example.data.model
  * - BIP-350 Bech32m Polymod Constant: `0x2bc830a3`
  * - Bech32 Character Set: `"qpzry9x8gf2tvdw0s3jn54khce6mua7l"`
  * - Official Mintlayer Mainnet HRPs: `mtc`, `mpkc`, `mshc`, `mptc`, `mpool`, `mdelg`, `mmltk`, `mordr`, `mvrfpk`
- * - Official Mintlayer Testnet HRPs: `tmt`, `tmpkc`, `tmshc`, `tmptc`, `tmpool`, `tmdelg`, `tmmltk`, `tmordr`, `tmvrfpk`
+ * - Official Mintlayer Testnet HRPs: `tmt`, `tpmt`, `tstc`, `tmtc`, `tpool`, `tdelg`, `tmltk`, `tordr`, `tvrfpk`
+ *   (plus legacy/alternate testnet prefixes rejected as `TESTNET_REJECTED`)
  */
 enum class Bech32mValidationStatus {
     EMPTY,
@@ -89,7 +90,17 @@ object MintlayerBech32mCodec {
     )
 
     val TESTNET_HRPS: Set<String> = setOf(
+        // Official Mintlayer Core (Babbage / Lovelace) Testnet HRPs
         "tmt",
+        "tpmt",
+        "tstc",
+        "tmtc",
+        "tpool",
+        "tdelg",
+        "tmltk",
+        "tordr",
+        "tvrfpk",
+        // Legacy / alternate / typo testnet prefixes (kept so non-Mainnet inputs still classify as TESTNET_REJECTED)
         "tmmtc",
         "tmpkc",
         "tmshc",

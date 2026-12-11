@@ -50,6 +50,7 @@ import com.example.data.model.projectForScope
 import com.example.data.repository.MintlayerRepository
 import com.example.ui.notifications.MintlayerNotificationHelper
 import com.example.ui.theme.ActiveVisualThemeState
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -60,6 +61,7 @@ import com.example.ui.components.InAppAuthPromptGuard
 import com.example.data.local.DiscoveredVenueEntity
 import com.example.wallet.ApiV2WalletHdIndexerPort
 import com.example.wallet.BiometricAuthHelper
+import com.example.wallet.BitcoinEsploraClient
 import com.example.wallet.BitcoinUtxoInputSpec
 import com.example.wallet.BitcoinWalletSnapshot
 import com.example.wallet.BitcoinWalletSyncAndTxEngine
@@ -79,6 +81,7 @@ import com.example.wallet.PreparedVaultDecryptCipher
 import com.example.wallet.SpendableUtxoInputSpec
 import com.example.wallet.MintlayerBridgeApiClient
 import com.example.wallet.MintlayerBridgeOrchestrator
+import com.example.wallet.MintlayerCryptoEngine
 import com.example.wallet.MintlayerDexTransactionBuilder
 import com.example.wallet.MintlayerHtlcSwapEngine
 import com.example.wallet.MintlayerStakingTransactionBuilder
@@ -113,14 +116,17 @@ import com.example.wallet.WalletHtlcPosition
 import com.example.wallet.WalletTransactionHistoryEngine
 import com.example.wallet.WalletTxActionType
 import com.example.wallet.WalletTxConfirmationStatus
+import com.example.wallet.VaultKeyProvider
 import com.example.wallet.WalletVaultManager
 import com.example.ui.dialogs.ActiveStakingSheetRequest
 import com.example.ui.dialogs.ActiveTradeSheetRequest
 import com.example.poolops.ParsedColdDecommissionUri
 import com.example.poolops.PoolOpsColdDecommissionUriParser
 import com.example.poolops.PoolOpsCompanionClient
+import com.example.poolops.PoolOpsCoreUpgradeReadiness
 import com.example.poolops.PoolOpsHealthSnapshot
 import com.example.poolops.PoolOpsHttpStatusException
+import com.example.poolops.PoolOpsKeyProvider
 import com.example.poolops.PoolOpsNodeStatus
 import com.example.poolops.PoolOpsPairingConfig
 import com.example.poolops.PoolOpsPoolSnapshot
@@ -168,14 +174,32 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 
-class MintlayerSurveillanceViewModel(
+class MintlayerSurveillanceViewModel internal constructor(
     application: Application,
-    private val autoStartNetworkSync: Boolean
+    private val autoStartNetworkSync: Boolean,
+    httpClientOverride: OkHttpClient? = null,
+    private val cryptoEngine: MintlayerCryptoEngine = NativeMintlayerCryptoEngine,
+    walletKeyProviderOverride: VaultKeyProvider? = null,
+    poolOpsKeyProviderOverride: PoolOpsKeyProvider? = null,
+    hdSyncGapLimit: Int = WalletHdSyncEngine.DEFAULT_GAP_LIMIT
 ) : AndroidViewModel(application) {
 
-    constructor(application: Application) : this(application, autoStartNetworkSync = true)
+    constructor(application: Application) : this(
+        application = application,
+        autoStartNetworkSync = true,
+        httpClientOverride = null
+    )
+
+    constructor(application: Application, autoStartNetworkSync: Boolean) : this(
+        application = application,
+        autoStartNetworkSync = autoStartNetworkSync,
+        httpClientOverride = null
+    )
+
+    private val allowAutomaticNetworkRefresh: Boolean = autoStartNetworkSync || (httpClientOverride != null)
 
     private val database = AppDatabase.getDatabase(application)
     private val repository = MintlayerRepository(
@@ -183,7 +207,8 @@ class MintlayerSurveillanceViewModel(
         scope = viewModelScope,
         autoStartSimulation = autoStartNetworkSync,
         discoveredVenueDao = database.discoveredVenueDao(),
-        seenDexOrderDao = database.seenDexOrderDao()
+        seenDexOrderDao = database.seenDexOrderDao(),
+        httpClientOverride = httpClientOverride
     )
 
     // Current navigation hub/screen (0: Radar, 1: Chart Hub, 2: Wallets Hub, 3: Intel Hub, 4: Alerts, 5: Guide)
@@ -395,10 +420,20 @@ class MintlayerSurveillanceViewModel(
     // =========================================================================
     // PHASE 2: SELF-CUSTODY DUAL-CHAIN WALLET CORE + MERGED HD ACTIVITY
     // =========================================================================
-    private val walletVaultManager = WalletVaultManager(application)
+    private val walletVaultManager = if (walletKeyProviderOverride != null) {
+        WalletVaultManager(
+            context = application,
+            cryptoEngine = cryptoEngine,
+            keyProvider = walletKeyProviderOverride
+        )
+    } else {
+        WalletVaultManager(application, cryptoEngine = cryptoEngine)
+    }
     internal val pendingSpentUtxoTracker = PendingSpentUtxoTracker()
     private val walletHdSyncEngine = WalletHdSyncEngine(
-        indexer = ApiV2WalletHdIndexerPort(repository.apiV2Client)
+        cryptoEngine = cryptoEngine,
+        indexer = ApiV2WalletHdIndexerPort(repository.apiV2Client),
+        gapLimit = hdSyncGapLimit
     )
     private val walletTxHistoryEngine = WalletTransactionHistoryEngine(
         apiClient = repository.apiV2Client
@@ -425,9 +460,16 @@ class MintlayerSurveillanceViewModel(
         apiV2Client = repository.apiV2Client,
         pendingSpentTracker = pendingSpentUtxoTracker
     )
-    private val bitcoinWalletEngine = BitcoinWalletSyncAndTxEngine(
-        pendingSpentTracker = pendingSpentUtxoTracker
-    )
+    private val bitcoinWalletEngine = if (httpClientOverride != null) {
+        BitcoinWalletSyncAndTxEngine(
+            esplora = BitcoinEsploraClient(httpClient = httpClientOverride),
+            pendingSpentTracker = pendingSpentUtxoTracker
+        )
+    } else {
+        BitcoinWalletSyncAndTxEngine(
+            pendingSpentTracker = pendingSpentUtxoTracker
+        )
+    }
     private val blockExplorerEngine = MobileBlockExplorerEngine(
         apiClient = repository.apiV2Client,
         historyEngine = walletTxHistoryEngine
@@ -615,21 +657,35 @@ class MintlayerSurveillanceViewModel(
     // =========================================================================
     // ML POOLOPS MONITORING SUITE (OPTIONAL READ-ONLY COMPANION PER POOLOPS_INTEROP.md v1)
     // =========================================================================
-    private val poolOpsVaultStore = PoolOpsVaultStore(application)
-    private val poolOpsClient = PoolOpsCompanionClient()
+    private val poolOpsVaultStore = if (poolOpsKeyProviderOverride != null) {
+        PoolOpsVaultStore(application, keyProvider = poolOpsKeyProviderOverride)
+    } else {
+        PoolOpsVaultStore(application)
+    }
+    private val poolOpsClient = if (httpClientOverride != null) {
+        PoolOpsCompanionClient(restClient = httpClientOverride, sseClient = httpClientOverride)
+    } else {
+        PoolOpsCompanionClient()
+    }
     private var poolOpsPollJob: Job? = null
     private var poolOpsSseJob: Job? = null
     private var refreshPoolOpsJob: Job? = null
+    private val refreshPoolOpsGeneration = AtomicLong(0L)
     @Volatile
     private var poolOpsSessionGeneration: Long = 0L
     @Volatile
     private var poolOpsForegroundActive: Boolean = true
     private var nonCustodialSyncJob: Job? = null
+    private val nonCustodialSyncGeneration = AtomicLong(0L)
+    @Volatile
+    private var activeNonCustodialSyncIsFullAudit: Boolean = false
+    private val consecutiveIncompleteAutoSyncs = java.util.concurrent.atomic.AtomicInteger(0)
     private var nonCustodialRetryJob: Job? = null
     private var pendingAutoFocusImportedWallet: Boolean = false
     private var lastNonCustodialAutoSyncAttemptMs: Long = 0L
     private var lastBtcSyncMs: Long = 0L
     private var inspectWalletJob: Job? = null
+    private val inspectWalletGeneration = AtomicLong(0L)
 
     private val _poolOpsConfig = MutableStateFlow<PoolOpsPairingConfig?>(poolOpsVaultStore.loadConfig())
     val poolOpsConfig: StateFlow<PoolOpsPairingConfig?> = _poolOpsConfig.asStateFlow()
@@ -662,16 +718,38 @@ class MintlayerSurveillanceViewModel(
     val pendingColdDecommFromExternalOrigin: StateFlow<Boolean> = _pendingColdDecommFromExternalOrigin.asStateFlow()
 
     // Isolated Hardware-Keystore Vaults for Dedicated Pool Operator Roles (strictly separate from Main Wallet)
-    private val poolPayoutsVaultManager = WalletVaultManager(
-        context = application,
-        keyStoreAlias = WalletVaultManager.POOL_PAYOUTS_KEYSTORE_ALIAS,
-        prefsName = WalletVaultManager.POOL_PAYOUTS_PREFS_NAME
-    )
-    private val coldDecommVaultManager = WalletVaultManager(
-        context = application,
-        keyStoreAlias = WalletVaultManager.COLD_DECOMM_KEYSTORE_ALIAS,
-        prefsName = WalletVaultManager.COLD_DECOMM_PREFS_NAME
-    )
+    private val poolPayoutsVaultManager = if (walletKeyProviderOverride != null) {
+        WalletVaultManager(
+            context = application,
+            cryptoEngine = cryptoEngine,
+            keyStoreAlias = WalletVaultManager.POOL_PAYOUTS_KEYSTORE_ALIAS,
+            prefsName = WalletVaultManager.POOL_PAYOUTS_PREFS_NAME,
+            keyProvider = walletKeyProviderOverride
+        )
+    } else {
+        WalletVaultManager(
+            context = application,
+            cryptoEngine = cryptoEngine,
+            keyStoreAlias = WalletVaultManager.POOL_PAYOUTS_KEYSTORE_ALIAS,
+            prefsName = WalletVaultManager.POOL_PAYOUTS_PREFS_NAME
+        )
+    }
+    private val coldDecommVaultManager = if (walletKeyProviderOverride != null) {
+        WalletVaultManager(
+            context = application,
+            cryptoEngine = cryptoEngine,
+            keyStoreAlias = WalletVaultManager.COLD_DECOMM_KEYSTORE_ALIAS,
+            prefsName = WalletVaultManager.COLD_DECOMM_PREFS_NAME,
+            keyProvider = walletKeyProviderOverride
+        )
+    } else {
+        WalletVaultManager(
+            context = application,
+            cryptoEngine = cryptoEngine,
+            keyStoreAlias = WalletVaultManager.COLD_DECOMM_KEYSTORE_ALIAS,
+            prefsName = WalletVaultManager.COLD_DECOMM_PREFS_NAME
+        )
+    }
 
     private val _poolPayoutsWalletState = MutableStateFlow(
         PoolOperatorRoleWalletUiState(
@@ -707,11 +785,16 @@ class MintlayerSurveillanceViewModel(
         _coldDecommWalletState.asStateFlow()
 
     private var poolPayoutsSyncJob: Job? = null
+    private val poolPayoutsSyncGeneration = AtomicLong(0L)
     private var poolPayoutsDestSyncJob: Job? = null
+    private val poolPayoutsDestSyncGeneration = AtomicLong(0L)
     private var coldDecommSyncJob: Job? = null
+    private val coldDecommSyncGeneration = AtomicLong(0L)
 
-    // Single-flight broadcast / vault-migration mutex (P1-20) and local send-sheet tracker (P1-22)
+    // Single-flight broadcast, vault-mutation, and PoolOps-pairing mutexes (P1-20, Track 5 C1–C5)
     private val txExecutionMutex = Mutex()
+    private val vaultMutationMutex = Mutex()
+    private val poolOpsPairingMutex = Mutex()
     private val activeLocalSendSheetCount = java.util.concurrent.atomic.AtomicInteger(0)
 
     // Persisted across Activity configuration changes so locked deep links are never lost (P1-21)
@@ -773,6 +856,22 @@ class MintlayerSurveillanceViewModel(
     internal fun releaseTxExecutionLockForTest() {
         if (txExecutionMutex.isLocked) {
             txExecutionMutex.unlock()
+        }
+    }
+
+    internal fun tryAcquireVaultMutationLockForTest(): Boolean = vaultMutationMutex.tryLock()
+
+    internal fun releaseVaultMutationLockForTest() {
+        if (vaultMutationMutex.isLocked) {
+            vaultMutationMutex.unlock()
+        }
+    }
+
+    internal fun tryAcquirePoolOpsPairingLockForTest(): Boolean = poolOpsPairingMutex.tryLock()
+
+    internal fun releasePoolOpsPairingLockForTest() {
+        if (poolOpsPairingMutex.isLocked) {
+            poolOpsPairingMutex.unlock()
         }
     }
 
@@ -850,6 +949,7 @@ class MintlayerSurveillanceViewModel(
         InAppAuthPromptGuard.clearPendingLock()
         _isAppLocked.value = false
         setPoolOpsForegroundActive(true)
+        onAppForegrounded()
     }
 
     // P1-4: Immediate local pending-spent UTXO eviction preventing accidental BTC BIP-125 RBF
@@ -1020,90 +1120,118 @@ class MintlayerSurveillanceViewModel(
         backupVerified: Boolean = false,
         requireHardwareUserAuth: Boolean = false,
         unlockedEncryptCipher: Cipher? = null,
+        allowOverwriteExisting: Boolean = false,
         onResult: (Result<NonCustodialVaultProfile>) -> Unit = {}
     ) {
+        val flow = stateFlowForPoolRole(role)
+        if (txExecutionMutex.isLocked) {
+            val err = IllegalStateException("Cannot modify ${role.title} while a transaction broadcast is in progress.")
+            flow.value = flow.value.copy(statusMessage = err.message)
+            onResult(Result.failure(err))
+            return
+        }
         viewModelScope.launch {
-            val targetVault = vaultForPoolRole(role)
-            val otherRole = if (role == PoolOperatorWalletRole.PAYOUTS) {
-                PoolOperatorWalletRole.COLD_DECOMMISSION
-            } else {
-                PoolOperatorWalletRole.PAYOUTS
+            if (!vaultMutationMutex.tryLock()) {
+                val err = IllegalStateException("Another wallet creation or import is already in progress.")
+                flow.value = flow.value.copy(statusMessage = err.message)
+                onResult(Result.failure(err))
+                return@launch
             }
-            val otherVault = vaultForPoolRole(otherRole)
-
-            val res = withContext(Dispatchers.Default) {
-                val validation = Bip39MnemonicEngine.validateMnemonic(rawMnemonic)
-                if (!validation.isValid) {
-                    val safeMsg = if (validation.invalidWords.isNotEmpty()) {
-                        "Recovery phrase contains ${validation.invalidWords.size} unrecognized BIP-39 word(s). Check spelling and try again."
-                    } else {
-                        validation.errorMessage
-                    }
-                    return@withContext Result.failure<NonCustodialVaultProfile>(
-                        IllegalArgumentException(safeMsg)
+            val resultToDeliver: Result<NonCustodialVaultProfile> = try {
+                val targetVault = vaultForPoolRole(role)
+                if (targetVault.hasVault() && !allowOverwriteExisting) {
+                    val err = IllegalStateException(
+                        "${role.title} already exists. Wipe the existing vault first before creating or importing a replacement."
                     )
-                }
-                val cleanPass = passphrase?.takeIf { it.isNotEmpty() }
-                val candidateAddr = runCatching {
-                    val derived = NativeMintlayerCryptoEngine.deriveMainnetAccount(
-                        validation.normalizedPhrase,
-                        cleanPass
-                    )
-                    try {
-                        derived.primaryReceiveAddress
-                    } finally {
-                        derived.wipePrivateMaterial()
-                    }
-                }.getOrElse { err ->
-                    return@withContext Result.failure<NonCustodialVaultProfile>(err)
-                }
-
-                val conflictError = WalletVaultManager.validateDistinctRoleAddress(
-                    candidateAddress = candidateAddr,
-                    mainWalletAddresses = walletVaultManager.listAccounts().map { it.primaryReceiveAddress },
-                    otherRoleAddress = otherVault.loadProfile()?.primaryReceiveAddress
-                )
-                if (conflictError != null) {
-                    return@withContext Result.failure<NonCustodialVaultProfile>(
-                        IllegalArgumentException(conflictError)
-                    )
-                }
-
-                // Atomically replace isolated role vault ONLY AFTER new Keystore encryption succeeds (P0-10)
-                targetVault.createOrImportVault(
-                    rawMnemonic = validation.normalizedPhrase,
-                    passphrase = cleanPass,
-                    walletName = walletName.trim().ifBlank { role.title },
-                    backupVerified = backupVerified,
-                    replaceExistingVault = true,
-                    requireHardwareUserAuth = requireHardwareUserAuth || (unlockedEncryptCipher != null),
-                    unlockedEncryptCipher = unlockedEncryptCipher
-                )
-            }
-
-            val flow = stateFlowForPoolRole(role)
-            res.onSuccess { profile ->
-                if (role == PoolOperatorWalletRole.PAYOUTS) {
-                    poolPayoutsSyncJob?.cancel()
-                    poolPayoutsSyncJob = null
+                    flow.value = flow.value.copy(statusMessage = err.message)
+                    Result.failure(err)
                 } else {
-                    coldDecommSyncJob?.cancel()
-                    coldDecommSyncJob = null
+                    val otherRole = if (role == PoolOperatorWalletRole.PAYOUTS) {
+                        PoolOperatorWalletRole.COLD_DECOMMISSION
+                    } else {
+                        PoolOperatorWalletRole.PAYOUTS
+                    }
+                    val otherVault = vaultForPoolRole(otherRole)
+
+                    val res = withContext(Dispatchers.Default) {
+                        val validation = Bip39MnemonicEngine.validateMnemonic(rawMnemonic)
+                        if (!validation.isValid) {
+                            val safeMsg = if (validation.invalidWords.isNotEmpty()) {
+                                "Recovery phrase contains ${validation.invalidWords.size} unrecognized BIP-39 word(s). Check spelling and try again."
+                            } else {
+                                validation.errorMessage
+                            }
+                            return@withContext Result.failure<NonCustodialVaultProfile>(
+                                IllegalArgumentException(safeMsg)
+                            )
+                        }
+                        val cleanPass = passphrase?.takeIf { it.isNotEmpty() }
+                        val candidateAddr = runCatching {
+                            val derived = cryptoEngine.deriveMainnetAccount(
+                                validation.normalizedPhrase,
+                                cleanPass
+                            )
+                            try {
+                                derived.primaryReceiveAddress
+                            } finally {
+                                derived.wipePrivateMaterial()
+                            }
+                        }.getOrElse { err ->
+                            return@withContext Result.failure<NonCustodialVaultProfile>(err)
+                        }
+
+                        val conflictError = WalletVaultManager.validateDistinctRoleAddress(
+                            candidateAddress = candidateAddr,
+                            mainWalletAddresses = walletVaultManager.listAccounts().map { it.primaryReceiveAddress },
+                            otherRoleAddress = otherVault.loadProfile()?.primaryReceiveAddress
+                        )
+                        if (conflictError != null) {
+                            return@withContext Result.failure<NonCustodialVaultProfile>(
+                                IllegalArgumentException(conflictError)
+                            )
+                        }
+
+                        // Atomically write isolated role vault ONLY AFTER new Keystore encryption succeeds (P0-10)
+                        targetVault.createOrImportVault(
+                            rawMnemonic = validation.normalizedPhrase,
+                            passphrase = cleanPass,
+                            walletName = walletName.trim().ifBlank { role.title },
+                            backupVerified = backupVerified,
+                            replaceExistingVault = true,
+                            requireHardwareUserAuth = requireHardwareUserAuth || (unlockedEncryptCipher != null),
+                            unlockedEncryptCipher = unlockedEncryptCipher
+                        )
+                    }
+
+                    res.onSuccess { profile ->
+                        if (role == PoolOperatorWalletRole.PAYOUTS) {
+                            poolPayoutsSyncGeneration.incrementAndGet()
+                            poolPayoutsSyncJob?.cancel()
+                            poolPayoutsSyncJob = null
+                        } else {
+                            coldDecommSyncGeneration.incrementAndGet()
+                            coldDecommSyncJob?.cancel()
+                            coldDecommSyncJob = null
+                        }
+                        flow.value = PoolOperatorRoleWalletUiState(
+                            role = role,
+                            profile = profile,
+                            snapshot = null,
+                            isSyncing = false,
+                            statusMessage = "Dedicated ${role.title} secured in isolated Keystore • Syncing…"
+                        )
+                        syncPoolOperatorWallet(role)
+                    }.onFailure { err ->
+                        flow.value = flow.value.copy(
+                            statusMessage = err.message ?: "Unable to save ${role.title}."
+                        )
+                    }
+                    res
                 }
-                flow.value = PoolOperatorRoleWalletUiState(
-                    role = role,
-                    profile = profile,
-                    snapshot = null,
-                    isSyncing = false,
-                    statusMessage = "Dedicated ${role.title} secured in isolated Keystore • Syncing…"
-                )
-                syncPoolOperatorWallet(role)
-            }.onFailure { err ->
-                flow.value = flow.value.copy(
-                    statusMessage = err.message ?: "Unable to save ${role.title}."
-                )
+            } finally {
+                vaultMutationMutex.unlock()
             }
-            onResult(res)
+            onResult(resultToDeliver)
         }
     }
 
@@ -1157,6 +1285,7 @@ class MintlayerSurveillanceViewModel(
     fun selectPoolPayoutsMainAccount(accountId: String) {
         val clean = accountId.trim()
         if (clean.isEmpty()) return
+        poolPayoutsDestSyncGeneration.incrementAndGet()
         poolPayoutsDestSyncJob?.cancel()
         poolPayoutsDestSyncJob = null
         poolPayoutsSelectionPrefs.edit().putString("selected_pool_payouts_account_id", clean).apply()
@@ -1177,71 +1306,88 @@ class MintlayerSurveillanceViewModel(
         unlockedEncryptCipher: Cipher? = null,
         onResult: (Result<NonCustodialVaultProfile>) -> Unit = {}
     ) {
+        if (txExecutionMutex.isLocked) {
+            val err = IllegalStateException("Cannot create Pool Payouts account while a transaction broadcast is in progress.")
+            _poolPayoutsDestinationState.value = _poolPayoutsDestinationState.value.copy(statusMessage = err.message)
+            onResult(Result.failure(err))
+            return
+        }
         viewModelScope.launch {
-            val res = withContext(Dispatchers.Default) {
-                val validation = Bip39MnemonicEngine.validateMnemonic(rawMnemonic)
-                if (!validation.isValid) {
-                    val safeMsg = if (validation.invalidWords.isNotEmpty()) {
-                        "Recovery phrase contains ${validation.invalidWords.size} unrecognized BIP-39 word(s). Check spelling and try again."
-                    } else {
-                        validation.errorMessage
+            if (!vaultMutationMutex.tryLock()) {
+                val err = IllegalStateException("Another wallet creation or import is already in progress.")
+                _poolPayoutsDestinationState.value = _poolPayoutsDestinationState.value.copy(statusMessage = err.message)
+                onResult(Result.failure(err))
+                return@launch
+            }
+            val resultToDeliver: Result<NonCustodialVaultProfile> = try {
+                val res = withContext(Dispatchers.Default) {
+                    val validation = Bip39MnemonicEngine.validateMnemonic(rawMnemonic)
+                    if (!validation.isValid) {
+                        val safeMsg = if (validation.invalidWords.isNotEmpty()) {
+                            "Recovery phrase contains ${validation.invalidWords.size} unrecognized BIP-39 word(s). Check spelling and try again."
+                        } else {
+                            validation.errorMessage
+                        }
+                        return@withContext Result.failure<NonCustodialVaultProfile>(IllegalArgumentException(safeMsg))
                     }
-                    return@withContext Result.failure<NonCustodialVaultProfile>(IllegalArgumentException(safeMsg))
-                }
-                val cleanPass = passphrase?.takeIf { it.isNotEmpty() }
-                val candidateAddr = runCatching {
-                    val derived = NativeMintlayerCryptoEngine.deriveMainnetAccount(
-                        validation.normalizedPhrase,
-                        cleanPass
-                    )
-                    try {
-                        derived.primaryReceiveAddress
-                    } finally {
-                        derived.wipePrivateMaterial()
-                    }
-                }.getOrElse { err ->
-                    return@withContext Result.failure<NonCustodialVaultProfile>(err)
-                }
-                val coldAddr = coldDecommVaultManager.loadProfile()?.primaryReceiveAddress
-                if (!coldAddr.isNullOrBlank() && coldAddr.equals(candidateAddr, ignoreCase = true)) {
-                    return@withContext Result.failure<NonCustodialVaultProfile>(
-                        IllegalArgumentException(
-                            "This recovery phrase matches your Cold Decommission Vault. Keep Cold Decommission strictly separate from Main Wallet accounts."
+                    val cleanPass = passphrase?.takeIf { it.isNotEmpty() }
+                    val candidateAddr = runCatching {
+                        val derived = cryptoEngine.deriveMainnetAccount(
+                            validation.normalizedPhrase,
+                            cleanPass
                         )
+                        try {
+                            derived.primaryReceiveAddress
+                        } finally {
+                            derived.wipePrivateMaterial()
+                        }
+                    }.getOrElse { err ->
+                        return@withContext Result.failure<NonCustodialVaultProfile>(err)
+                    }
+                    val coldAddr = coldDecommVaultManager.loadProfile()?.primaryReceiveAddress
+                    if (!coldAddr.isNullOrBlank() && coldAddr.equals(candidateAddr, ignoreCase = true)) {
+                        return@withContext Result.failure<NonCustodialVaultProfile>(
+                            IllegalArgumentException(
+                                "This recovery phrase matches your Cold Decommission Vault. Keep Cold Decommission strictly separate from Main Wallet accounts."
+                            )
+                        )
+                    }
+                    val hadMainWallet = walletVaultManager.hasVault()
+                    walletVaultManager.createOrImportVault(
+                        rawMnemonic = validation.normalizedPhrase,
+                        passphrase = cleanPass,
+                        walletName = walletName.trim().ifBlank { "Pool Payouts" },
+                        backupVerified = backupVerified,
+                        switchToNewAccount = !hadMainWallet,
+                        requireHardwareUserAuth = requireHardwareUserAuth || (unlockedEncryptCipher != null),
+                        unlockedEncryptCipher = unlockedEncryptCipher
                     )
                 }
-                val hadMainWallet = walletVaultManager.hasVault()
-                walletVaultManager.createOrImportVault(
-                    rawMnemonic = validation.normalizedPhrase,
-                    passphrase = cleanPass,
-                    walletName = walletName.trim().ifBlank { "Pool Payouts" },
-                    backupVerified = backupVerified,
-                    switchToNewAccount = !hadMainWallet,
-                    requireHardwareUserAuth = requireHardwareUserAuth || (unlockedEncryptCipher != null),
-                    unlockedEncryptCipher = unlockedEncryptCipher
-                )
-            }
-            res.onSuccess { profile ->
-                _walletAccounts.value = walletVaultManager.listAccounts()
-                if (_nonCustodialVaultProfile.value == null) {
-                    _nonCustodialVaultProfile.value = walletVaultManager.loadProfile()
-                    syncNonCustodialWalletNow()
+                res.onSuccess { profile ->
+                    _walletAccounts.value = walletVaultManager.listAccounts()
+                    if (_nonCustodialVaultProfile.value == null) {
+                        _nonCustodialVaultProfile.value = walletVaultManager.loadProfile()
+                        syncNonCustodialWalletNow()
+                    }
+                    poolPayoutsSelectionPrefs.edit()
+                        .putString("selected_pool_payouts_account_id", profile.accountId)
+                        .apply()
+                    _poolPayoutsDestinationState.value = buildPoolPayoutsDestinationUiState(
+                        snapshot = null,
+                        isSyncing = false,
+                        statusMessage = "\"${profile.walletName}\" ready in Main Wallet • Syncing…"
+                    )
+                    syncPoolPayoutsDestinationNow()
+                }.onFailure { err ->
+                    _poolPayoutsDestinationState.value = _poolPayoutsDestinationState.value.copy(
+                        statusMessage = err.message ?: "Unable to create Pool Payouts account."
+                    )
                 }
-                poolPayoutsSelectionPrefs.edit()
-                    .putString("selected_pool_payouts_account_id", profile.accountId)
-                    .apply()
-                _poolPayoutsDestinationState.value = buildPoolPayoutsDestinationUiState(
-                    snapshot = null,
-                    isSyncing = false,
-                    statusMessage = "\"${profile.walletName}\" ready in Main Wallet • Syncing…"
-                )
-                syncPoolPayoutsDestinationNow()
-            }.onFailure { err ->
-                _poolPayoutsDestinationState.value = _poolPayoutsDestinationState.value.copy(
-                    statusMessage = err.message ?: "Unable to create Pool Payouts account."
-                )
+                res
+            } finally {
+                vaultMutationMutex.unlock()
             }
-            onResult(res)
+            onResult(resultToDeliver)
         }
     }
 
@@ -1285,6 +1431,7 @@ class MintlayerSurveillanceViewModel(
                 migrated
             }
             res.onSuccess { importedProfile ->
+                poolPayoutsSyncGeneration.incrementAndGet()
                 poolPayoutsSyncJob?.cancel()
                 poolPayoutsSyncJob = null
                 _poolPayoutsWalletState.value = PoolOperatorRoleWalletUiState(role = PoolOperatorWalletRole.PAYOUTS)
@@ -1317,11 +1464,24 @@ class MintlayerSurveillanceViewModel(
         val expectedAccountId = selected.accountId
         val xpubBytes = runCatching { NativeMintlayerCryptoEngine.hexToBytes(selected.accountPubKeyHex) }.getOrNull()
             ?: return
+        // Avoid duplicate simultaneous HD scan against the active Main Wallet account (startup contention fix).
+        if (expectedAccountId == _nonCustodialVaultProfile.value?.accountId &&
+            _isSyncingNonCustodialWallet.value &&
+            nonCustodialSyncJob?.isActive == true
+        ) {
+            _poolPayoutsDestinationState.value = buildPoolPayoutsDestinationUiState(
+                snapshot = _nonCustodialSnapshot.value,
+                isSyncing = false,
+                statusMessage = _poolPayoutsDestinationState.value.statusMessage
+            )
+            return
+        }
         if (_poolPayoutsDestinationState.value.isSyncing && poolPayoutsDestSyncJob?.isActive == true) return
+        val syncGen = poolPayoutsDestSyncGeneration.incrementAndGet()
 
-        val job = viewModelScope.launch {
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             fun isSelectedStillValid(): Boolean {
-                if (!coroutineContext.isActive || poolPayoutsDestSyncJob !== coroutineContext[Job]) return false
+                if (!coroutineContext.isActive || syncGen != poolPayoutsDestSyncGeneration.get()) return false
                 val currentSelectedId = _poolPayoutsDestinationState.value.selectedAccount?.accountId
                 return currentSelectedId == expectedAccountId
             }
@@ -1338,7 +1498,12 @@ class MintlayerSurveillanceViewModel(
                 )
                 if (!isSelectedStillValid()) return@launch
                 // P2-4: Never regress HD indices or clobber verified cached MLS-01 token holdings on partial sync.
-                val snap = reconcilePartialWalletSnapshot(previous = previousDestSnap, incoming = rawSnap)
+                val reconciledSnap = reconcilePartialWalletSnapshot(previous = previousDestSnap, incoming = rawSnap)
+                val snap = applyPendingSpentMlFilter(
+                    accountId = expectedAccountId,
+                    snap = reconciledSnap,
+                    reconcileWithChain = reconciledSnap.isCompleteGapVerified && !reconciledSnap.hasTruncatedApiListing
+                )
                 computeNonRegressingAddressIndices(
                     existingReceiveIndex = selected.nextUnusedReceiveIndex,
                     existingChangeIndex = selected.nextUnusedChangeIndex,
@@ -1369,9 +1534,14 @@ class MintlayerSurveillanceViewModel(
                         statusMessage = "Sync paused: ${e.message ?: "network error"}"
                     )
                 }
+            } finally {
+                if (syncGen == poolPayoutsDestSyncGeneration.get()) {
+                    _poolPayoutsDestinationState.value = _poolPayoutsDestinationState.value.copy(isSyncing = false)
+                }
             }
         }
         poolPayoutsDestSyncJob = job
+        job.start()
     }
 
     fun syncAllPoolOperatorWallets() {
@@ -1391,8 +1561,19 @@ class MintlayerSurveillanceViewModel(
         val expectedAddr = targetVault.loadProfile()?.primaryReceiveAddress ?: return
         val activeJob = if (role == PoolOperatorWalletRole.PAYOUTS) poolPayoutsSyncJob else coldDecommSyncJob
         if (flow.value.isSyncing && activeJob?.isActive == true) return
+        val roleGenCounter = if (role == PoolOperatorWalletRole.PAYOUTS) {
+            poolPayoutsSyncGeneration
+        } else {
+            coldDecommSyncGeneration
+        }
+        val syncGen = roleGenCounter.incrementAndGet()
 
-        val job = viewModelScope.launch {
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            fun isRoleSyncStillValid(): Boolean =
+                coroutineContext.isActive &&
+                    syncGen == roleGenCounter.get() &&
+                    targetVault.loadProfile()?.primaryReceiveAddress == expectedAddr
+
             flow.value = flow.value.copy(
                 isSyncing = true,
                 statusMessage = "Syncing ${role.title}…"
@@ -1404,13 +1585,13 @@ class MintlayerSurveillanceViewModel(
                     previousSnapshot = previousRoleSnap
                 )
                 val currentProfile = targetVault.loadProfile()
-                if (currentProfile?.primaryReceiveAddress != expectedAddr) return@launch
+                if (!isRoleSyncStillValid() || currentProfile?.primaryReceiveAddress != expectedAddr) return@launch
                 // P2-4: Never regress HD indices or clobber verified cached MLS-01 token holdings on partial sync.
                 val reconciledSnap = reconcilePartialWalletSnapshot(previous = previousRoleSnap, incoming = rawSnap)
                 val snap = applyPendingSpentMlFilter(
                     accountId = role.roleId,
                     snap = reconciledSnap,
-                    reconcileWithChain = true
+                    reconcileWithChain = reconciledSnap.isCompleteGapVerified && !reconciledSnap.hasTruncatedApiListing
                 )
                 computeNonRegressingAddressIndices(
                     existingReceiveIndex = currentProfile.nextUnusedReceiveIndex,
@@ -1423,6 +1604,7 @@ class MintlayerSurveillanceViewModel(
                     )
                 }
                 val refreshedProfile = targetVault.loadProfile()
+                if (!isRoleSyncStillValid()) return@launch
                 flow.value = PoolOperatorRoleWalletUiState(
                     role = role,
                     profile = refreshedProfile,
@@ -1433,15 +1615,14 @@ class MintlayerSurveillanceViewModel(
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                if (targetVault.loadProfile()?.primaryReceiveAddress == expectedAddr) {
+                if (isRoleSyncStillValid()) {
                     flow.value = flow.value.copy(
                         isSyncing = false,
                         statusMessage = "Sync paused: ${e.message ?: "network error"}"
                     )
                 }
             } finally {
-                val currentJob = if (role == PoolOperatorWalletRole.PAYOUTS) poolPayoutsSyncJob else coldDecommSyncJob
-                if (currentJob === coroutineContext[Job]) {
+                if (syncGen == roleGenCounter.get()) {
                     flow.value = flow.value.copy(isSyncing = false)
                 }
             }
@@ -1451,6 +1632,7 @@ class MintlayerSurveillanceViewModel(
         } else {
             coldDecommSyncJob = job
         }
+        job.start()
     }
 
     fun revealPoolOperatorRecoveryPhrase(
@@ -1478,16 +1660,35 @@ class MintlayerSurveillanceViewModel(
     }
 
     fun wipePoolOperatorWallet(role: PoolOperatorWalletRole) {
-        if (role == PoolOperatorWalletRole.PAYOUTS) {
-            poolPayoutsSyncJob?.cancel()
-            poolPayoutsSyncJob = null
-        } else {
-            coldDecommSyncJob?.cancel()
-            coldDecommSyncJob = null
+        val flow = stateFlowForPoolRole(role)
+        if (txExecutionMutex.isLocked) {
+            flow.value = flow.value.copy(
+                statusMessage = "Cannot remove ${role.title} while a transaction broadcast is in progress."
+            )
+            return
         }
-        pendingSpentUtxoTracker.clearAccount(accountId = role.roleId)
-        vaultForPoolRole(role).wipeVault()
-        stateFlowForPoolRole(role).value = PoolOperatorRoleWalletUiState(role = role)
+        if (!vaultMutationMutex.tryLock()) {
+            flow.value = flow.value.copy(
+                statusMessage = "Another wallet operation is already in progress."
+            )
+            return
+        }
+        try {
+            if (role == PoolOperatorWalletRole.PAYOUTS) {
+                poolPayoutsSyncGeneration.incrementAndGet()
+                poolPayoutsSyncJob?.cancel()
+                poolPayoutsSyncJob = null
+            } else {
+                coldDecommSyncGeneration.incrementAndGet()
+                coldDecommSyncJob?.cancel()
+                coldDecommSyncJob = null
+            }
+            pendingSpentUtxoTracker.clearAccount(accountId = role.roleId)
+            vaultForPoolRole(role).wipeVault()
+            flow.value = PoolOperatorRoleWalletUiState(role = role)
+        } finally {
+            vaultMutationMutex.unlock()
+        }
     }
 
     fun preparePoolOperatorTransfer(
@@ -1998,29 +2199,40 @@ class MintlayerSurveillanceViewModel(
         baseUrl: String,
         sixDigitCode: String,
         certFingerprintSha256: String = "",
-        allowPrivateHttp: Boolean = false,
         onResult: (Result<PoolOpsPairingConfig>) -> Unit = {}
     ) {
         viewModelScope.launch {
-            val exchanged = poolOpsClient.exchangePairingCode(
-                baseUrl = baseUrl,
-                sixDigitCode = sixDigitCode,
-                certFingerprintSha256 = certFingerprintSha256,
-                allowPrivateHttp = false
-            )
-            exchanged.onSuccess { parsed ->
-                persistPairedPoolOps(
-                    baseUrl = parsed.baseUrl,
-                    bearerToken = parsed.token,
-                    nodeId = parsed.nodeId,
-                    label = parsed.label,
-                    certFingerprintSha256 = parsed.certFingerprintSha256,
-                    onResult = onResult
-                )
-            }.onFailure { err ->
-                _poolOpsStatusMessage.value = err.message ?: "Pairing code exchange failed."
+            if (!poolOpsPairingMutex.tryLock()) {
+                val err = IllegalStateException("PoolOps pairing is already in progress.")
+                _poolOpsStatusMessage.value = err.message
                 onResult(Result.failure(err))
+                return@launch
             }
+            val resultToDeliver: Result<PoolOpsPairingConfig> = try {
+                val exchanged = poolOpsClient.exchangePairingCode(
+                    baseUrl = baseUrl,
+                    sixDigitCode = sixDigitCode,
+                    certFingerprintSha256 = certFingerprintSha256
+                )
+                exchanged.fold(
+                    onSuccess = { parsed ->
+                        persistPairedPoolOps(
+                            baseUrl = parsed.baseUrl,
+                            bearerToken = parsed.token,
+                            nodeId = parsed.nodeId,
+                            label = parsed.label,
+                            certFingerprintSha256 = parsed.certFingerprintSha256
+                        )
+                    },
+                    onFailure = { err ->
+                        _poolOpsStatusMessage.value = err.message ?: "Pairing code exchange failed."
+                        Result.failure(err)
+                    }
+                )
+            } finally {
+                poolOpsPairingMutex.unlock()
+            }
+            onResult(resultToDeliver)
         }
     }
 
@@ -2030,14 +2242,12 @@ class MintlayerSurveillanceViewModel(
         nodeId: String,
         label: String,
         certFingerprintSha256: String = "",
-        allowPrivateHttp: Boolean = false,
         onResult: (Result<PoolOpsPairingConfig>) -> Unit = {}
     ) {
         val cleanToken = bearerToken.trim()
         val policy = PoolOpsTransportGuard.validatePairingConfig(
             baseUrl = baseUrl,
-            certFingerprintSha256 = certFingerprintSha256,
-            allowPrivateHttp = false
+            certFingerprintSha256 = certFingerprintSha256
         )
         if (policy.isFailure) {
             val err = policy.exceptionOrNull()!!
@@ -2051,36 +2261,59 @@ class MintlayerSurveillanceViewModel(
         // token (`mlpo_pair_...`) that must be exchanged over pinned HTTPS for a per-device `mlpo_live_...` token.
         if (cleanToken.startsWith("mlpo_pair_", ignoreCase = true)) {
             viewModelScope.launch {
-                val exchanged = poolOpsClient.exchangeBootstrapToken(
-                    baseUrl = validatedBase,
-                    bootstrapToken = cleanToken,
-                    certFingerprintSha256 = validatedFp
-                )
-                exchanged.onSuccess { parsed ->
-                    persistPairedPoolOps(
-                        baseUrl = parsed.baseUrl,
-                        bearerToken = parsed.token,
-                        nodeId = parsed.nodeId.ifBlank { nodeId },
-                        label = parsed.label.ifBlank { label },
-                        certFingerprintSha256 = parsed.certFingerprintSha256.ifBlank { validatedFp },
-                        onResult = onResult
-                    )
-                }.onFailure { err ->
-                    _poolOpsStatusMessage.value = err.message ?: "Bootstrap token exchange failed."
+                if (!poolOpsPairingMutex.tryLock()) {
+                    val err = IllegalStateException("PoolOps pairing is already in progress.")
+                    _poolOpsStatusMessage.value = err.message
                     onResult(Result.failure(err))
+                    return@launch
                 }
+                val resultToDeliver: Result<PoolOpsPairingConfig> = try {
+                    val exchanged = poolOpsClient.exchangeBootstrapToken(
+                        baseUrl = validatedBase,
+                        bootstrapToken = cleanToken,
+                        certFingerprintSha256 = validatedFp
+                    )
+                    exchanged.fold(
+                        onSuccess = { parsed ->
+                            persistPairedPoolOps(
+                                baseUrl = parsed.baseUrl,
+                                bearerToken = parsed.token,
+                                nodeId = parsed.nodeId.ifBlank { nodeId },
+                                label = parsed.label.ifBlank { label },
+                                certFingerprintSha256 = parsed.certFingerprintSha256.ifBlank { validatedFp }
+                            )
+                        },
+                        onFailure = { err ->
+                            _poolOpsStatusMessage.value = err.message ?: "Bootstrap token exchange failed."
+                            Result.failure(err)
+                        }
+                    )
+                } finally {
+                    poolOpsPairingMutex.unlock()
+                }
+                onResult(resultToDeliver)
             }
             return
         }
 
-        persistPairedPoolOps(
-            baseUrl = validatedBase,
-            bearerToken = cleanToken,
-            nodeId = nodeId,
-            label = label,
-            certFingerprintSha256 = validatedFp,
-            onResult = onResult
-        )
+        if (!poolOpsPairingMutex.tryLock()) {
+            val err = IllegalStateException("PoolOps pairing is already in progress.")
+            _poolOpsStatusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        val resultToDeliver: Result<PoolOpsPairingConfig> = try {
+            persistPairedPoolOps(
+                baseUrl = validatedBase,
+                bearerToken = cleanToken,
+                nodeId = nodeId,
+                label = label,
+                certFingerprintSha256 = validatedFp
+            )
+        } finally {
+            poolOpsPairingMutex.unlock()
+        }
+        onResult(resultToDeliver)
     }
 
     private fun persistPairedPoolOps(
@@ -2088,9 +2321,8 @@ class MintlayerSurveillanceViewModel(
         bearerToken: String,
         nodeId: String,
         label: String,
-        certFingerprintSha256: String,
-        onResult: (Result<PoolOpsPairingConfig>) -> Unit
-    ) {
+        certFingerprintSha256: String
+    ): Result<PoolOpsPairingConfig> {
         val cleanNodeId = nodeId.trim().ifBlank { "poolops-node" }
         val cleanLabel = label.trim().ifBlank { cleanNodeId }
         val config = PoolOpsPairingConfig(
@@ -2098,7 +2330,6 @@ class MintlayerSurveillanceViewModel(
             label = cleanLabel,
             baseUrl = baseUrl.trim().trimEnd('/'),
             certFingerprintSha256 = certFingerprintSha256.trim(),
-            allowPrivateHttp = false,
             pairedAtMs = System.currentTimeMillis()
         )
         val saved = poolOpsVaultStore.savePairing(config, bearerToken)
@@ -2112,7 +2343,7 @@ class MintlayerSurveillanceViewModel(
         }.onFailure { err ->
             _poolOpsStatusMessage.value = err.message ?: "Unable to pair PoolOps node."
         }
-        onResult(saved)
+        return saved
     }
 
     private fun isPoolOpsAuthRejected(err: Throwable?): Boolean {
@@ -2145,6 +2376,7 @@ class MintlayerSurveillanceViewModel(
         if (poolOpsForegroundActive == effectiveActive) return
         poolOpsForegroundActive = effectiveActive
         if (!effectiveActive) {
+            refreshPoolOpsGeneration.incrementAndGet()
             poolOpsPollJob?.cancel()
             poolOpsSseJob?.cancel()
             refreshPoolOpsJob?.cancel()
@@ -2158,24 +2390,37 @@ class MintlayerSurveillanceViewModel(
     }
 
     fun disconnectPoolOps() {
-        poolOpsSessionGeneration++
-        poolOpsPollJob?.cancel()
-        poolOpsSseJob?.cancel()
-        refreshPoolOpsJob?.cancel()
-        poolOpsPollJob = null
-        poolOpsSseJob = null
-        refreshPoolOpsJob = null
-        _isSyncingPoolOps.value = false
-        poolOpsVaultStore.clearPairing()
-        _poolOpsConfig.value = null
-        _poolOpsHealth.value = null
-        _poolOpsPools.value = emptyList()
-        _poolOpsRecentEvents.value = emptyList()
-        _poolOpsStatusMessage.value = null
-        com.example.widget.MintlayerAioWidgetProvider.updateSnapshotAndBroadcast(
-            context = getApplication(),
-            clearPoolOps = true
-        )
+        if (txExecutionMutex.isLocked) {
+            _poolOpsStatusMessage.value = "Cannot disconnect PoolOps while a transaction broadcast is in progress."
+            return
+        }
+        if (!poolOpsPairingMutex.tryLock()) {
+            _poolOpsStatusMessage.value = "Cannot disconnect PoolOps while pairing is in progress."
+            return
+        }
+        try {
+            poolOpsSessionGeneration++
+            refreshPoolOpsGeneration.incrementAndGet()
+            poolOpsPollJob?.cancel()
+            poolOpsSseJob?.cancel()
+            refreshPoolOpsJob?.cancel()
+            poolOpsPollJob = null
+            poolOpsSseJob = null
+            refreshPoolOpsJob = null
+            _isSyncingPoolOps.value = false
+            poolOpsVaultStore.clearPairing()
+            _poolOpsConfig.value = null
+            _poolOpsHealth.value = null
+            _poolOpsPools.value = emptyList()
+            _poolOpsRecentEvents.value = emptyList()
+            _poolOpsStatusMessage.value = null
+            com.example.widget.MintlayerAioWidgetProvider.updateSnapshotAndBroadcast(
+                context = getApplication(),
+                clearPoolOps = true
+            )
+        } finally {
+            poolOpsPairingMutex.unlock()
+        }
     }
 
     fun refreshPoolOpsNow() {
@@ -2183,8 +2428,7 @@ class MintlayerSurveillanceViewModel(
         val token = poolOpsVaultStore.loadDecryptedToken() ?: return
         val policyCheck = PoolOpsTransportGuard.validatePairingConfig(
             baseUrl = config.baseUrl,
-            certFingerprintSha256 = config.certFingerprintSha256,
-            allowPrivateHttp = false
+            certFingerprintSha256 = config.certFingerprintSha256
         )
         if (policyCheck.isFailure) {
             val msg = policyCheck.exceptionOrNull()?.message
@@ -2198,9 +2442,11 @@ class MintlayerSurveillanceViewModel(
         }
         if (_isSyncingPoolOps.value && refreshPoolOpsJob?.isActive == true) return
         val sessionGen = poolOpsSessionGeneration
-        val job = viewModelScope.launch {
+        val refreshGen = refreshPoolOpsGeneration.incrementAndGet()
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             fun isSessionValid(): Boolean =
                 coroutineContext.isActive &&
+                    refreshGen == refreshPoolOpsGeneration.get() &&
                     sessionGen == poolOpsSessionGeneration &&
                     _poolOpsConfig.value != null &&
                     poolOpsVaultStore.isPaired()
@@ -2257,15 +2503,17 @@ class MintlayerSurveillanceViewModel(
                     }
                 }
             } finally {
-                if (refreshPoolOpsJob === coroutineContext[Job]) {
+                if (refreshGen == refreshPoolOpsGeneration.get()) {
                     _isSyncingPoolOps.value = false
                 }
             }
         }
         refreshPoolOpsJob = job
+        job.start()
     }
 
     private fun startPoolOpsMonitoringLoops() {
+        refreshPoolOpsGeneration.incrementAndGet()
         poolOpsPollJob?.cancel()
         poolOpsSseJob?.cancel()
         refreshPoolOpsJob?.cancel()
@@ -2279,8 +2527,7 @@ class MintlayerSurveillanceViewModel(
         val token = poolOpsVaultStore.loadDecryptedToken() ?: return
         val policyCheck = PoolOpsTransportGuard.validatePairingConfig(
             baseUrl = config.baseUrl,
-            certFingerprintSha256 = config.certFingerprintSha256,
-            allowPrivateHttp = false
+            certFingerprintSha256 = config.certFingerprintSha256
         )
         if (policyCheck.isFailure) {
             _poolOpsStatusMessage.value = policyCheck.exceptionOrNull()?.message
@@ -2445,39 +2692,59 @@ class MintlayerSurveillanceViewModel(
         unlockedEncryptCipher: Cipher? = null,
         onResult: (Result<NonCustodialVaultProfile>) -> Unit = {}
     ) {
+        if (txExecutionMutex.isLocked) {
+            val err = IllegalStateException("Cannot create or import a wallet while a transaction broadcast is in progress.")
+            _nonCustodialStatusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
         viewModelScope.launch {
-            val res = withContext(Dispatchers.Default) {
-                walletVaultManager.createOrImportVault(
-                    rawMnemonic = rawMnemonic,
-                    passphrase = passphrase,
-                    walletName = walletName,
-                    backupVerified = backupVerified,
-                    requireHardwareUserAuth = requireHardwareUserAuth || (unlockedEncryptCipher != null),
-                    unlockedEncryptCipher = unlockedEncryptCipher
-                )
+            if (!vaultMutationMutex.tryLock()) {
+                val err = IllegalStateException("Another wallet creation or import is already in progress.")
+                _nonCustodialStatusMessage.value = err.message
+                onResult(Result.failure(err))
+                return@launch
             }
-            res.onSuccess { profile ->
-                nonCustodialRetryJob?.cancel()
-                nonCustodialRetryJob = null
-                nonCustodialSyncJob?.cancel()
-                nonCustodialSyncJob = null
-                _isSyncingNonCustodialWallet.value = false
-                _nonCustodialVaultProfile.value = profile
-                _walletAccounts.value = walletVaultManager.listAccounts()
-                _nonCustodialSnapshot.value = null
-                _bitcoinSnapshot.value = null
-                _nonCustodialTxHistory.value = emptyList()
-                if (_notificationPreferences.value.primaryWalletAddress.isBlank()) {
-                    pendingAutoFocusImportedWallet = true
+            val resultToDeliver: Result<NonCustodialVaultProfile> = try {
+                val res = withContext(Dispatchers.Default) {
+                    walletVaultManager.createOrImportVault(
+                        rawMnemonic = rawMnemonic,
+                        passphrase = passphrase,
+                        walletName = walletName,
+                        backupVerified = backupVerified,
+                        requireHardwareUserAuth = requireHardwareUserAuth || (unlockedEncryptCipher != null),
+                        unlockedEncryptCipher = unlockedEncryptCipher
+                    )
                 }
-                _nonCustodialStatusMessage.value = "Account secured on device • Syncing balances…"
-                refreshPoolPayoutsDestinationAccounts()
-                BackgroundAlertScheduler.syncSchedule(getApplication())
-                syncNonCustodialWalletNow()
-            }.onFailure { err ->
-                _nonCustodialStatusMessage.value = err.message ?: "Wallet import failed."
+                res.onSuccess { profile ->
+                    nonCustodialSyncGeneration.incrementAndGet()
+                    consecutiveIncompleteAutoSyncs.set(0)
+                    nonCustodialRetryJob?.cancel()
+                    nonCustodialRetryJob = null
+                    nonCustodialSyncJob?.cancel()
+                    nonCustodialSyncJob = null
+                    activeNonCustodialSyncIsFullAudit = false
+                    _isSyncingNonCustodialWallet.value = false
+                    _nonCustodialVaultProfile.value = profile
+                    _walletAccounts.value = walletVaultManager.listAccounts()
+                    _nonCustodialSnapshot.value = null
+                    _bitcoinSnapshot.value = null
+                    _nonCustodialTxHistory.value = emptyList()
+                    if (_notificationPreferences.value.primaryWalletAddress.isBlank()) {
+                        pendingAutoFocusImportedWallet = true
+                    }
+                    _nonCustodialStatusMessage.value = "Account secured on device • Syncing balances…"
+                    refreshPoolPayoutsDestinationAccounts()
+                    BackgroundAlertScheduler.syncSchedule(getApplication())
+                    syncNonCustodialWalletNow()
+                }.onFailure { err ->
+                    _nonCustodialStatusMessage.value = err.message ?: "Wallet import failed."
+                }
+                res
+            } finally {
+                vaultMutationMutex.unlock()
             }
-            onResult(res)
+            onResult(resultToDeliver)
         }
     }
 
@@ -2488,10 +2755,13 @@ class MintlayerSurveillanceViewModel(
             return
         }
         val switched = walletVaultManager.switchActiveAccount(accountId) ?: return
+        nonCustodialSyncGeneration.incrementAndGet()
+        consecutiveIncompleteAutoSyncs.set(0)
         nonCustodialRetryJob?.cancel()
         nonCustodialRetryJob = null
         nonCustodialSyncJob?.cancel()
         nonCustodialSyncJob = null
+        activeNonCustodialSyncIsFullAudit = false
         _isSyncingNonCustodialWallet.value = false
         // P1-22: Dismiss any open transaction/detail sheets tied to the prior account
         _activeStakingSheetRequest.value = null
@@ -2526,37 +2796,49 @@ class MintlayerSurveillanceViewModel(
             _nonCustodialStatusMessage.value = "Cannot remove wallet account while a transaction broadcast is in progress."
             return
         }
-        nonCustodialRetryJob?.cancel()
-        nonCustodialRetryJob = null
-        nonCustodialSyncJob?.cancel()
-        nonCustodialSyncJob = null
-        if (poolPayoutsSelectionPrefs.getString("selected_pool_payouts_account_id", null) == accountId) {
-            poolPayoutsDestSyncJob?.cancel()
-            poolPayoutsDestSyncJob = null
-            poolPayoutsSelectionPrefs.edit().remove("selected_pool_payouts_account_id").apply()
+        if (!vaultMutationMutex.tryLock()) {
+            _nonCustodialStatusMessage.value = "Another wallet operation is already in progress."
+            return
         }
-        _isSyncingNonCustodialWallet.value = false
-        // P1-22: Dismiss any open sheets tied to the removed account
-        _activeStakingSheetRequest.value = null
-        _activeTradeSheetRequest.value = null
-        _inspectedTxDetail.value = null
-        NonCustodialSnapshotCacheStore.removeAccountCache(getApplication(), accountId)
-        pendingSpentUtxoTracker.clearAccount(accountId = accountId)
-        val nextActive = walletVaultManager.removeAccount(accountId)
-        _walletAccounts.value = walletVaultManager.listAccounts()
-        _nonCustodialVaultProfile.value = nextActive
-        _nonCustodialSnapshot.value = null
-        _bitcoinSnapshot.value = null
-        _nonCustodialTxHistory.value = emptyList()
-        refreshPoolPayoutsDestinationAccounts()
-        if (nextActive != null) {
-            hydrateCachedWalletStateForAccount(nextActive.accountId)
-            _nonCustodialStatusMessage.value = "Active account: ${nextActive.walletName} • Syncing…"
-            BackgroundAlertScheduler.syncSchedule(getApplication())
-            syncNonCustodialWalletNow()
-        } else {
-            BackgroundAlertScheduler.syncSchedule(getApplication())
-            _nonCustodialStatusMessage.value = null
+        try {
+            nonCustodialSyncGeneration.incrementAndGet()
+            consecutiveIncompleteAutoSyncs.set(0)
+            nonCustodialRetryJob?.cancel()
+            nonCustodialRetryJob = null
+            nonCustodialSyncJob?.cancel()
+            nonCustodialSyncJob = null
+            activeNonCustodialSyncIsFullAudit = false
+            if (poolPayoutsSelectionPrefs.getString("selected_pool_payouts_account_id", null) == accountId) {
+                poolPayoutsDestSyncGeneration.incrementAndGet()
+                poolPayoutsDestSyncJob?.cancel()
+                poolPayoutsDestSyncJob = null
+                poolPayoutsSelectionPrefs.edit().remove("selected_pool_payouts_account_id").apply()
+            }
+            _isSyncingNonCustodialWallet.value = false
+            // P1-22: Dismiss any open sheets tied to the removed account
+            _activeStakingSheetRequest.value = null
+            _activeTradeSheetRequest.value = null
+            _inspectedTxDetail.value = null
+            NonCustodialSnapshotCacheStore.removeAccountCache(getApplication(), accountId)
+            pendingSpentUtxoTracker.clearAccount(accountId = accountId)
+            val nextActive = walletVaultManager.removeAccount(accountId)
+            _walletAccounts.value = walletVaultManager.listAccounts()
+            _nonCustodialVaultProfile.value = nextActive
+            _nonCustodialSnapshot.value = null
+            _bitcoinSnapshot.value = null
+            _nonCustodialTxHistory.value = emptyList()
+            refreshPoolPayoutsDestinationAccounts()
+            if (nextActive != null) {
+                hydrateCachedWalletStateForAccount(nextActive.accountId)
+                _nonCustodialStatusMessage.value = "Active account: ${nextActive.walletName} • Syncing…"
+                BackgroundAlertScheduler.syncSchedule(getApplication())
+                syncNonCustodialWalletNow()
+            } else {
+                BackgroundAlertScheduler.syncSchedule(getApplication())
+                _nonCustodialStatusMessage.value = null
+            }
+        } finally {
+            vaultMutationMutex.unlock()
         }
     }
 
@@ -2582,25 +2864,41 @@ class MintlayerSurveillanceViewModel(
         }
     }
 
-    fun syncNonCustodialWalletNow() {
-        syncNonCustodialWalletNow(autoRetryAttempt = 0, fastPathOnly = false)
+    fun syncNonCustodialWalletNow(forceFullAudit: Boolean = false) {
+        syncNonCustodialWalletNow(
+            autoRetryAttempt = 0,
+            fastPathOnly = false,
+            forceFullAudit = forceFullAudit
+        )
     }
 
     private fun syncNonCustodialWalletNow(
         autoRetryAttempt: Int,
-        fastPathOnly: Boolean = false
+        fastPathOnly: Boolean = false,
+        forceFullAudit: Boolean = false
     ) {
         val expectedAccountId = walletVaultManager.getActiveAccountId()
         val xpubBytes = walletVaultManager.getAccountPubKeyBytes() ?: return
-        if (_isSyncingNonCustodialWallet.value && nonCustodialSyncJob?.isActive == true) return
+        if (_isSyncingNonCustodialWallet.value && nonCustodialSyncJob?.isActive == true) {
+            if (!forceFullAudit || activeNonCustodialSyncIsFullAudit) return
+            // Upgrade an active passive fast-path sync to a user-requested full deep audit
+            nonCustodialSyncGeneration.incrementAndGet()
+            nonCustodialSyncJob?.cancel()
+            nonCustodialSyncJob = null
+        }
+        if (forceFullAudit) {
+            consecutiveIncompleteAutoSyncs.set(0)
+        }
         nonCustodialRetryJob?.cancel()
         nonCustodialRetryJob = null
         lastNonCustodialAutoSyncAttemptMs = System.currentTimeMillis()
+        val syncGen = nonCustodialSyncGeneration.incrementAndGet()
+        activeNonCustodialSyncIsFullAudit = forceFullAudit || !fastPathOnly
 
-        val job = viewModelScope.launch {
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             fun isCurrentSyncStillValid(): Boolean =
                 coroutineContext.isActive &&
-                    nonCustodialSyncJob === coroutineContext[Job] &&
+                    syncGen == nonCustodialSyncGeneration.get() &&
                     walletVaultManager.getActiveAccountId() == expectedAccountId
             _isSyncingNonCustodialWallet.value = true
             val existingBeforeSync = _nonCustodialSnapshot.value
@@ -2687,7 +2985,8 @@ class MintlayerSurveillanceViewModel(
                             val filteredFastSnap = applyPendingSpentMlFilter(
                                 accountId = cacheAccountKey,
                                 snap = fastRes.snapshot,
-                                reconcileWithChain = true
+                                reconcileWithChain = fastRes.snapshot.isCompleteGapVerified &&
+                                    !fastRes.snapshot.hasTruncatedApiListing
                             )
                             emittedFastSnap = filteredFastSnap
                             fastVerifiedReports = fastRes.verifiedReportsByLower
@@ -2696,6 +2995,13 @@ class MintlayerSurveillanceViewModel(
                                 repository.notifyExternalMainnetTipObserved(filteredFastSnap.chainTipHeight)
                             }
                             _nonCustodialSnapshot.value = filteredFastSnap
+                            if (_poolPayoutsDestinationState.value.selectedAccount?.accountId == cacheAccountKey) {
+                                _poolPayoutsDestinationState.value = buildPoolPayoutsDestinationUiState(
+                                    snapshot = filteredFastSnap,
+                                    isSyncing = false,
+                                    statusMessage = "Synced • ${String.format(java.util.Locale.US, "%,.4f", filteredFastSnap.spendableMl)} ML spendable"
+                                )
+                            }
                             NonCustodialSnapshotCacheStore.saveMlSnapshot(getApplication(), cacheAccountKey, filteredFastSnap)
                             com.example.widget.MintlayerAioWidgetProvider.updateSnapshotAndBroadcast(
                                 context = getApplication(),
@@ -2742,9 +3048,10 @@ class MintlayerSurveillanceViewModel(
                         }
                     }
 
-                    // STAGE 2: Polite full 20-gap deep audit — runs ONLY when cold, incomplete, or >30 min old
+                    // STAGE 2: Polite full 20-gap deep audit — runs on manual forceFullAudit, cold cache, incomplete sync, or >30 min old
                     val nowMs = System.currentTimeMillis()
                     val needsDeepGapAudit = when {
+                        forceFullAudit -> true
                         emittedFastSnap == null && fastPathOnly -> false
                         emittedFastSnap == null -> true
                         fastPathOnly -> false
@@ -2780,12 +3087,20 @@ class MintlayerSurveillanceViewModel(
                         val filteredEffectiveSnap = applyPendingSpentMlFilter(
                             accountId = cacheAccountKey,
                             snap = effectiveSnap,
-                            reconcileWithChain = true
+                            reconcileWithChain = effectiveSnap.isCompleteGapVerified &&
+                                !effectiveSnap.hasTruncatedApiListing
                         )
                         // Never overwrite an active signing/trade sheet mid-flow during polite Stage 2
                         val sheetOpenDuringStage2 = isPoliteStage2 && hasActiveTransactionSheet()
                         if (!sheetOpenDuringStage2) {
                             _nonCustodialSnapshot.value = filteredEffectiveSnap
+                            if (_poolPayoutsDestinationState.value.selectedAccount?.accountId == cacheAccountKey) {
+                                _poolPayoutsDestinationState.value = buildPoolPayoutsDestinationUiState(
+                                    snapshot = filteredEffectiveSnap,
+                                    isSyncing = false,
+                                    statusMessage = "Synced • ${String.format(java.util.Locale.US, "%,.4f", filteredEffectiveSnap.spendableMl)} ML spendable"
+                                )
+                            }
                             NonCustodialSnapshotCacheStore.saveMlSnapshot(getApplication(), cacheAccountKey, filteredEffectiveSnap)
                             com.example.widget.MintlayerAioWidgetProvider.updateSnapshotAndBroadcast(
                                 context = getApplication(),
@@ -2825,6 +3140,12 @@ class MintlayerSurveillanceViewModel(
                         effectiveSnap
                     } else {
                         emittedFastSnap ?: prevSnap ?: return@supervisorScope
+                    }
+
+                    if (finalSnap.isCompleteGapVerified && (emittedFastSnap != null || needsDeepGapAudit)) {
+                        consecutiveIncompleteAutoSyncs.set(0)
+                    } else {
+                        consecutiveIncompleteAutoSyncs.incrementAndGet()
                     }
 
                     val existingPending = _nonCustodialTxHistory.value.filter { it.isPendingMempool }
@@ -2893,6 +3214,12 @@ class MintlayerSurveillanceViewModel(
                         scheduleNextRetryDelayMs = backoffMs
                         _nonCustodialStatusMessage.value =
                             "Synced ${finalSnap.derivedAddresses.count { it.isUsed }} ML HD addrs$btcSummary • Finishing remaining gap in ${backoffMs / 1_000L}s…$truncSuffix"
+                    } else if (emittedFastSnap == null && !needsDeepGapAudit) {
+                        _nonCustodialStatusMessage.value = if (finalSnap.chainTipHeight > 0L) {
+                            "Sync paused — showing cached block #${finalSnap.chainTipHeight}$btcSummary$truncSuffix"
+                        } else {
+                            "Sync paused — showing cached balances$btcSummary$truncSuffix"
+                        }
                     } else if (finalSnap.chainTipHeight > 0L && !needsDeepGapAudit) {
                         _nonCustodialStatusMessage.value =
                             "Live block #${finalSnap.chainTipHeight}$btcSummary • $txCount txs$truncSuffix"
@@ -2915,7 +3242,10 @@ class MintlayerSurveillanceViewModel(
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                if (walletVaultManager.getActiveAccountId() == expectedAccountId) {
+                consecutiveIncompleteAutoSyncs.incrementAndGet()
+                if (syncGen == nonCustodialSyncGeneration.get() &&
+                    walletVaultManager.getActiveAccountId() == expectedAccountId
+                ) {
                     if (!fastPathOnly && autoRetryAttempt < 3) {
                         val backoffMs = listOf(3_000L, 7_000L, 14_000L)[autoRetryAttempt]
                         scheduleNextRetryDelayMs = backoffMs
@@ -2929,24 +3259,34 @@ class MintlayerSurveillanceViewModel(
                 }
             } finally {
                 releasePrioritySync()
-                if (nonCustodialSyncJob === coroutineContext[Job]) {
+                if (syncGen == nonCustodialSyncGeneration.get()) {
+                    activeNonCustodialSyncIsFullAudit = false
                     _isSyncingNonCustodialWallet.value = false
                 }
             }
 
             val retryWaitMs = scheduleNextRetryDelayMs
-            if (retryWaitMs != null && walletVaultManager.getActiveAccountId() == expectedAccountId) {
+            if (retryWaitMs != null &&
+                syncGen == nonCustodialSyncGeneration.get() &&
+                walletVaultManager.getActiveAccountId() == expectedAccountId
+            ) {
                 nonCustodialRetryJob = viewModelScope.launch {
                     delay(retryWaitMs)
-                    if (walletVaultManager.getActiveAccountId() == expectedAccountId &&
+                    if (syncGen == nonCustodialSyncGeneration.get() &&
+                        walletVaultManager.getActiveAccountId() == expectedAccountId &&
                         !_isSyncingNonCustodialWallet.value
                     ) {
-                        syncNonCustodialWalletNow(autoRetryAttempt = autoRetryAttempt + 1, fastPathOnly = false)
+                        syncNonCustodialWalletNow(
+                            autoRetryAttempt = autoRetryAttempt + 1,
+                            fastPathOnly = false,
+                            forceFullAudit = forceFullAudit
+                        )
                     }
                 }
             }
         }
         nonCustodialSyncJob = job
+        job.start()
     }
 
     fun prepareNonCustodialSend(
@@ -3033,46 +3373,58 @@ class MintlayerSurveillanceViewModel(
             removeWalletAccount(currentId)
             return
         }
-        nonCustodialRetryJob?.cancel()
-        nonCustodialRetryJob = null
-        nonCustodialSyncJob?.cancel()
-        nonCustodialSyncJob = null
-        poolPayoutsDestSyncJob?.cancel()
-        poolPayoutsDestSyncJob = null
-        pendingAutoFocusImportedWallet = false
-        _isSyncingNonCustodialWallet.value = false
-        _activeStakingSheetRequest.value = null
-        _activeTradeSheetRequest.value = null
-        _inspectedTxDetail.value = null
-        poolPayoutsSelectionPrefs.edit().remove("selected_pool_payouts_account_id").apply()
-        walletVaultManager.wipeVault()
-        pendingSpentUtxoTracker.clearAll()
-        NonCustodialSnapshotCacheStore.clearAllWalletCaches(getApplication())
-        val retainedRecoveryStatus: String? = if (clearRecoveryStores) {
-            htlcSwapPersistenceStore.clearAll()
-            bridgeTransferPersistenceStore.clearAll()
-            _persistedHtlcSwaps.value = emptyList()
-            _trackedBridgeTransfers.value = emptyList()
-            _htlcRecoveryStorageError.value = null
-            _bridgeRecoveryStorageError.value = null
-            null
-        } else {
-            val hasHtlcData = htlcSwapPersistenceStore.hasEncryptedData()
-            val hasBridgeData = bridgeTransferPersistenceStore.hasEncryptedData()
-            if (hasHtlcData || hasBridgeData) {
-                "Wallet keys wiped. Encrypted HTLC/Bridge recovery records were retained on device for active swap or bridge recovery."
-            } else {
-                null
-            }
+        if (!vaultMutationMutex.tryLock()) {
+            _nonCustodialStatusMessage.value = "Another wallet operation is already in progress."
+            return
         }
-        BackgroundAlertScheduler.syncSchedule(getApplication())
-        _nonCustodialVaultProfile.value = null
-        _walletAccounts.value = emptyList()
-        _nonCustodialSnapshot.value = null
-        _bitcoinSnapshot.value = null
-        _nonCustodialTxHistory.value = emptyList()
-        _nonCustodialStatusMessage.value = retainedRecoveryStatus
-        refreshPoolPayoutsDestinationAccounts(statusOverride = null)
+        try {
+            nonCustodialSyncGeneration.incrementAndGet()
+            poolPayoutsDestSyncGeneration.incrementAndGet()
+            consecutiveIncompleteAutoSyncs.set(0)
+            nonCustodialRetryJob?.cancel()
+            nonCustodialRetryJob = null
+            nonCustodialSyncJob?.cancel()
+            nonCustodialSyncJob = null
+            activeNonCustodialSyncIsFullAudit = false
+            poolPayoutsDestSyncJob?.cancel()
+            poolPayoutsDestSyncJob = null
+            pendingAutoFocusImportedWallet = false
+            _isSyncingNonCustodialWallet.value = false
+            _activeStakingSheetRequest.value = null
+            _activeTradeSheetRequest.value = null
+            _inspectedTxDetail.value = null
+            poolPayoutsSelectionPrefs.edit().remove("selected_pool_payouts_account_id").apply()
+            walletVaultManager.wipeVault()
+            pendingSpentUtxoTracker.clearAll()
+            NonCustodialSnapshotCacheStore.clearAllWalletCaches(getApplication())
+            val retainedRecoveryStatus: String? = if (clearRecoveryStores) {
+                htlcSwapPersistenceStore.clearAll()
+                bridgeTransferPersistenceStore.clearAll()
+                _persistedHtlcSwaps.value = emptyList()
+                _trackedBridgeTransfers.value = emptyList()
+                _htlcRecoveryStorageError.value = null
+                _bridgeRecoveryStorageError.value = null
+                null
+            } else {
+                val hasHtlcData = htlcSwapPersistenceStore.hasEncryptedData()
+                val hasBridgeData = bridgeTransferPersistenceStore.hasEncryptedData()
+                if (hasHtlcData || hasBridgeData) {
+                    "Wallet keys wiped. Encrypted HTLC/Bridge recovery records were retained on device for active swap or bridge recovery."
+                } else {
+                    null
+                }
+            }
+            BackgroundAlertScheduler.syncSchedule(getApplication())
+            _nonCustodialVaultProfile.value = null
+            _walletAccounts.value = emptyList()
+            _nonCustodialSnapshot.value = null
+            _bitcoinSnapshot.value = null
+            _nonCustodialTxHistory.value = emptyList()
+            _nonCustodialStatusMessage.value = retainedRecoveryStatus
+            refreshPoolPayoutsDestinationAccounts(statusOverride = null)
+        } finally {
+            vaultMutationMutex.unlock()
+        }
     }
 
     // =========================================================================
@@ -4410,7 +4762,12 @@ class MintlayerSurveillanceViewModel(
                     }
                     val snap = _nonCustodialSnapshot.value
                     val needsSync = snap == null || !snap.isCompleteGapVerified
-                    val cooldownElapsed = System.currentTimeMillis() - lastNonCustodialAutoSyncAttemptMs >= 15_000L
+                    val backoffCooldownMs = when (consecutiveIncompleteAutoSyncs.get()) {
+                        0 -> 15_000L
+                        1 -> 45_000L
+                        else -> 120_000L
+                    }
+                    val cooldownElapsed = System.currentTimeMillis() - lastNonCustodialAutoSyncAttemptMs >= backoffCooldownMs
                     if (mainnetRow?.isLastAttemptSuccessful == true &&
                         walletVaultManager.hasVault() &&
                         needsSync &&
@@ -6244,6 +6601,15 @@ class MintlayerSurveillanceViewModel(
         }
     }
 
+    private fun refreshNonCustodialWalletIfStale(staleAfterMs: Long = 25_000L) {
+        if (!allowAutomaticNetworkRefresh || _isAppLocked.value || !walletVaultManager.hasVault()) return
+        if (_isSyncingNonCustodialWallet.value || hasActiveTransactionSheet()) return
+        val latestSyncedAt = _nonCustodialSnapshot.value?.syncedAtMs ?: 0L
+        if (System.currentTimeMillis() - latestSyncedAt >= staleAfterMs) {
+            syncNonCustodialWalletNow(autoRetryAttempt = 0, fastPathOnly = true)
+        }
+    }
+
     fun setNavIndex(index: Int) {
         val previousIndex = _currentNavIndex.value
         if (index != 1 && _isChartFullScreen.value) {
@@ -6252,6 +6618,7 @@ class MintlayerSurveillanceViewModel(
         _currentNavIndex.value = index
         syncTelemetryCadenceForTab(index)
         if (index == 0) {
+            refreshNonCustodialWalletIfStale()
             val targetAddr = _focusedWalletAddress.value.trim()
             if (targetAddr.isNotBlank()) {
                 findLockedSummaryForAddress(targetAddr)?.let { cachedSnap ->
@@ -6288,6 +6655,7 @@ class MintlayerSurveillanceViewModel(
         val nextTab = tab.coerceIn(0, 1)
         _walletsHubSubTab.value = nextTab
         if (nextTab == 0) {
+            refreshNonCustodialWalletIfStale()
             val targetAddr = _focusedWalletAddress.value.trim()
             if (targetAddr.isNotBlank()) {
                 findLockedSummaryForAddress(targetAddr)?.let { cachedSnap ->
@@ -6519,10 +6887,9 @@ class MintlayerSurveillanceViewModel(
             "mcp" in lower || "agent" in lower || "cli" in lower -> "MCP / AI CLI"
             "ledger" in lower || "trezor" in lower || "hardware" in lower -> "LEDGER / HW"
             "connect" in lower || "sdk" in lower -> "CONNECT SDK"
-            "explorer" in lower || "indexer" in lower || "api-server" in lower -> "EXPLORER v2"
+            "explorer" in lower || "indexer" in lower || "api-server" in lower || "web-server" in lower -> "EXPLORER v2"
             "consensus" in lower || "pos" in lower || "block" in lower || "chainstate" in lower -> "CONSENSUS"
             "order" in lower || "htlc" in lower || "swap" in lower || "dex" in lower -> "HTLC / DEX"
-            "gui" in lower || "tauri" in lower || "web" in lower -> "NODE GUI"
             "wallet" in lower || "utxo" in lower -> "WALLET"
             "mempool" in lower || "fee" in lower || "orphan" in lower -> "MEMPOOL"
             "p2p" in lower || "net" in lower || "sync" in lower -> "P2P NET"
@@ -6612,8 +6979,8 @@ class MintlayerSurveillanceViewModel(
 
             if (!releasesBody.isNullOrBlank()) {
                 val arr = JSONArray(releasesBody)
-                val parsedReleases = mutableListOf<CoreReleaseHistoryItem>()
-                var selectedLatestStable = false
+                val curatedByTag = currentInfo.releaseHistory.associateBy { it.tag.trim().lowercase(Locale.US) }
+                val rawParsed = mutableListOf<RawParsedCoreRelease>()
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
                     if (obj.optBoolean("draft", false)) continue
@@ -6623,7 +6990,14 @@ class MintlayerSurveillanceViewModel(
                     val hasPrereleaseSuffix = tag.contains('-')
                     if (isPrereleaseFlag || hasPrereleaseSuffix) continue
 
-                    val name = obj.optString("name", "").trim().ifBlank { "Mintlayer Core $tag" }
+                    val curated = curatedByTag[tag.lowercase(Locale.US)]
+                    val rawName = obj.optString("name", "").trim()
+                    val name = when {
+                        curated != null && (rawName.isBlank() || rawName.equals("Release ${tag.removePrefix("v")}", ignoreCase = true) || rawName.equals(tag, ignoreCase = true)) ->
+                            curated.title
+                        rawName.isNotBlank() -> rawName
+                        else -> "Mintlayer Core $tag"
+                    }
                     val htmlUrl = sanitizeTrustedGithubUrl(
                         obj.optString("html_url", ""),
                         "https://github.com/mintlayer/mintlayer-core/releases"
@@ -6631,34 +7005,43 @@ class MintlayerSurveillanceViewModel(
                     val pubRaw = obj.optString("published_at", "").trim()
                     val dateStr = if (pubRaw.length >= 10) pubRaw.substring(0, 10) else "2026"
                     val rawBody = obj.optString("body", "").trim()
-                    val bulletLines = rawBody.lines()
-                        .map { it.trim().removePrefix("#").removePrefix("*").removePrefix("-").trim() }
-                        .filter { it.length > 12 }
-                        .take(4)
-                        .ifEmpty { listOf("Consensus, mempool, P2P networking, and wallet improvements in $tag.") }
-
-                    val isLatestStable = !selectedLatestStable
-                    if (isLatestStable) {
-                        selectedLatestStable = true
-                        releaseTag = tag
-                        releaseName = name
-                        publishedDate = dateStr
-                        releaseUrl = htmlUrl
-                        releaseSummary = bulletLines.first().take(160)
-                    }
-                    parsedReleases.add(
-                        CoreReleaseHistoryItem(
+                    val bulletLines = extractSubstantiveCoreReleaseNotes(
+                        rawBody = rawBody,
+                        tag = tag,
+                        curatedFallback = curated?.changelogPoints.orEmpty()
+                    )
+                    rawParsed.add(
+                        RawParsedCoreRelease(
                             tag = tag,
+                            semver = PoolOpsCoreUpgradeReadiness.parseSemver(tag),
                             title = name,
                             dateLabel = dateStr,
-                            isLatest = isLatestStable,
                             changelogPoints = bulletLines,
                             releaseUrl = htmlUrl
                         )
                     )
                 }
-                if (parsedReleases.isNotEmpty()) {
-                    releaseHistoryList = parsedReleases
+                if (rawParsed.isNotEmpty()) {
+                    // Pick the highest stable semver across returned releases (falling back to first item if unparsed)
+                    val bestStable = rawParsed
+                        .filter { it.semver != null && !it.semver.isPrerelease }
+                        .maxWithOrNull(compareBy { it.semver!! })
+                        ?: rawParsed.first()
+                    releaseTag = bestStable.tag
+                    releaseName = bestStable.title
+                    publishedDate = bestStable.dateLabel
+                    releaseUrl = bestStable.releaseUrl
+                    releaseSummary = bestStable.changelogPoints.first().take(180)
+                    releaseHistoryList = rawParsed.map { item ->
+                        CoreReleaseHistoryItem(
+                            tag = item.tag,
+                            title = item.title,
+                            dateLabel = item.dateLabel,
+                            isLatest = item.tag.equals(bestStable.tag, ignoreCase = true),
+                            changelogPoints = item.changelogPoints,
+                            releaseUrl = item.releaseUrl
+                        )
+                    }
                 }
             }
 
@@ -6797,13 +7180,16 @@ class MintlayerSurveillanceViewModel(
             )
 
             val updatedMilestones = _roadmapMilestones.value.map { milestone ->
-                if (milestone.id == "milestone_core_v1_5_0" || milestone.id == "milestone_core_v1_4_3" || milestone.id == "milestone_core_v1_2_0") {
+                if (milestone.id == "milestone_core_v1_5_0") {
                     milestone.copy(
-                        releaseTag = if (milestone.id == "milestone_core_v1_5_0") releaseTag else milestone.releaseTag,
+                        phaseTag = "DELIVERABLE #5 • CORE $releaseTag MAINNET",
+                        title = "Core $releaseTag: Block #806,500 Consensus Fork, Babbage Testnet & API v2 Schema v31",
+                        sourceUrl = releaseUrl,
+                        releaseTag = releaseTag,
                         lastUpdatedLabel = "GITHUB LIVE ($releaseTag)"
                     )
                 } else {
-                    milestone.copy(lastUpdatedLabel = "RBB LAB VERIFIED")
+                    milestone
                 }
             }
             Pair(updatedInfo, updatedMilestones)
@@ -6897,6 +7283,7 @@ class MintlayerSurveillanceViewModel(
     fun inspectWallet(address: String) {
         val clean = address.trim()
         if (clean.isBlank()) return
+        val inspectGen = inspectWalletGeneration.incrementAndGet()
         inspectWalletJob?.cancel()
         _walletTrackerSearchQuery.value = clean
         _focusedWalletAddress.value = clean
@@ -6906,10 +7293,11 @@ class MintlayerSurveillanceViewModel(
         if (cachedSnap != null) {
             _rawFocusedWalletSummary.value = cachedSnap
         }
-        val job = viewModelScope.launch {
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             _isLoadingWallet.value = true
             try {
                 val fetched = repository.getWalletSummary(clean)
+                if (inspectGen != inspectWalletGeneration.get()) return@launch
                 val merged = mergeWalletSummariesMonotonically(findLockedSummaryForAddress(clean), fetched)
                 storeAndPersistVerifiedSummary(clean, merged)
                 if (_rawInspectedWallet.value?.address.equals(clean, ignoreCase = true)) {
@@ -6917,12 +7305,13 @@ class MintlayerSurveillanceViewModel(
                 }
                 updateFocusedWalletSummarySafely(clean, forceRefresh = false)
             } finally {
-                if (inspectWalletJob === coroutineContext[Job]) {
+                if (inspectGen == inspectWalletGeneration.get()) {
                     _isLoadingWallet.value = false
                 }
             }
         }
         inspectWalletJob = job
+        job.start()
     }
 
     fun syncInspectedWalletNow() {
@@ -7510,24 +7899,76 @@ class MintlayerSurveillanceViewModel(
         const val RBB_LAB_AUTO_SYNC_INTERVAL_MS = 60_000L
         const val RBB_LAB_ECO_SYNC_INTERVAL_MS = 180_000L
 
+        private data class RawParsedCoreRelease(
+            val tag: String,
+            val semver: PoolOpsCoreUpgradeReadiness.ParsedCoreSemver?,
+            val title: String,
+            val dateLabel: String,
+            val changelogPoints: List<String>,
+            val releaseUrl: String
+        )
+
+        private val RELEASE_BOILERPLATE_SHA256_REGEX = Regex("^[0-9a-fA-F]{64}\\s+.+$")
+        private val RELEASE_BOILERPLATE_HEADER_REGEX = Regex("^Release\\s+version\\s+\\d+\\.\\d+\\.\\d+.*$", RegexOption.IGNORE_CASE)
+
+        /**
+         * Filters Mintlayer Core's standard GitHub release download/Docker/SHA-256 boilerplate
+         * lines so live sync never overwrites curated changelogs with `"Release version 1.5.1"`
+         * or raw checksum lines.
+         */
+        internal fun extractSubstantiveCoreReleaseNotes(
+            rawBody: String,
+            tag: String,
+            curatedFallback: List<String> = emptyList()
+        ): List<String> {
+            val filtered = rawBody.lines()
+                .map { it.trim().removePrefix("#").removePrefix("*").removePrefix("-").trim() }
+                .filter { line ->
+                    line.length > 12 &&
+                        !line.startsWith("```") &&
+                        !line.startsWith("http://", ignoreCase = true) &&
+                        !line.startsWith("https://", ignoreCase = true) &&
+                        !RELEASE_BOILERPLATE_HEADER_REGEX.matches(line) &&
+                        !line.startsWith("Please download the appropriate package", ignoreCase = true) &&
+                        !line.equals("Docker Images", ignoreCase = true) &&
+                        !line.startsWith("Find docker images", ignoreCase = true) &&
+                        !line.startsWith("File Hashes", ignoreCase = true) &&
+                        !RELEASE_BOILERPLATE_SHA256_REGEX.matches(line)
+                }
+                .take(4)
+            return when {
+                filtered.isNotEmpty() -> filtered
+                curatedFallback.isNotEmpty() -> curatedFallback
+                else -> listOf("Consensus, mempool, P2P networking, and wallet improvements in $tag.")
+            }
+        }
+
         fun buildInitialCoreNodeReleaseInfo(): CoreNodeReleaseInfo {
             return CoreNodeReleaseInfo(
-                latestReleaseTag = "v1.5.0",
-                releaseTitle = "Mintlayer Core v1.5.0 — Block #806,500 Consensus, Babbage Testnet & API Server v2",
-                publishedDateLabel = "2026-12",
-                latestCommitHash = "v1.5.0",
-                latestCommitMessage = "v1.5.0: Block #806,500 consensus activation, Babbage testnet, coupled daemon TimestampSearchData & API v2 schema v28->v31",
-                releaseNotesSummary = "Mintlayer Core v1.5.0 Mainnet upgrade (consensus activation at Block #806,500): closes mismatched PoS kernel/proof pool ID edge cases, enforces ZeroTokenTransferForbidden and token metadata URI rules, launches Babbage testnet, couples node-daemon/wallet-rpc-daemon upgrades, and advances API Server v2 schema v28->v31 with capped {items, truncated} listings.",
-                githubReleaseUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.0",
+                latestReleaseTag = "v1.5.1",
+                releaseTitle = "Mintlayer Core v1.5.1 — Block #806,500 Consensus, Refreshed Babbage Testnet & Scanner Catch-Up RPC",
+                publishedDateLabel = "2026-12-11",
+                latestCommitHash = "3c80200",
+                latestCommitMessage = "v1.5.1: refreshed Babbage testnet genesis (acf37a3f...) & optional node-daemon --rpc-local-scanner-catch-up profile",
+                releaseNotesSummary = "Mintlayer Core v1.5.1 (recommended stable on top of v1.5.0 Block #806,500 consensus & API v2 schema v31): refreshes Babbage testnet genesis (acf37a3f..., timestamp 1796939400) and adds optional authenticated loopback --rpc-local-scanner-catch-up RPC profile (1024 burst / 512 req/s).",
+                githubReleaseUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.1",
                 officialRoadmapUrl = "https://github.com/mintlayer",
                 lastSyncedTimestamp = System.currentTimeMillis(),
                 isLiveSynced = true,
                 recentCommits = listOf(
                     CoreGitCommitItem(
-                        sha = "v1.5.0",
+                        sha = "3c80200",
+                        message = "chore(release): prepare v1.5.1 with refreshed Babbage genesis and faster local scanner RPC catch-up",
+                        authorName = "RBB Lab Core",
+                        dateLabel = "2026-12-11",
+                        subsystemTag = "CONSENSUS",
+                        commitUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.1"
+                    ),
+                    CoreGitCommitItem(
+                        sha = "2c5838d",
                         message = "consensus & api-server: Core v1.5.0 Block #806,500 activation, ZeroTokenTransferForbidden, Babbage testnet & API v2 schema v31",
                         authorName = "RBB Lab Core",
-                        dateLabel = "2026-12",
+                        dateLabel = "2026-12-09",
                         subsystemTag = "CONSENSUS",
                         commitUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.0"
                     ),
@@ -7574,15 +8015,28 @@ class MintlayerSurveillanceViewModel(
                 ),
                 releaseHistory = listOf(
                     CoreReleaseHistoryItem(
+                        tag = "v1.5.1",
+                        title = "Mintlayer Core v1.5.1 — Refreshed Babbage Testnet & Local Scanner Catch-Up RPC Profile",
+                        dateLabel = "2026-12-11",
+                        isLatest = true,
+                        changelogPoints = listOf(
+                            "Recommended Stable Release: Mainnet consensus (Block #806,500), Mainnet chainstate storage (v11), and API Server v2 schema (v31) remain unchanged from v1.5.0.",
+                            "Refreshed Babbage Testnet Genesis: New genesis timestamp 1796939400 (2026-12-10T21:50:00Z) and genesis ID acf37a3f... (requires fresh Babbage datadir/wallet/explorer DB).",
+                            "Optional Scanner Catch-Up RPC Profile: Adds node-daemon --rpc-local-scanner-catch-up true ([rpc] local_scanner_catch_up) raising JSON-RPC method bucket to 1024 burst / 512 req/s on authenticated loopback.",
+                            "Carries All v1.5.0 Mainnet Rules: Block #806,500 consensus tightening, ZeroTokenTransferForbidden, coupled daemon upgrades, and API v2 capped listings."
+                        ),
+                        releaseUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.1"
+                    ),
+                    CoreReleaseHistoryItem(
                         tag = "v1.5.0",
                         title = "Mintlayer Core v1.5.0 — Block #806,500 Consensus, Babbage Testnet & API v2 Schema v31",
-                        dateLabel = "2026-12",
-                        isLatest = true,
+                        dateLabel = "2026-12-09",
+                        isLatest = false,
                         changelogPoints = listOf(
                             "Mainnet Consensus Fork (Block #806,500): Rejects mismatched PoS kernel/proof pool IDs, enforces ZeroTokenTransferForbidden, and tightens MLS-01 token metadata URI validation.",
                             "Babbage Testnet & Coupled Daemons: Introduces Babbage testnet replacing Lovelace and requires matched node-daemon & wallet-rpc-daemon upgrades (TimestampSearchData).",
                             "API Server v2 (Schema v28 -> v31): Adds 1,000-row capped {items, truncated} listings, HTTP 503 CatchupInProgress, HTTP 429 Retry-After, and offset <= 1,000,000 bounds.",
-                            "Staking & Security Hardening: Enforces stable Core v1.5.x compatibility, PSBT vector length consistency, and generic broadcast rejection safety."
+                            "Staking & Security Hardening: Removes node-gui binaries, enforces explicit boolean CLI flags, PSBT vector length consistency, and generic broadcast rejection safety."
                         ),
                         releaseUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.0"
                     ),
@@ -7653,16 +8107,16 @@ class MintlayerSurveillanceViewModel(
                 activeDevelopments = listOf(
                     CoreDevelopmentItem(
                         id = "dev_core_v150_mainnet",
-                        prNumber = "CORE v1.5.0",
-                        title = "Mintlayer Core v1.5.0 Consensus (Block #806,500), Babbage Testnet & API v2 Schema v31",
+                        prNumber = "CORE v1.5.1",
+                        title = "Mintlayer Core v1.5.1 Consensus (Block #806,500), Refreshed Babbage Testnet & Scanner RPC Profile",
                         statusTag = "LIVE / RELEASED",
                         subsystemTag = "CONSENSUS",
                         authorHandle = "@mintlayer",
-                        updatedLabel = "2026-12",
-                        summary = "Block #806,500 consensus activation (PoS kernel/proof pool ID verification, ZeroTokenTransferForbidden, token URI rules), Babbage testnet, and API Server v2 schema v28->v31.",
-                        url = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.0",
+                        updatedLabel = "2026-12-11",
+                        summary = "Recommended stable Core v1.5.1: refreshes Babbage testnet genesis (acf37a3f...), adds --rpc-local-scanner-catch-up profile, and carries Block #806,500 consensus & API v2 schema v31.",
+                        url = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.1",
                         progressPercent = 100,
-                        pipelineStageLabel = "STAGE 4/4 • CORE v1.5.0 MAINNET"
+                        pipelineStageLabel = "STAGE 4/4 • CORE v1.5.1 MAINNET"
                     ),
                     CoreDevelopmentItem(
                         id = "dev_mobile_sdk_uniffi",
@@ -7704,19 +8158,19 @@ class MintlayerSurveillanceViewModel(
                         pipelineStageLabel = "STAGE 3/4 • RBB LAB RC & QA"
                     )
                 ),
-                currentMilestoneTitle = "v1.5.0 Mainnet Consensus (Block #806,500), Babbage Testnet & API v2 Schema v31",
+                currentMilestoneTitle = "v1.5.1 Mainnet Consensus (Block #806,500), Refreshed Babbage Testnet & API v2 Schema v31",
                 milestoneProgressPercent = 100,
                 milestoneStageIndex = 3,
-                milestoneStageLabel = "STAGE 4/4 • CORE v1.5.0 MAINNET",
+                milestoneStageLabel = "STAGE 4/4 • CORE v1.5.1 MAINNET",
                 mergedPrCount = 24,
                 totalMilestonePrCount = 24,
                 subsystemProgress = listOf(
                     CoreSubsystemProgress(
                         id = "sub_consensus_pos",
-                        name = "Rust Core v1.5.0 Consensus (Block #806,500) & Babbage Testnet",
+                        name = "Rust Core v1.5.1 Consensus (Block #806,500) & Refreshed Babbage Testnet",
                         subsystemTag = "CONSENSUS",
                         progressPercent = 100,
-                        statusSummary = "v1.5.0 Live • Block #806,500 fork rules, ZeroTokenTransferForbidden & coupled daemons active"
+                        statusSummary = "v1.5.1 Live • Block #806,500 rules, refreshed Babbage genesis & --rpc-local-scanner-catch-up active"
                     ),
                     CoreSubsystemProgress(
                         id = "sub_explorer_sdks_mws",
@@ -7811,19 +8265,19 @@ class MintlayerSurveillanceViewModel(
                 ),
                 RoadmapMilestone(
                     id = "milestone_core_v1_5_0",
-                    phaseTag = "DELIVERABLE #5 • CORE v1.5.0 MAINNET",
-                    title = "Core v1.5.0: Block #806,500 Consensus Fork, Babbage Testnet & API v2 Schema v31",
-                    subtitle = "PoS Kernel/Proof Pool Verification • ZeroTokenTransferForbidden • Capped API v2 Listings",
+                    phaseTag = "DELIVERABLE #5 • CORE v1.5.1 MAINNET",
+                    title = "Core v1.5.1: Block #806,500 Consensus Fork, Babbage Testnet & API v2 Schema v31",
+                    subtitle = "PoS Kernel/Proof Verification • Refreshed Babbage Genesis • Scanner Catch-Up RPC Profile",
                     status = RoadmapMilestoneStatus.COMPLETED,
                     progressPercent = 100,
                     keyDeliverables = listOf(
                         "Mainnet consensus activation at Block #806,500 closing mismatched PoS kernel/proof pool ID edge cases, forbidding zero-amount token transfers, and validating token metadata URIs.",
-                        "Launched Babbage testnet replacing Lovelace and coupled node-daemon / wallet-rpc-daemon upgrades with TimestampSearchData safety.",
+                        "Launched Babbage testnet replacing Lovelace (refreshed in v1.5.1 with genesis acf37a3f...) and added optional authenticated loopback --rpc-local-scanner-catch-up profile on node-daemon.",
                         "Upgraded API Server v2 schema v28 -> v31 with 1,000-row {items, truncated} capped listings, HTTP 503 CatchupInProgress, and HTTP 429 Retry-After headers."
                     ),
-                    sourceUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.0",
-                    releaseTag = "v1.5.0",
-                    lastUpdatedLabel = "GITHUB LIVE (v1.5.0)"
+                    sourceUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.1",
+                    releaseTag = "v1.5.1",
+                    lastUpdatedLabel = "GITHUB LIVE (v1.5.1)"
                 ),
                 RoadmapMilestone(
                     id = "milestone_mcp_ai_agents_2026",
@@ -7859,7 +8313,7 @@ class MintlayerSurveillanceViewModel(
                 ),
                 RoadmapMilestone(
                     id = "milestone_atlas_mws_2026",
-                    phaseTag = "ACTIVE RBB LAB TRACK • POST-v1.5.0",
+                    phaseTag = "ACTIVE RBB LAB TRACK • POST-v1.5.1",
                     title = "Mintlayer Atlas, Web Services (MWS) & ZK Thunder L3 Mainnet",
                     subtitle = "Enterprise RWA Lifecycle Infrastructure & Layer-3 Rollup Mainnet",
                     status = RoadmapMilestoneStatus.IN_PROGRESS,
@@ -7950,7 +8404,18 @@ class MintlayerSurveillanceViewModel(
             }
             val safeTip = maxOf(previous.chainTipHeight, incoming.chainTipHeight)
             val mergedTruncated = previous.hasTruncatedApiListing || incoming.hasTruncatedApiListing
-            return if (previous.totalControlledMlAtoms > incoming.totalControlledMlAtoms) {
+            // Only revert to previous totals if incoming is empty or missing a previously funded address;
+            // if all previously funded addresses were freshly verified (and only tail unused gap hit 503/429),
+            // legitimate outgoing spends MUST reflect immediately rather than snapping back to stale higher totals.
+            val incomingAddressesLower = incoming.derivedAddresses.mapTo(HashSet()) { it.address.lowercase(Locale.US) }
+            val missingPreviouslyFundedAddress = previous.derivedAddresses.any { prevAddr ->
+                (prevAddr.liquidAtoms > BigInteger.ZERO || prevAddr.lockedAtoms > BigInteger.ZERO) &&
+                    prevAddr.address.lowercase(Locale.US) !in incomingAddressesLower
+            }
+            val shouldPreservePreviousTotals =
+                previous.totalControlledMlAtoms > incoming.totalControlledMlAtoms &&
+                    (incoming.derivedAddresses.isEmpty() || missingPreviouslyFundedAddress)
+            return if (shouldPreservePreviousTotals) {
                 previous.copy(
                     tokenHoldings = mergedTokens,
                     nextUnusedReceiveIndex = safeReceiveIdx,
@@ -7962,13 +8427,11 @@ class MintlayerSurveillanceViewModel(
                     hasTruncatedApiListing = mergedTruncated
                 )
             } else {
+                val preservePrevDelegations = incoming.delegations.isEmpty() && previous.delegations.isNotEmpty()
                 incoming.copy(
                     tokenHoldings = mergedTokens,
-                    delegations = if (incoming.delegations.isEmpty() && previous.delegations.isNotEmpty()) {
-                        previous.delegations
-                    } else {
-                        incoming.delegations
-                    },
+                    delegations = if (preservePrevDelegations) previous.delegations else incoming.delegations,
+                    stakedMlAtoms = if (preservePrevDelegations) previous.stakedMlAtoms else incoming.stakedMlAtoms,
                     nextUnusedReceiveIndex = safeReceiveIdx,
                     nextUnusedChangeIndex = safeChangeIdx,
                     nextUnusedReceiveAddress = safeReceiveAddr,

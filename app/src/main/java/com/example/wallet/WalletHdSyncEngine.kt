@@ -348,13 +348,15 @@ class WalletHdSyncEngine(
         val initialSpecs = hotAddressOrder.values.toList()
         val prevHintsByLower = buildPreviousHintsMap(previousSnapshot, requireCompleteGapVerified = false)
 
-        val (chainTip, directDelegationUpdates, initialAddrResults) = coroutineScope {
+        val (chainTip, directDelegationPair, initialAddrResults) = coroutineScope {
             val tipDef = async { indexer.fetchChainTipHeight() ?: previousSnapshot.chainTipHeight }
             val dlgDef = async {
                 val updatedMap = LinkedHashMap<String, WalletDelegationPosition>()
                 val liveTargets = ArrayList<WalletDelegationPosition>()
+                var detailFailures = 0
+                val refreshAllKnown = previousSnapshot.delegations.size <= 24
                 for (dlg in previousSnapshot.delegations) {
-                    if (dlg.balanceAtoms > BigInteger.ZERO || dlg.nextNonce == 0L) {
+                    if (refreshAllKnown || dlg.balanceAtoms > BigInteger.ZERO || dlg.nextNonce == 0L) {
                         liveTargets.add(dlg)
                     } else {
                         updatedMap[dlg.delegationId.lowercase()] = dlg
@@ -385,11 +387,12 @@ class WalletHdSyncEngine(
                                 creationBlockHeight = creationHeight
                             )
                         } else {
+                            detailFailures++
                             updatedMap[dlg.delegationId.lowercase()] = dlg
                         }
                     }
                 }
-                updatedMap
+                updatedMap to detailFailures
             }
             val addrDef = async {
                 val out = ArrayList<Triple<Triple<HdChainType, Int, String>, AddressUtxoReconciliationReport, List<MintlayerParsedUtxo>>>()
@@ -419,6 +422,7 @@ class WalletHdSyncEngine(
             Triple(tipDef.await(), dlgDef.await(), addrDef.await())
         }
 
+        val (directDelegationUpdates, delegationDetailFailures) = directDelegationPair
         val allAddrResults = ArrayList(initialAddrResults)
         val verifiedCount = allAddrResults.count { it.second.status != UtxoReconciliationStatus.TRANSIENT_INDEXER_ERROR }
         if (verifiedCount == 0) return@withContext null
@@ -525,6 +529,7 @@ class WalletHdSyncEngine(
         }
 
         // Discover any newly created delegations on hot/frontier addresses with new tx history
+        var delegationListingFailures = 0
         if (changedTxAddresses.isNotEmpty()) {
             coroutineScope {
                 changedTxAddresses.toList().chunked(6).forEach { chunk ->
@@ -532,7 +537,10 @@ class WalletHdSyncEngine(
                         async { addr to indexer.fetchDelegationsListing(addr) }
                     }.awaitAll()
                     for ((addr, listing) in fetched) {
-                        if (listing == null) continue
+                        if (listing == null) {
+                            delegationListingFailures++
+                            continue
+                        }
                         if (listing.isTruncated) fastHasTruncatedListing = true
                         val arr = listing.items
                         for (i in 0 until arr.length()) {
@@ -653,6 +661,8 @@ class WalletHdSyncEngine(
             // and report.lockedOutpoints (deduped by outpoint) with accurate refundLockKind & height-based countdown.
             var addrHtlcCoinAtoms = BigInteger.ZERO
             var addrUnbondingFromOutpoints = BigInteger.ZERO
+            val addrSpendableTokenAtoms = HashMap<String, BigInteger>()
+            val addrLockedTokenAtoms = HashMap<String, BigInteger>()
             for (htlcUtxo in report.htlcOutpoints) {
                 val added = ingestHtlcUtxo(
                     htlcUtxo = htlcUtxo,
@@ -690,6 +700,7 @@ class WalletHdSyncEngine(
                         val tAtoms = locked.rawTokenAtoms ?: BigInteger.ZERO
                         if (tAtoms > BigInteger.ZERO) {
                             tokenLockedMap[locked.tokenId] = (tokenLockedMap[locked.tokenId] ?: BigInteger.ZERO) + tAtoms
+                            addrLockedTokenAtoms[locked.tokenId] = (addrLockedTokenAtoms[locked.tokenId] ?: BigInteger.ZERO) + tAtoms
                         }
                     } else if (locked.coinAtoms > BigInteger.ZERO) {
                         unbondingLockedMlAtoms += locked.coinAtoms
@@ -720,10 +731,9 @@ class WalletHdSyncEngine(
                         .max(BigInteger.ZERO)
                     unbondingLockedMlAtoms += unlistedLocked
                 }
-            } else if (report.lockedAtoms > BigInteger.ZERO &&
-                report.htlcOutpoints.none { !it.isTokenV1 && it.coinAtoms > BigInteger.ZERO }
-            ) {
-                unbondingLockedMlAtoms += report.lockedAtoms
+            } else if (report.lockedAtoms > BigInteger.ZERO) {
+                val nonHtlcLocked = (report.lockedAtoms - addrHtlcCoinAtoms).max(BigInteger.ZERO)
+                unbondingLockedMlAtoms += nonHtlcLocked
             }
 
             val rawSpendable = verifiedUtxosByLower[lower].orEmpty()
@@ -761,6 +771,7 @@ class WalletHdSyncEngine(
                     val tAtoms = u.rawTokenAtoms ?: if (isUntransferredNft) BigInteger.ONE else BigInteger.ZERO
                     if (tAtoms > BigInteger.ZERO) {
                         tokenSpendableMap[u.tokenId] = (tokenSpendableMap[u.tokenId] ?: BigInteger.ZERO) + tAtoms
+                        addrSpendableTokenAtoms[u.tokenId] = (addrSpendableTokenAtoms[u.tokenId] ?: BigInteger.ZERO) + tAtoms
                         spendableUtxos.add(
                             SpendableUtxoInputSpec(
                                 sourceIdHex = u.outpoint.sourceId,
@@ -794,6 +805,13 @@ class WalletHdSyncEngine(
                     )
                 }
             }
+            mergeReportSummaryTokens(
+                report = report,
+                addrSpendableTokenAtoms = addrSpendableTokenAtoms,
+                addrLockedTokenAtoms = addrLockedTokenAtoms,
+                tokenSpendableMap = tokenSpendableMap,
+                tokenLockedMap = tokenLockedMap
+            )
         }
 
         // Refresh known DEX orders directly via /order/{id} using real token decimals.
@@ -832,7 +850,7 @@ class WalletHdSyncEngine(
 
         val fastTransientErrors = allAddrResults.count {
             it.second.status == UtxoReconciliationStatus.TRANSIENT_INDEXER_ERROR
-        }
+        } + delegationDetailFailures + delegationListingFailures
         val fastCompleteVerified = fastTransientErrors == 0 && previousSnapshot.isCompleteGapVerified
         val preservePrevFastTokens = !fastCompleteVerified || fastHasTruncatedListing
 
@@ -1125,6 +1143,8 @@ class WalletHdSyncEngine(
             spendableMlAtoms += report.liquidAtoms
             var addrHtlcCoinAtoms = BigInteger.ZERO
             var addrUnbondingFromOutpoints = BigInteger.ZERO
+            val addrSpendableTokenAtoms = HashMap<String, BigInteger>()
+            val addrLockedTokenAtoms = HashMap<String, BigInteger>()
             for (htlcUtxo in report.htlcOutpoints) {
                 val added = ingestHtlcUtxo(
                     htlcUtxo = htlcUtxo,
@@ -1163,6 +1183,8 @@ class WalletHdSyncEngine(
                         if (tAtoms > BigInteger.ZERO) {
                             tokenLockedMap[locked.tokenId] =
                                 (tokenLockedMap[locked.tokenId] ?: BigInteger.ZERO) + tAtoms
+                            addrLockedTokenAtoms[locked.tokenId] =
+                                (addrLockedTokenAtoms[locked.tokenId] ?: BigInteger.ZERO) + tAtoms
                         }
                     } else if (locked.coinAtoms > BigInteger.ZERO) {
                         unbondingLockedMlAtoms += locked.coinAtoms
@@ -1193,10 +1215,9 @@ class WalletHdSyncEngine(
                         .max(BigInteger.ZERO)
                     unbondingLockedMlAtoms += unlistedLocked
                 }
-            } else if (report.lockedAtoms > BigInteger.ZERO &&
-                report.htlcOutpoints.none { !it.isTokenV1 && it.coinAtoms > BigInteger.ZERO }
-            ) {
-                unbondingLockedMlAtoms += report.lockedAtoms
+            } else if (report.lockedAtoms > BigInteger.ZERO) {
+                val nonHtlcLocked = (report.lockedAtoms - addrHtlcCoinAtoms).max(BigInteger.ZERO)
+                unbondingLockedMlAtoms += nonHtlcLocked
             }
 
             val rawSpendable = utxosByAddr[lower].orEmpty()
@@ -1235,6 +1256,7 @@ class WalletHdSyncEngine(
                     val tAtoms = u.rawTokenAtoms ?: if (isUntransferredNft) BigInteger.ONE else BigInteger.ZERO
                     if (tAtoms > BigInteger.ZERO) {
                         tokenSpendableMap[u.tokenId] = (tokenSpendableMap[u.tokenId] ?: BigInteger.ZERO) + tAtoms
+                        addrSpendableTokenAtoms[u.tokenId] = (addrSpendableTokenAtoms[u.tokenId] ?: BigInteger.ZERO) + tAtoms
                         spendableUtxos.add(
                             SpendableUtxoInputSpec(
                                 sourceIdHex = u.outpoint.sourceId,
@@ -1268,6 +1290,13 @@ class WalletHdSyncEngine(
                     )
                 }
             }
+            mergeReportSummaryTokens(
+                report = report,
+                addrSpendableTokenAtoms = addrSpendableTokenAtoms,
+                addrLockedTokenAtoms = addrLockedTokenAtoms,
+                tokenSpendableMap = tokenSpendableMap,
+                tokenLockedMap = tokenLockedMap
+            )
         }
 
         // Query delegations for active addresses (deduped by delegation_id).
@@ -1639,6 +1668,7 @@ class WalletHdSyncEngine(
         var lastUsedIndex = -1
         var transientErrors = 0
         var consecutiveTransientErrors = 0
+        var consecutiveCatchup503s = 0
         var lastTransientStatus = 0
         var truncatedByErrors = false
 
@@ -1659,8 +1689,11 @@ class WalletHdSyncEngine(
                     val lower = addr.lowercase()
                     val preVerified = preVerifiedReportsByLower[lower]
                     var report = preVerified ?: indexer.reconcileAddressWithHint(addr, prevHintsByLower[lower])
+                    val isCatchup503 = report.httpStatus == 503 &&
+                        MintlayerApiV2Client.isCatchupInProgressBody(report.diagnosticDetail)
                     if (preVerified == null &&
                         report.status == UtxoReconciliationStatus.TRANSIENT_INDEXER_ERROR &&
+                        !isCatchup503 &&
                         inlineRetryBudget.decrementAndGet() >= 0
                     ) {
                         delay(450L)
@@ -1672,6 +1705,7 @@ class WalletHdSyncEngine(
                         report.mls01Tokens.isNotEmpty() ||
                         report.htlcOutpoints.isNotEmpty()
                     val spendableList = when {
+                        report.status == UtxoReconciliationStatus.TRANSIENT_INDEXER_ERROR -> emptyList()
                         !isUsed -> emptyList()
                         report.hasEmbeddedSpendableUtxos -> report.spendableAllOutpoints
                         else -> indexer.fetchSpendableUtxos(addr)
@@ -1685,11 +1719,16 @@ class WalletHdSyncEngine(
                 val lower = addr.lowercase()
                 reports[lower] = report
                 if (report.status == UtxoReconciliationStatus.TRANSIENT_INDEXER_ERROR) {
-                    // Core v1.5.0: HTTP 503 CatchupInProgress or HTTP 429 rate-limit MUST NOT be treated
+                    // Core v1.5+: HTTP 503 "Indexing catch-up in progress" or HTTP 429 rate-limit MUST NOT be treated
                     // as an empty/unused address — never advance consecutiveUnused or fabricate a
                     // zero-balance DerivedHdAddressState for a transiently unreachable address!
                     transientErrors++
                     consecutiveTransientErrors++
+                    if (report.httpStatus == 503 && MintlayerApiV2Client.isCatchupInProgressBody(report.diagnosticDetail)) {
+                        consecutiveCatchup503s++
+                    } else {
+                        consecutiveCatchup503s = 0
+                    }
                     lastTransientStatus = report.httpStatus
                 } else {
                     val state = DerivedHdAddressState(
@@ -1705,6 +1744,7 @@ class WalletHdSyncEngine(
                         spendables[lower] = utxos
                     }
                     consecutiveTransientErrors = 0
+                    consecutiveCatchup503s = 0
                     if (state.isUsed || report.mls01Tokens.isNotEmpty() || report.htlcOutpoints.isNotEmpty()) {
                         lastUsedIndex = idx
                         consecutiveUnused = 0
@@ -1713,7 +1753,7 @@ class WalletHdSyncEngine(
                     }
                 }
             }
-            if (consecutiveTransientErrors >= 3 || transientErrors >= 8) {
+            if (consecutiveCatchup503s >= 2 || consecutiveTransientErrors >= 3 || transientErrors >= 8) {
                 truncatedByErrors = true
                 break
             }
@@ -1729,6 +1769,45 @@ class WalletHdSyncEngine(
             lastErrorHttpStatus = lastTransientStatus,
             wasTruncatedByErrors = truncatedByErrors || transientErrors > 0
         )
+    }
+
+    private suspend fun mergeReportSummaryTokens(
+        report: AddressUtxoReconciliationReport,
+        addrSpendableTokenAtoms: Map<String, BigInteger>,
+        addrLockedTokenAtoms: Map<String, BigInteger>,
+        tokenSpendableMap: MutableMap<String, BigInteger>,
+        tokenLockedMap: MutableMap<String, BigInteger>
+    ) {
+        if (report.mls01Tokens.isEmpty()) return
+        if (!report.isSpendableUtxosTruncated && report.status != UtxoReconciliationStatus.SUMMARY_ONLY_VERIFIED) {
+            return
+        }
+        for (tk in report.mls01Tokens) {
+            val tid = tk.tokenId.trim()
+            if (tid.isBlank()) continue
+            val (_, decimals, _) = indexer.resolveTokenDecimalsAndSymbol(tid)
+            val scale = BigDecimal.TEN.pow(decimals.coerceIn(0, 18))
+            val reportSpendAtoms = if (tk.spendableBalance.isFinite() && tk.spendableBalance > 0.0) {
+                BigDecimal.valueOf(tk.spendableBalance).multiply(scale).toBigInteger()
+            } else {
+                BigInteger.ZERO
+            }
+            val reportLockAtoms = if (tk.lockedBalance.isFinite() && tk.lockedBalance > 0.0) {
+                BigDecimal.valueOf(tk.lockedBalance).multiply(scale).toBigInteger()
+            } else {
+                BigInteger.ZERO
+            }
+            val alreadySpend = addrSpendableTokenAtoms[tid] ?: BigInteger.ZERO
+            val alreadyLock = addrLockedTokenAtoms[tid] ?: BigInteger.ZERO
+            val missingSpend = (reportSpendAtoms - alreadySpend).max(BigInteger.ZERO)
+            val missingLock = (reportLockAtoms - alreadyLock).max(BigInteger.ZERO)
+            if (missingSpend > BigInteger.ZERO) {
+                tokenSpendableMap[tid] = (tokenSpendableMap[tid] ?: BigInteger.ZERO) + missingSpend
+            }
+            if (missingLock > BigInteger.ZERO) {
+                tokenLockedMap[tid] = (tokenLockedMap[tid] ?: BigInteger.ZERO) + missingLock
+            }
+        }
     }
 
     private suspend fun ingestHtlcUtxo(

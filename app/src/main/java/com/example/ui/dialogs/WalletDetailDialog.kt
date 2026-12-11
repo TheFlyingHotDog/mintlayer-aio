@@ -78,6 +78,7 @@ import com.example.data.model.projectForDelegationFilter
 import com.example.ui.components.DelegationTargetPoolStatusBox
 import com.example.ui.components.ExchangeBadge
 import com.example.ui.components.LocalBech32mDisplayMode
+import com.example.ui.components.SimpleConfirmDialog
 import com.example.ui.components.TapToCopyIdentifier
 import com.example.ui.components.WalletLabelBadge
 import com.example.ui.components.WalletStakingStatusTelemetryCard
@@ -138,6 +139,7 @@ fun WalletDetailBottomSheet(
     var selectedLabelType by remember(wallet.address) { mutableStateOf(wallet.walletLabel) }
     var notes by remember(wallet.address) { mutableStateOf(wallet.notes) }
     var alertsEnabled by remember(wallet.address, wallet.alertEnabled) { mutableStateOf(wallet.alertEnabled) }
+    var showRemoveWatchlistConfirm by remember(wallet.address) { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1029,11 +1031,7 @@ fun WalletDetailBottomSheet(
 
                         if (wallet.isSaved) {
                             Button(
-                                onClick = {
-                                    onRemoveWallet(wallet.address)
-                                    isEditing = true
-                                    Toast.makeText(context, "Removed from tracking", Toast.LENGTH_SHORT).show()
-                                },
+                                onClick = { showRemoveWatchlistConfirm = true },
                                 colors = ButtonDefaults.buttonColors(containerColor = FieryRed.copy(alpha = 0.2f)),
                                 modifier = Modifier.testTag("remove_wallet_button")
                             ) {
@@ -1146,6 +1144,25 @@ fun WalletDetailBottomSheet(
 
             Spacer(modifier = Modifier.height(24.dp))
         }
+    }
+
+    if (showRemoveWatchlistConfirm) {
+        val label = wallet.nickname?.takeIf { it.isNotBlank() } ?: wallet.address.take(18)
+        SimpleConfirmDialog(
+            title = "REMOVE FROM WATCHLIST?",
+            body = "Remove \"$label\" from tracked watchlist addresses and mute its tracking notes/alerts? This does not affect any on-chain funds or non-custodial wallet keys.",
+            confirmLabel = "Remove",
+            accentColor = FieryRed,
+            confirmContentColor = TextPrimary,
+            confirmTestTag = "confirm_remove_watchlist_wallet_btn",
+            onConfirm = {
+                showRemoveWatchlistConfirm = false
+                onRemoveWallet(wallet.address)
+                isEditing = true
+                Toast.makeText(context, "Removed from tracking", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { showRemoveWatchlistConfirm = false }
+        )
     }
 }
 

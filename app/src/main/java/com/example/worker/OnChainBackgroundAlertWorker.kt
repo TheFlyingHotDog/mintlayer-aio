@@ -9,6 +9,7 @@ import com.example.data.local.OnChainAlertRuleStore
 import com.example.data.remote.MintlayerApiV2Client
 import com.example.data.remote.MintlayerApiV2Config
 import com.example.poolops.PoolOpsCompanionClient
+import com.example.poolops.PoolOpsCoreUpgradeReadiness
 import com.example.poolops.PoolOpsHealthSnapshot
 import com.example.poolops.PoolOpsNodeStatus
 import com.example.poolops.PoolOpsVaultStore
@@ -897,6 +898,50 @@ class OnChainBackgroundAlertWorker(
                         summary = readiness.headline
                             .ifBlank { readiness.warningMessage }
                             .ifBlank { "Installed Mintlayer Core ($versionKey) exceeds supported range (${readiness.supportedCoreRange}). Update ML-PoolOps." },
+                        targetIdentifier = pairing.nodeId,
+                        soundEnabled = config.isSoundEnabled(OnChainAlertCategory.STAKING_REWARDS),
+                        vibrateEnabled = config.isVibrateEnabled(OnChainAlertCategory.STAKING_REWARDS)
+                    )
+                }
+                if (readiness?.compatibilityStatus.equals(
+                        PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_PRERELEASE_BLOCKED,
+                        ignoreCase = true
+                    ) &&
+                    phoneNotificationsEnabled &&
+                    vault.markDedupeKeySeen("bg_core_prerelease_${pairing.nodeId}_${versionKey}_$dayBucket")
+                ) {
+                    val cleanRecVer = PoolOpsCoreUpgradeReadiness.normalizeTargetVersion(
+                        readiness?.recommendedVersion.orEmpty().ifBlank { readiness?.targetVersion.orEmpty() }
+                    )
+                    MintlayerNotificationHelper.postBackgroundOnChainAlert(
+                        context = context,
+                        categoryShortBadge = "POOLOPS",
+                        title = "${pairing.label}: Pre-Release Core Blocked",
+                        summary = readiness?.headline.orEmpty()
+                            .ifBlank { readiness?.warningMessage.orEmpty() }
+                            .ifBlank { "Pre-release Mintlayer Core ($versionKey) is blocked on Mainnet. Install stable Core v$cleanRecVer." },
+                        targetIdentifier = pairing.nodeId,
+                        soundEnabled = config.isSoundEnabled(OnChainAlertCategory.STAKING_REWARDS),
+                        vibrateEnabled = config.isVibrateEnabled(OnChainAlertCategory.STAKING_REWARDS)
+                    )
+                } else if (readiness?.upgradeRequired == true &&
+                    phoneNotificationsEnabled &&
+                    vault.markDedupeKeySeen("bg_core_upgrade_req_${pairing.nodeId}_${versionKey}_$dayBucket")
+                ) {
+                    val cleanRecVer = PoolOpsCoreUpgradeReadiness.normalizeTargetVersion(
+                        readiness.recommendedVersion.ifBlank { readiness.targetVersion }
+                    )
+                    MintlayerNotificationHelper.postBackgroundOnChainAlert(
+                        context = context,
+                        categoryShortBadge = "POOLOPS",
+                        title = "${pairing.label}: Core v$cleanRecVer Upgrade Required",
+                        summary = readiness.headline
+                            .ifBlank { readiness.warningMessage }
+                            .ifBlank {
+                                "Upgrade Mintlayer Core ($versionKey) to v$cleanRecVer before Mainnet block #${
+                                    String.format(java.util.Locale.US, "%,d", readiness.consensusForkHeight)
+                                }."
+                            },
                         targetIdentifier = pairing.nodeId,
                         soundEnabled = config.isSoundEnabled(OnChainAlertCategory.STAKING_REWARDS),
                         vibrateEnabled = config.isVibrateEnabled(OnChainAlertCategory.STAKING_REWARDS)

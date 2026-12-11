@@ -5,10 +5,15 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
 import com.example.data.model.AtomicSwapOrder
+import com.example.data.model.Bech32mValidationStatus
 import com.example.data.model.MintlayerBech32mCodec
+import com.example.data.model.MintlayerNetwork
+import com.example.data.model.Mls01TokenBalance
 import com.example.data.remote.AddressUtxoReconciliationReport
 import com.example.data.remote.MintlayerApiV2Client
 import com.example.data.remote.MintlayerApiV2Config
+import com.example.data.remote.MintlayerLockType
+import com.example.data.remote.MintlayerOutpoint
 import com.example.data.remote.MintlayerParsedUtxo
 import com.example.data.remote.ParsedApiListingResult
 import com.example.data.remote.PreviousAddressSyncHint
@@ -195,6 +200,14 @@ class CoreV150CompatibilityAuditTest {
         assertNotNull(uncappedObj)
         assertEquals(1, uncappedObj!!.items.length())
         assertFalse(uncappedObj.isTruncated)
+
+        // Defensive sole-JSONArray fallback when a capped object carries `"truncated"` with an unexpected array key
+        val altKeyCapped = MintlayerApiV2Client.parsePossiblyTruncatedJsonArray(
+            """{"rows":[{"id":77}],"truncated":true}"""
+        )
+        assertNotNull(altKeyCapped)
+        assertEquals(1, altKeyCapped!!.items.length())
+        assertTrue(altKeyCapped.isTruncated)
 
         assertNull(MintlayerApiV2Client.parsePossiblyTruncatedJsonArray("not-json-at-all"))
         assertNull(MintlayerApiV2Client.parsePossiblyTruncatedJsonArray(""))
@@ -1163,8 +1176,8 @@ class CoreV150CompatibilityAuditTest {
         assertTrue(untilLabel.contains("2026-01-05T04:05:09Z"))
         assertTrue(untilLabel.contains("UTC"))
 
-        // PoolOps forward-compatible Core v1.5.0 / block 806,500 readiness + root is_initial_block_download
-        // ML-PoolOps v1.4.6 enforces stable-only Core >=1.5.0 <1.6.0 (rejects prereleases & >=1.6.0)
+        // PoolOps canonical Core v1.5.x (v1.5.1 recommended) / block 806,500 readiness + sync.is_initial_block_download
+        // ML-PoolOps enforces stable-only Core >=1.5.0 <1.6.0 (rejects prereleases & >=1.6.0)
         assertEquals(true, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("1.5.0"))
         assertEquals(true, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("mintlayer-core v1.5.1 (RBB Lab Official)"))
         assertEquals(false, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("v1.5.1-rc1"))
@@ -1178,26 +1191,32 @@ class CoreV150CompatibilityAuditTest {
               "network": "mainnet",
               "node_version": "1.4.0",
               "status": "SYNCING",
-              "is_initial_block_download": true,
               "sync": {
                 "is_synced": false,
+                "is_initial_block_download": true,
                 "best_block_height": 800000,
                 "peer_count": 12
               },
-              "upgrade_readiness": {
-                "target_version": "1.5.0",
-                "consensus_fork_height": 806500,
-                "is_ready": false,
-                "upgrade_required": true,
-                "warning": "Upgrade node to Mintlayer Core v1.5.0 before block 806,500."
+              "telemetry": {
+                "core_upgrade": {
+                  "target_version": "1.5.1",
+                  "recommended_version": "1.5.1",
+                  "activation_block_height": 806500,
+                  "is_core_v150_compatible": false,
+                  "upgrade_required": true,
+                  "headline": "Upgrade node to Mintlayer Core v1.5.1 before block 806,500.",
+                  "detail": "Mainnet consensus rules activate at block #806,500."
+                }
               }
             }
         """.trimIndent()
         val parsedV14 = PoolOpsCompanionClient.parseHealthJson(v14HealthJson, latencyMs = 20L)
-        assertTrue("Root is_initial_block_download must be parsed cleanly", parsedV14.sync.isInitialBlockDownload)
+        assertTrue("sync.is_initial_block_download must be parsed cleanly", parsedV14.sync.isInitialBlockDownload)
         assertNotNull(parsedV14.upgradeReadiness)
         assertTrue(parsedV14.upgradeReadiness!!.upgradeRequired)
         assertFalse(parsedV14.upgradeReadiness!!.isNodeReady)
+        assertEquals("1.5.1", parsedV14.upgradeReadiness!!.targetVersion)
+        assertEquals("1.5.1", parsedV14.upgradeReadiness!!.recommendedVersion)
         assertEquals(806_500L, parsedV14.upgradeReadiness!!.consensusForkHeight)
         assertEquals(6_500L, parsedV14.upgradeReadiness!!.blocksRemaining)
 
@@ -1206,7 +1225,7 @@ class CoreV150CompatibilityAuditTest {
               "schema_version": 1,
               "node_id": "poolops-upgraded",
               "network": "mainnet",
-              "node_version": "1.5.0",
+              "node_version": "1.5.1",
               "status": "HEALTHY",
               "sync": {
                 "is_synced": true,
@@ -1221,7 +1240,31 @@ class CoreV150CompatibilityAuditTest {
         assertNotNull(parsedV15.upgradeReadiness)
         assertTrue(parsedV15.upgradeReadiness!!.isNodeReady)
         assertFalse(parsedV15.upgradeReadiness!!.upgradeRequired)
+        assertEquals("CORE v1.5.1 READY", parsedV15.upgradeReadiness!!.statusLabel)
         assertEquals(0L, parsedV15.upgradeReadiness!!.blocksRemaining)
+    }
+
+    @Test
+    fun babbageTestnetOfficialHrps_allNinePrefixesRejectedAsTestnetNotUnrecognized() {
+        val officialTestnetCases = listOf(
+            "tmt" to 21,
+            "tpmt" to 34,
+            "tstc" to 33,
+            "tmtc" to 21,
+            "tpool" to 32,
+            "tdelg" to 32,
+            "tmltk" to 32,
+            "tordr" to 32,
+            "tvrfpk" to 33
+        )
+        for ((hrp, byteLen) in officialTestnetCases) {
+            val encoded = testBech32m(hrp, byteLen, seed = byteLen + hrp.length)
+            assertTrue("MintlayerNetwork.isTestnetAddress must detect official HRP $hrp ($encoded)", MintlayerNetwork.isTestnetAddress(encoded))
+            assertFalse("MintlayerNetwork.isMainnetAddress must reject official testnet HRP $hrp", MintlayerNetwork.isMainnetAddress(encoded))
+            val res = MintlayerBech32mCodec.validate(encoded)
+            assertFalse("MintlayerBech32mCodec must reject testnet HRP $hrp", res.isValidMainnet)
+            assertEquals("Expected TESTNET_REJECTED for $hrp, got ${res.status}", Bech32mValidationStatus.TESTNET_REJECTED, res.status)
+        }
     }
 
     @Test
@@ -1245,6 +1288,380 @@ class CoreV150CompatibilityAuditTest {
                 }
                 assertFalse("Bundled native library ${entry.name} must not leak local C:\\Users\\ build paths", found)
             }
+        }
+    }
+
+    // =========================================================================
+    // 10. BALANCE REFRESH HARDENING & CORE v1.5.1 CATCH-UP 503 REGRESSIONS (#27)
+    // =========================================================================
+
+    @Test
+    fun apiV2Client_fastAbortsOnCoreV151HyphenatedCatchup503_andBranchScanPreservesVerifiedAddresses() = runTest {
+        val addr503 = testBech32m("mtc", 21, 91)
+        val attempts = AtomicInteger(0)
+        assertTrue(MintlayerApiV2Client.isCatchupInProgressBody("""{"error":"Indexing catch-up in progress"}"""))
+        assertTrue(MintlayerApiV2Client.isCatchupInProgressBody("""{"error":"CatchupInProgress"}"""))
+        assertFalse(MintlayerApiV2Client.isCatchupInProgressBody("""{"error":"temporary overload"}"""))
+
+        val client = buildTestApiClient(maxRetries = 3) { req ->
+            if (req.url.encodedPath == "/api/v2/address/$addr503") {
+                attempts.incrementAndGet()
+                503 to """{"error":"Indexing catch-up in progress"}"""
+            } else {
+                404 to "{}"
+            }
+        }
+
+        val rep = client.reconcileAddressAccounting(addr503)
+        assertEquals(UtxoReconciliationStatus.TRANSIENT_INDEXER_ERROR, rep.status)
+        assertEquals(503, rep.httpStatus)
+        assertEquals(
+            "Core v1.5+ hyphenated 'Indexing catch-up in progress' 503 must fast-abort on attempt 1 without retry stall",
+            1,
+            attempts.get()
+        )
+        assertTrue(rep.diagnosticDetail.orEmpty().contains("CatchupInProgress", ignoreCase = true))
+
+        // Branch scan: addr0 is funded, tail unused addresses hit catch-up 503 -> breaks early after 2 catch-up 503s
+        // without burning inline retries and preserves freshly verified addr0 balance!
+        val crypto = fakeCryptoEngine()
+        val xpub = crypto.deriveMainnetAccount(testMnemonic, null).accountPubKeyBlob
+        val recv0 = crypto.deriveReceivingAddress(xpub, 0)
+        val reconcileCallsByAddr = java.util.concurrent.ConcurrentHashMap<String, AtomicInteger>()
+
+        val fakeIndexer = object : WalletHdIndexerPort {
+            override suspend fun fetchChainTipHeight(): Long = 810_000L
+            override suspend fun reconcileAddress(address: String): AddressUtxoReconciliationReport {
+                reconcileCallsByAddr.computeIfAbsent(address.lowercase()) { AtomicInteger(0) }.incrementAndGet()
+                return if (address.equals(recv0, ignoreCase = true)) {
+                    AddressUtxoReconciliationReport(
+                        address = address,
+                        status = UtxoReconciliationStatus.EXACT_UTXO_AND_SUMMARY_MATCH,
+                        httpStatus = 200,
+                        liquidAtoms = BigInteger("7500000000000"),
+                        summaryLiquidAtoms = BigInteger("7500000000000"),
+                        transactionHistoryIds = listOf("77".repeat(32)),
+                        hasEmbeddedSpendableUtxos = true
+                    )
+                } else {
+                    AddressUtxoReconciliationReport(
+                        address = address,
+                        status = UtxoReconciliationStatus.TRANSIENT_INDEXER_ERROR,
+                        httpStatus = 503,
+                        diagnosticDetail = "Mintlayer API v2 is catching up / rescanning storage (HTTP 503 CatchupInProgress)."
+                    )
+                }
+            }
+
+            override suspend fun fetchSpendableUtxos(address: String): List<MintlayerParsedUtxo> = emptyList()
+            override suspend fun fetchDelegations(address: String): JSONArray = JSONArray()
+            override suspend fun fetchOpenOrders(offset: Int, items: Int): JSONArray = JSONArray()
+            override suspend fun resolveTokenDecimalsAndSymbol(tokenId: String): Triple<String, Int, String> =
+                Triple("TKN", 6, "")
+            override suspend fun fetchNftMetadata(nftId: String): JSONObject? = null
+        }
+
+        val engine = WalletHdSyncEngine(cryptoEngine = crypto, indexer = fakeIndexer, gapLimit = 20, batchSize = 3)
+        val snap = engine.syncAccount(xpub)
+        assertFalse("Catch-up 503 must mark gap scan incomplete", snap.isCompleteGapVerified)
+        assertEquals("Freshly verified addr0 balance must be preserved", BigInteger("7500000000000"), snap.spendableMlAtoms)
+        val recv1 = crypto.deriveReceivingAddress(xpub, 1)
+        assertEquals(
+            "Catch-up 503 must NOT burn inline 450ms retries on unused addresses",
+            1,
+            reconcileCallsByAddr[recv1.lowercase()]?.get() ?: 0
+        )
+        assertTrue(
+            "Early break after 2 catch-up 503s must avoid scanning full 20-address gap (scanned=${reconcileCallsByAddr.size})",
+            reconcileCallsByAddr.size <= 8
+        )
+    }
+
+    @Test
+    fun apiV2Client_transientFailureOnSpendableOrAllUtxos_returnsTransientErrorNotSummaryOnlyVerified() = runTest {
+        val addr429 = testBech32m("mtc", 21, 92)
+        val addrAll503 = testBech32m("mtc", 21, 93)
+        val addr404 = testBech32m("mtc", 21, 94)
+
+        val client = buildTestApiClient(maxRetries = 0) { req ->
+            when (req.url.encodedPath) {
+                "/api/v2/address/$addr429" ->
+                    200 to """{"coin_balance":{"atoms":"50000000000000"},"locked_coin_balance":{"atoms":"0"},"transaction_history":["tx1"]}"""
+                "/api/v2/address/$addr429/spendable-utxos" ->
+                    429 to """{"error":"Too Many Requests"}"""
+                "/api/v2/address/$addr429/all-utxos" ->
+                    429 to """{"error":"Too Many Requests"}"""
+
+                "/api/v2/address/$addrAll503" ->
+                    200 to """{"coin_balance":{"atoms":"50000000000000"},"locked_coin_balance":{"atoms":"10000000000000"},"transaction_history":["tx2"]}"""
+                "/api/v2/address/$addrAll503/spendable-utxos" ->
+                    200 to """[{"outpoint":{"source_id":{"type":"Transaction","content":{"tx_id":"tx2"}},"index":0},"utxo":{"type":"Transfer","destination":"$addrAll503","value":{"type":"Coin","amount":{"atoms":"50000000000000"}}}}]"""
+                "/api/v2/address/$addrAll503/all-utxos" ->
+                    503 to """{"error":"service unavailable"}"""
+
+                "/api/v2/address/$addr404" ->
+                    200 to """{"coin_balance":{"atoms":"25000000000000"},"locked_coin_balance":{"atoms":"0"},"transaction_history":["tx3"]}"""
+                "/api/v2/address/$addr404/spendable-utxos",
+                "/api/v2/address/$addr404/all-utxos" ->
+                    404 to """{"error":"not found"}"""
+                else -> 404 to "{}"
+            }
+        }
+
+        val rep429 = client.reconcileAddressAccounting(addr429)
+        assertEquals(
+            "Transient 429 on /spendable-utxos must return TRANSIENT_INDEXER_ERROR, NEVER SUMMARY_ONLY_VERIFIED",
+            UtxoReconciliationStatus.TRANSIENT_INDEXER_ERROR,
+            rep429.status
+        )
+        assertEquals(429, rep429.httpStatus)
+        assertFalse(rep429.succeeded)
+
+        val repAll503 = client.reconcileAddressAccounting(addrAll503)
+        assertEquals(
+            "Transient 503 on /all-utxos with locked balance must return TRANSIENT_INDEXER_ERROR",
+            UtxoReconciliationStatus.TRANSIENT_INDEXER_ERROR,
+            repAll503.status
+        )
+        assertEquals(503, repAll503.httpStatus)
+        assertFalse(repAll503.succeeded)
+
+        // Genuine 404 on UTXO endpoints still gracefully returns SUMMARY_ONLY_VERIFIED
+        val rep404 = client.reconcileAddressAccounting(addr404)
+        assertEquals(UtxoReconciliationStatus.SUMMARY_ONLY_VERIFIED, rep404.status)
+        assertTrue(rep404.succeeded)
+        assertEquals(BigInteger("25000000000000"), rep404.liquidAtoms)
+    }
+
+    @Test
+    fun walletHdSyncEngine_fastPathNullDelegationListingOrDetail_marksIncompleteAndRefreshesZeroBalanceDelegation() = runTest {
+        val crypto = fakeCryptoEngine()
+        val xpub = crypto.deriveMainnetAccount(testMnemonic, null).accountPubKeyBlob
+        val recv0 = crypto.deriveReceivingAddress(xpub, 0)
+        val poolId = testBech32m("mpool", 32, 95)
+        val dlgEmptyNonce = testBech32m("mdelg", 32, 96)
+
+        val prevSnapshot = NonCustodialWalletSnapshot(
+            primaryReceiveAddress = recv0,
+            nextUnusedReceiveAddress = crypto.deriveReceivingAddress(xpub, 1),
+            nextUnusedChangeAddress = crypto.deriveChangeAddress(xpub, 0),
+            nextUnusedReceiveIndex = 1,
+            nextUnusedChangeIndex = 0,
+            chainTipHeight = 810_000L,
+            spendableMlAtoms = BigInteger("1000000000000"),
+            stakedMlAtoms = BigInteger.ZERO,
+            unbondingLockedMlAtoms = BigInteger.ZERO,
+            dexLockedMlAtoms = BigInteger.ZERO,
+            derivedAddresses = listOf(
+                DerivedHdAddressState(recv0, HdChainType.EXTERNAL, 0, liquidAtoms = BigInteger("1000000000000"), txHistoryIds = listOf("aa".repeat(32)))
+            ),
+            spendableUtxos = emptyList(),
+            delegations = listOf(
+                WalletDelegationPosition(
+                    delegationId = dlgEmptyNonce,
+                    poolId = poolId,
+                    spendDestination = recv0,
+                    balanceAtoms = BigInteger.ZERO,
+                    nextNonce = 3L,
+                    discoveredAtAddress = recv0
+                )
+            ),
+            dexLockedOrders = emptyList(),
+            tokenHoldings = emptyList(),
+            mergedTransactionIds = listOf("aa".repeat(32)),
+            isCompleteGapVerified = true
+        )
+
+        // Subcase A: Stage 1 delegation listing returns null on newly transacted address -> fastCompleteVerified MUST be false!
+        val failListingIndexer = object : WalletHdIndexerPort {
+            override suspend fun fetchChainTipHeight(): Long = 810_010L
+            override suspend fun reconcileAddress(address: String): AddressUtxoReconciliationReport {
+                return if (address.equals(recv0, ignoreCase = true)) {
+                    AddressUtxoReconciliationReport(
+                        address = address,
+                        status = UtxoReconciliationStatus.EXACT_UTXO_AND_SUMMARY_MATCH,
+                        httpStatus = 200,
+                        liquidAtoms = BigInteger("1000000000000"),
+                        summaryLiquidAtoms = BigInteger("1000000000000"),
+                        transactionHistoryIds = listOf("aa".repeat(32), "bb".repeat(32)), // New tx triggers listing!
+                        hasEmbeddedSpendableUtxos = true
+                    )
+                } else {
+                    AddressUtxoReconciliationReport(address, UtxoReconciliationStatus.UNINDEXED_ZERO_ADDRESS, 404)
+                }
+            }
+            override suspend fun fetchSpendableUtxos(address: String): List<MintlayerParsedUtxo> = emptyList()
+            override suspend fun fetchDelegations(address: String): JSONArray? = null
+            override suspend fun fetchDelegationsListing(address: String): ParsedApiListingResult? = null
+            override suspend fun fetchDelegationDetail(delegationId: String): JSONObject? = JSONObject()
+                .put("pool_id", poolId)
+                .put("spend_destination", recv0)
+                .put("balance", JSONObject().put("atoms", "50000000000000")) // Re-delegated 500 ML on previously 0-balance nextNonce=3 delegation!
+                .put("next_nonce", 4)
+            override suspend fun fetchOpenOrders(offset: Int, items: Int): JSONArray = JSONArray()
+            override suspend fun resolveTokenDecimalsAndSymbol(tokenId: String): Triple<String, Int, String> = Triple("TKN", 6, "")
+            override suspend fun fetchNftMetadata(nftId: String): JSONObject? = null
+        }
+
+        val engineA = WalletHdSyncEngine(cryptoEngine = crypto, indexer = failListingIndexer, gapLimit = 3)
+        val fastResA = engineA.refreshFastPathWithReports(xpub, prevSnapshot)
+        assertNotNull(fastResA)
+        assertFalse(
+            "Null /delegations listing during Stage 1 must set isCompleteGapVerified=false so Stage 2 runs",
+            fastResA!!.snapshot.isCompleteGapVerified
+        )
+        assertTrue(fastResA.snapshot.transientErrorCount > 0)
+        assertEquals(
+            "Known 0-balance delegation with nextNonce>0 must still be refreshed and pick up 500 ML re-delegation",
+            BigInteger("50000000000000"),
+            fastResA.snapshot.stakedMlAtoms
+        )
+
+        // Subcase B: Stage 1 fetchDelegationDetail returns null -> fastCompleteVerified MUST also be false!
+        val failDetailIndexer = object : WalletHdIndexerPort by failListingIndexer {
+            override suspend fun fetchDelegationsListing(address: String): ParsedApiListingResult =
+                ParsedApiListingResult(JSONArray(), isTruncated = false)
+            override suspend fun fetchDelegationDetail(delegationId: String): JSONObject? = null
+        }
+        val engineB = WalletHdSyncEngine(cryptoEngine = crypto, indexer = failDetailIndexer, gapLimit = 3)
+        val fastResB = engineB.refreshFastPathWithReports(xpub, prevSnapshot)
+        assertNotNull(fastResB)
+        assertFalse(
+            "Null /delegation/{id} detail during Stage 1 must set isCompleteGapVerified=false",
+            fastResB!!.snapshot.isCompleteGapVerified
+        )
+    }
+
+    @Test
+    fun walletHdSyncEngine_preservesUnbondingMlAlongsideCoinHtlc_andMergesSummaryOnlyTokens() = runTest {
+        val crypto = fakeCryptoEngine()
+        val xpub = crypto.deriveMainnetAccount(testMnemonic, null).accountPubKeyBlob
+        val recv0 = crypto.deriveReceivingAddress(xpub, 0)
+        val tokenId = testBech32m("mmltk", 32, 97)
+
+        val htlcUtxo = MintlayerParsedUtxo(
+            outpoint = MintlayerOutpoint(
+                sourceType = "Transaction",
+                sourceId = "cc".repeat(32),
+                index = 0,
+                hasExplicitOutpoint = true
+            ),
+            utxoType = "Htlc",
+            destination = recv0,
+            isTokenV1 = false,
+            coinAtoms = BigInteger("5000000000000"), // 50 ML coin HTLC
+            lockType = MintlayerLockType.HTLC_CONTRACT,
+            htlcSpendKey = recv0,
+            htlcRefundKey = recv0
+        )
+
+        val fakeIndexer = object : WalletHdIndexerPort {
+            override suspend fun fetchChainTipHeight(): Long = 810_500L
+            override suspend fun reconcileAddress(address: String): AddressUtxoReconciliationReport {
+                return if (address.equals(recv0, ignoreCase = true)) {
+                    AddressUtxoReconciliationReport(
+                        address = address,
+                        status = UtxoReconciliationStatus.SUMMARY_ONLY_VERIFIED,
+                        httpStatus = 200,
+                        liquidAtoms = BigInteger("10000000000000"),
+                        lockedAtoms = BigInteger("25000000000000"), // 50 ML HTLC + 200 ML unbonding lock!
+                        summaryLiquidAtoms = BigInteger("10000000000000"),
+                        summaryLockedAtoms = BigInteger("25000000000000"),
+                        lockedOutpoints = emptyList(), // e.g. /all-utxos unavailable (404)
+                        htlcOutpoints = listOf(htlcUtxo),
+                        mls01Tokens = listOf(
+                            Mls01TokenBalance(
+                                tokenId = tokenId,
+                                symbol = "GOLD",
+                                spendableBalance = 12.5,
+                                lockedBalance = 0.0,
+                                totalBalance = 12.5
+                            )
+                        ),
+                        transactionHistoryIds = listOf("cc".repeat(32)),
+                        hasEmbeddedSpendableUtxos = true
+                    )
+                } else {
+                    AddressUtxoReconciliationReport(address, UtxoReconciliationStatus.UNINDEXED_ZERO_ADDRESS, 404)
+                }
+            }
+            override suspend fun fetchSpendableUtxos(address: String): List<MintlayerParsedUtxo> = emptyList()
+            override suspend fun fetchDelegations(address: String): JSONArray = JSONArray()
+            override suspend fun fetchOpenOrders(offset: Int, items: Int): JSONArray = JSONArray()
+            override suspend fun resolveTokenDecimalsAndSymbol(tokenId: String): Triple<String, Int, String> =
+                Triple("GOLD", 6, "")
+            override suspend fun fetchNftMetadata(nftId: String): JSONObject? = null
+        }
+
+        val engine = WalletHdSyncEngine(cryptoEngine = crypto, indexer = fakeIndexer, gapLimit = 3)
+        val snap = engine.syncAccount(xpub)
+
+        assertEquals(BigInteger("5000000000000"), snap.dexLockedMlAtoms) // 50 ML coin HTLC
+        assertEquals(
+            "Unbonding lock ML (200 ML) MUST be preserved even when the same address also holds a 50 ML coin HTLC",
+            BigInteger("20000000000000"),
+            snap.unbondingLockedMlAtoms
+        )
+        val goldHolding = snap.tokenHoldings.firstOrNull { it.tokenId == tokenId }
+        assertNotNull("SUMMARY_ONLY_VERIFIED mls01Tokens must be merged into tokenHoldings", goldHolding)
+        assertEquals(BigInteger("12500000"), goldHolding!!.spendableAtoms)
+    }
+
+    @Test
+    fun repository_getWalletSummary_doesNotCacheFailedNonAuthoritativeZeroBalance() = runTest {
+        val addr = testBech32m("mtc", 21, 98)
+        val failMode = java.util.concurrent.atomic.AtomicBoolean(true)
+        val hits = AtomicInteger(0)
+
+        val mockHttp = buildMockHttpClient { req ->
+            when (req.url.encodedPath) {
+                "/api/v2/address/$addr" -> {
+                    hits.incrementAndGet()
+                    if (failMode.get()) {
+                        503 to """{"error":"Indexing catch-up in progress"}"""
+                    } else {
+                        200 to """{"coin_balance":{"atoms":"42000000000000"},"locked_coin_balance":{"atoms":"0"},"transaction_history":["tx_rec"]}"""
+                    }
+                }
+                "/api/v2/address/$addr/spendable-utxos",
+                "/api/v2/address/$addr/all-utxos" -> {
+                    if (failMode.get()) {
+                        503 to """{"error":"Indexing catch-up in progress"}"""
+                    } else {
+                        200 to """[{"outpoint":{"source_id":{"type":"Transaction","content":{"tx_id":"tx_rec"}},"index":0},"utxo":{"type":"Transfer","destination":"$addr","value":{"type":"Coin","amount":{"atoms":"42000000000000"}}}}]"""
+                    }
+                }
+                "/api/v2/address/$addr/delegations" -> 200 to "[]"
+                else -> 404 to "{}"
+            }
+        }
+
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val repo = MintlayerRepository(
+                trackedWalletDao = db.trackedWalletDao(),
+                scope = scope,
+                autoStartSimulation = false,
+                httpClientOverride = mockHttp
+            )
+            // First lookup hits 503 -> returns 0 ML (non-authoritative)
+            val failedSummary = repo.getWalletSummary(addr)
+            assertEquals(0.0, failedSummary.liquidBalanceMl, 0.0001)
+            val hitsAfterFail = hits.get()
+            assertTrue(hitsAfterFail >= 1)
+
+            // Server recovers immediately -> second getWalletSummary() MUST NOT return stale 0 ML cache for 60s!
+            failMode.set(false)
+            val recoveredSummary = repo.getWalletSummary(addr)
+            assertTrue("Second lookup must bypass failed non-authoritative cache", hits.get() > hitsAfterFail)
+            assertEquals(420.0, recoveredSummary.liquidBalanceMl, 0.001)
+        } finally {
+            scope.cancel()
+            db.close()
         }
     }
 

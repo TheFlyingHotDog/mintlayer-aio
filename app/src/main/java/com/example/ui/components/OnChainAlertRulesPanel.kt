@@ -95,6 +95,8 @@ fun OnChainAlertRulesPanel(
     val spacing = currentCardSpacing()
     var editingRule by remember { mutableStateOf<OnChainAlertRule?>(null) }
     var isCreatingNew by remember { mutableStateOf(false) }
+    var showResetDefaultsConfirm by remember { mutableStateOf(false) }
+    var pendingDeleteRule by remember { mutableStateOf<OnChainAlertRule?>(null) }
 
     val enabledCount = remember(rules) { rules.count { it.enabled } }
 
@@ -214,7 +216,7 @@ fun OnChainAlertRulesPanel(
                             )
                         }
                         OutlinedButton(
-                            onClick = onResetDefaults,
+                            onClick = { showResetDefaultsConfirm = true },
                             border = BorderStroke(1.dp, BorderSubtle),
                             modifier = Modifier
                                 .weight(1f)
@@ -374,7 +376,7 @@ fun OnChainAlertRulesPanel(
                                 Text("EDIT", color = NeonCyan, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
                             TextButton(
-                                onClick = { onDeleteRule(rule.id) },
+                                onClick = { pendingDeleteRule = rule },
                                 modifier = Modifier.testTag("alert_rule_delete_${rule.id}")
                             ) {
                                 Icon(Icons.Default.Delete, contentDescription = "Delete rule", tint = FieryRed, modifier = Modifier.size(16.dp))
@@ -400,6 +402,38 @@ fun OnChainAlertRulesPanel(
                 onCreateRule(created)
                 isCreatingNew = false
             }
+        )
+    }
+
+    if (showResetDefaultsConfirm) {
+        SimpleConfirmDialog(
+            title = "RESET ALERT RULES?",
+            body = "Replace your current custom alert rules with the built-in defaults? Any custom thresholds or target filters you added will be removed.",
+            confirmLabel = "Reset Defaults",
+            accentColor = FieryRed,
+            confirmContentColor = TextPrimary,
+            confirmTestTag = "alerts_confirm_reset_defaults_btn",
+            onConfirm = {
+                showResetDefaultsConfirm = false
+                onResetDefaults()
+            },
+            onDismiss = { showResetDefaultsConfirm = false }
+        )
+    }
+
+    pendingDeleteRule?.let { target ->
+        SimpleConfirmDialog(
+            title = "DELETE ALERT RULE?",
+            body = "Delete the alert rule \"${target.title}\"? You will stop receiving alerts from this rule.",
+            confirmLabel = "Delete Rule",
+            accentColor = FieryRed,
+            confirmContentColor = TextPrimary,
+            confirmTestTag = "alerts_confirm_delete_rule_btn",
+            onConfirm = {
+                pendingDeleteRule = null
+                onDeleteRule(target.id)
+            },
+            onDismiss = { pendingDeleteRule = null }
         )
     }
 

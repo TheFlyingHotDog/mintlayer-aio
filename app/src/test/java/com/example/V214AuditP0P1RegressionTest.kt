@@ -666,8 +666,7 @@ class V214AuditP0P1RegressionTest {
             nodeId = "staker-1",
             label = "Home Staker",
             baseUrl = "https://staker.tail1234.ts.net:8443",
-            certFingerprintSha256 = "a".repeat(64),
-            allowPrivateHttp = false
+            certFingerprintSha256 = "a".repeat(64)
         )
         val validHex = "0102030405060708090a0b0c0d0e0f1011121314"
 

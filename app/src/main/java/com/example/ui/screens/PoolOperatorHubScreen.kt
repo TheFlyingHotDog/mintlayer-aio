@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
@@ -89,12 +90,19 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.MintlayerNetwork
 import com.example.data.remote.MintlayerApiV2Client
+import com.example.ui.components.AccidentalTapGuardDefaults
 import com.example.ui.components.ClearSecretsOnBackgroundEffect
+import com.example.ui.components.DestructiveTypedConfirmDialog
+import com.example.ui.components.HoldToConfirmButton
 import com.example.ui.components.InAppAuthPromptGuard
 import com.example.ui.components.LocalSecureDialogPolicy
 import com.example.ui.components.PoolOpsMonitorHost
 import com.example.ui.components.SecureScreenEffect
+import com.example.ui.components.SimpleConfirmDialog
 import com.example.ui.components.currentCardSpacing
+import com.example.ui.components.rememberDebouncedAction
+import com.example.ui.components.rememberTapDebounceGate
+import com.example.ui.components.rememberTransitionArmGuard
 import com.example.ui.components.safeReadClipboardText
 import com.example.ui.theme.AppThemeFlushCardShape
 import com.example.ui.theme.BorderSubtle
@@ -114,6 +122,7 @@ import com.example.ui.theme.appThemeTactileSurface
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
 import com.example.util.QrBitmapUtil
 import com.example.wallet.BiometricAuthHelper
+import com.example.wallet.Bip39MnemonicEngine
 import com.example.wallet.MintlayerTransactionBuilder
 import com.example.wallet.PoolOperatorRoleWalletUiState
 import com.example.wallet.PoolOperatorWalletRole
@@ -124,6 +133,7 @@ import java.math.BigInteger
 import java.util.Locale
 import javax.crypto.Cipher
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 
 @Composable
 fun PoolOperatorHubScreen(
@@ -144,6 +154,7 @@ fun PoolOperatorHubScreen(
     var qrDialogState by remember { mutableStateOf<Pair<PoolOperatorWalletRole, String>?>(null) }
     var sweepDialogRole by remember { mutableStateOf<PoolOperatorWalletRole?>(null) }
     var isMigratingLegacyVault by remember { mutableStateOf(false) }
+    var showMigrateLegacyConfirm by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier
@@ -169,70 +180,15 @@ fun PoolOperatorHubScreen(
             StreamlinedPoolPayoutsMainWalletCard(
                 state = payoutsDestState,
                 hideBalances = hideBalances,
+                isMigratingLegacyVault = isMigratingLegacyVault,
                 onSelectAccount = { accountId -> viewModel.selectPoolPayoutsMainAccount(accountId) },
                 onRefresh = { viewModel.syncPoolPayoutsDestinationNow() },
                 onCreateDedicatedAccount = { createMainPayoutsAccountDialog = true },
                 onOpenMainWalletTab = { viewModel.setNavIndex(0) },
                 onShowQr = { addr -> qrDialogState = PoolOperatorWalletRole.PAYOUTS to addr },
                 onMigrateLegacyVault = {
-                    if (isMigratingLegacyVault) return@StreamlinedPoolPayoutsMainWalletCard
-                    isMigratingLegacyVault = true
-                    val legacyRequiresHwDecrypt = viewModel.requiresPoolOperatorCryptoObjectUnlock(PoolOperatorWalletRole.PAYOUTS)
-                    val handleMigrateResult: (Result<com.example.wallet.NonCustodialVaultProfile>) -> Unit = { res ->
-                        isMigratingLegacyVault = false
-                        res.onSuccess { prof ->
-                            Toast.makeText(
-                                context,
-                                "Imported ${prof.walletName} into Main Wallet",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }.onFailure { err ->
-                            Toast.makeText(
-                                context,
-                                err.message ?: "Legacy import failed",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
-                    }
-                    if (legacyRequiresHwDecrypt) {
-                        InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
-                            context = context,
-                            title = "Import Legacy Pool Payouts Wallet",
-                            subtitle = "Authenticate to move your legacy Pool Payouts phrase into Main Wallet",
-                            requiresHardwareCryptoObject = true,
-                            prepareDecryptCipher = {
-                                viewModel.preparePoolOperatorDecryptCipher(PoolOperatorWalletRole.PAYOUTS)
-                            },
-                            onSuccess = { unlockedDecryptCipher ->
-                                viewModel.migrateLegacyIsolatedPayoutsVaultToMainWallet(
-                                    unlockedCipher = unlockedDecryptCipher,
-                                    onResult = handleMigrateResult
-                                )
-                            },
-                            onError = { err ->
-                                isMigratingLegacyVault = false
-                                Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                            }
-                        )
-                    } else {
-                        InAppAuthPromptGuard.authenticateForVaultEncryptGuarded(
-                            context = context,
-                            title = "Import Legacy Pool Payouts Wallet",
-                            subtitle = "Move your legacy Pool Payouts phrase into hardware-protected Main Wallet",
-                            prepareEncryptCipher = { viewModel.prepareVaultEncryptCipher() },
-                            allowUnauthenticatedFallbackWhenNoDeviceLock = true,
-                            onSuccess = { unlockedEncryptCipher, hardwareAuthEnabled ->
-                                viewModel.migrateLegacyIsolatedPayoutsVaultToMainWallet(
-                                    requireHardwareUserAuth = hardwareAuthEnabled,
-                                    unlockedEncryptCipher = unlockedEncryptCipher,
-                                    onResult = handleMigrateResult
-                                )
-                            },
-                            onError = { err ->
-                                isMigratingLegacyVault = false
-                                Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                            }
-                        )
+                    if (!isMigratingLegacyVault) {
+                        showMigrateLegacyConfirm = true
                     }
                 }
             )
@@ -369,9 +325,17 @@ fun PoolOperatorHubScreen(
     keysDialogRole?.let { role ->
         val prof = coldDecommState.profile
         if (prof != null) {
+            val coldSnap = coldDecommState.snapshot
+            val hasNonZeroBalance = coldSnap != null && (
+                coldSnap.spendableMlAtoms > BigInteger.ZERO ||
+                    coldSnap.unbondingLockedMlAtoms > BigInteger.ZERO ||
+                    coldSnap.stakedMlAtoms > BigInteger.ZERO ||
+                    coldSnap.dexLockedMlAtoms > BigInteger.ZERO
+                )
             PoolOperatorKeysAndPhraseDialog(
                 role = role,
                 profile = prof,
+                hasNonZeroBalance = hasNonZeroBalance,
                 onRevealPhrase = { cb -> viewModel.revealPoolOperatorRecoveryPhrase(role, cb) },
                 onMarkVerified = { viewModel.markPoolOperatorBackupVerified(role) },
                 onWipeWallet = {
@@ -425,6 +389,81 @@ fun PoolOperatorHubScreen(
                     unlockedCipher = unlockedCipher
                 )
             }
+        )
+    }
+
+    if (showMigrateLegacyConfirm) {
+        SimpleConfirmDialog(
+            title = "IMPORT LEGACY POOL PAYOUTS WALLET?",
+            body = "This will authenticate with biometrics/PIN and move your legacy isolated Pool Payouts recovery phrase (${payoutsDestState.legacyIsolatedPayoutsAddress.orEmpty()}) into a dedicated hardware-backed Main Wallet sub-account. Make sure you have an offline backup of its seed phrase before continuing.",
+            confirmLabel = "Authenticate & Import",
+            accentColor = WhaleGold,
+            confirmContentColor = OnAccentPrimary,
+            secureWindow = true,
+            confirmTestTag = "pool_operator_confirm_migrate_legacy_btn",
+            onConfirm = {
+                showMigrateLegacyConfirm = false
+                if (isMigratingLegacyVault) return@SimpleConfirmDialog
+                isMigratingLegacyVault = true
+                val legacyRequiresHwDecrypt = viewModel.requiresPoolOperatorCryptoObjectUnlock(PoolOperatorWalletRole.PAYOUTS)
+                val handleMigrateResult: (Result<com.example.wallet.NonCustodialVaultProfile>) -> Unit = { res ->
+                    isMigratingLegacyVault = false
+                    res.onSuccess { prof ->
+                        Toast.makeText(
+                            context,
+                            "Imported ${prof.walletName} into Main Wallet",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }.onFailure { err ->
+                        Toast.makeText(
+                            context,
+                            err.message ?: "Legacy import failed",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+                if (legacyRequiresHwDecrypt) {
+                    InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
+                        context = context,
+                        title = "Import Legacy Pool Payouts Wallet",
+                        subtitle = "Authenticate to move your legacy Pool Payouts phrase into Main Wallet",
+                        requiresHardwareCryptoObject = true,
+                        prepareDecryptCipher = {
+                            viewModel.preparePoolOperatorDecryptCipher(PoolOperatorWalletRole.PAYOUTS)
+                        },
+                        onSuccess = { unlockedDecryptCipher ->
+                            viewModel.migrateLegacyIsolatedPayoutsVaultToMainWallet(
+                                unlockedCipher = unlockedDecryptCipher,
+                                onResult = handleMigrateResult
+                            )
+                        },
+                        onError = { err ->
+                            isMigratingLegacyVault = false
+                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                } else {
+                    InAppAuthPromptGuard.authenticateForVaultEncryptGuarded(
+                        context = context,
+                        title = "Import Legacy Pool Payouts Wallet",
+                        subtitle = "Move your legacy Pool Payouts phrase into hardware-protected Main Wallet",
+                        prepareEncryptCipher = { viewModel.prepareVaultEncryptCipher() },
+                        allowUnauthenticatedFallbackWhenNoDeviceLock = true,
+                        onSuccess = { unlockedEncryptCipher, hardwareAuthEnabled ->
+                            viewModel.migrateLegacyIsolatedPayoutsVaultToMainWallet(
+                                requireHardwareUserAuth = hardwareAuthEnabled,
+                                unlockedEncryptCipher = unlockedEncryptCipher,
+                                onResult = handleMigrateResult
+                            )
+                        },
+                        onError = { err ->
+                            isMigratingLegacyVault = false
+                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                }
+            },
+            onDismiss = { showMigrateLegacyConfirm = false }
         )
     }
 }
@@ -621,6 +660,7 @@ private fun RoleSummaryRow(
 private fun StreamlinedPoolPayoutsMainWalletCard(
     state: PoolPayoutsDestinationUiState,
     hideBalances: Boolean,
+    isMigratingLegacyVault: Boolean = false,
     onSelectAccount: (String) -> Unit,
     onRefresh: () -> Unit,
     onCreateDedicatedAccount: () -> Unit,
@@ -762,6 +802,7 @@ private fun StreamlinedPoolPayoutsMainWalletCard(
                         softWrap = true
                     )
                     Button(
+                        enabled = !isMigratingLegacyVault,
                         onClick = onMigrateLegacyVault,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = WhaleGold,
@@ -769,15 +810,30 @@ private fun StreamlinedPoolPayoutsMainWalletCard(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 38.dp)
+                            .defaultMinSize(minHeight = 40.dp)
                             .testTag("pool_operator_migrate_legacy_payouts_btn")
                     ) {
-                        Text(
-                            text = "IMPORT INTO MAIN WALLET (1 TAP)",
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Black,
-                            fontSize = 11.sp
-                        )
+                        if (isMigratingLegacyVault) {
+                            CircularProgressIndicator(
+                                color = OnAccentPrimary,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "IMPORTING LEGACY VAULT…",
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 11.sp
+                            )
+                        } else {
+                            Text(
+                                text = "IMPORT INTO MAIN WALLET",
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 11.sp
+                            )
+                        }
                     }
                 }
             }
@@ -1470,34 +1526,70 @@ private fun CreatePoolOperatorWalletDialog(
     var wordCount by remember(role) { mutableIntStateOf(defaultWords) }
     var phrase by remember(role, wordCount) { mutableStateOf(generateMnemonic(wordCount)) }
     val words = remember(phrase) { phrase.split(" ").filter { it.isNotBlank() } }
-    var acknowledgedOffline by remember(role) { mutableStateOf(false) }
-    var verifyWordInput by remember(role, phrase) { mutableStateOf("") }
-    val verifyIndex = remember(words) { if (words.size >= 12) words.size - 2 else 0 }
+    var acknowledgedOffline by remember(role, phrase) { mutableStateOf(false) }
+    var verifyWord1Input by remember(role, phrase) { mutableStateOf("") }
+    var verifyWord2Input by remember(role, phrase) { mutableStateOf("") }
+    val verifyIndex1 = remember(words) { if (words.size >= 12) 2 else 0 }
+    val verifyIndex2 = remember(words) { if (words.size >= 12) words.size - 2 else 0 }
     var isSaving by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var pendingWordCountSwitch by remember { mutableStateOf<Int?>(null) }
+    var showDiscardConfirm by remember { mutableStateOf(false) }
 
     // P0-11: Protect Cold Decommission / Pool Operator recovery phrases from screenshots, Recents, & background leaks.
+    // Guard against wiping during active biometric/PIN keystore auth so auth does not destroy the user's written phrase.
     SecureScreenEffect(enabled = true)
     ClearSecretsOnBackgroundEffect {
-        phrase = ""
-        verifyWordInput = ""
-        if (!isSaving) {
+        if (!isSaving && !InAppAuthPromptGuard.isPromptActive()) {
+            phrase = ""
+            verifyWord1Input = ""
+            verifyWord2Input = ""
             onDismiss()
         }
     }
     DisposableEffect(Unit) {
         onDispose {
             phrase = ""
-            verifyWordInput = ""
+            verifyWord1Input = ""
+            verifyWord2Input = ""
         }
     }
 
-    val expectedWord = words.getOrNull(verifyIndex).orEmpty()
-    val spotCheckPassed = expectedWord.isNotEmpty() && verifyWordInput.trim().equals(expectedWord, ignoreCase = true)
+    val expectedWord1 = words.getOrNull(verifyIndex1).orEmpty()
+    val expectedWord2 = words.getOrNull(verifyIndex2).orEmpty()
+    val word1Passed = expectedWord1.isNotEmpty() && verifyWord1Input.trim().equals(expectedWord1, ignoreCase = true)
+    val word2Passed = expectedWord2.isNotEmpty() && verifyWord2Input.trim().equals(expectedWord2, ignoreCase = true)
+    val spotCheckPassed = word1Passed && word2Passed
+
+    val requestSafeDismiss: () -> Unit = {
+        if (!isSaving) {
+            if (words.isNotEmpty()) {
+                showDiscardConfirm = true
+            } else {
+                onDismiss()
+            }
+        }
+    }
+
+    val debouncedSave = rememberDebouncedAction {
+        if (isSaving || !acknowledgedOffline || !spotCheckPassed || words.size < 12) return@rememberDebouncedAction
+        isSaving = true
+        errorMsg = null
+        onConfirmSave(phrase, spotCheckPassed) { res ->
+            isSaving = false
+            res.onFailure { e ->
+                errorMsg = e.message ?: "Failed to create wallet."
+            }
+        }
+    }
 
     AlertDialog(
-        onDismissRequest = { if (!isSaving) onDismiss() },
-        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        onDismissRequest = requestSafeDismiss,
+        properties = DialogProperties(
+            securePolicy = SecureFlagPolicy.SecureOn,
+            dismissOnBackPress = !isSaving && words.isEmpty(),
+            dismissOnClickOutside = false
+        ),
         containerColor = SurfaceDark,
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1540,9 +1632,10 @@ private fun CreatePoolOperatorWalletDialog(
                                 .clip(RoundedCornerShape(7.dp))
                                 .background(if (selected) NeonCyan else ObsidianBackground)
                                 .border(1.dp, if (selected) NeonCyan else BorderSubtle, RoundedCornerShape(7.dp))
-                                .clickable {
-                                    wordCount = count
-                                    errorMsg = null
+                                .clickable(enabled = !isSaving) {
+                                    if (wordCount != count) {
+                                        pendingWordCountSwitch = count
+                                    }
                                 }
                                 .padding(vertical = 8.dp)
                         ) {
@@ -1612,35 +1705,71 @@ private fun CreatePoolOperatorWalletDialog(
                     }
                 }
 
-                OutlinedTextField(
-                    value = verifyWordInput,
-                    onValueChange = {
-                        verifyWordInput = it
-                        errorMsg = null
-                    },
-                    label = { Text("Confirm Word #${verifyIndex + 1} (Optional now)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        autoCorrectEnabled = false,
-                        keyboardType = KeyboardType.Password
-                    ),
-                    colors = operatorFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
+                Text(
+                    text = "BACKUP VERIFICATION (REQUIRED): Enter Word #${verifyIndex1 + 1} and Word #${verifyIndex2 + 1} from your written copy.",
+                    color = MintlayerGreen,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.5.sp
                 )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = verifyWord1Input,
+                        onValueChange = {
+                            verifyWord1Input = it
+                            errorMsg = null
+                        },
+                        enabled = !isSaving,
+                        label = { Text("Word #${verifyIndex1 + 1}") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            autoCorrectEnabled = false,
+                            keyboardType = KeyboardType.Password
+                        ),
+                        colors = operatorFieldColors(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("create_pool_operator_verify_word1")
+                    )
+                    OutlinedTextField(
+                        value = verifyWord2Input,
+                        onValueChange = {
+                            verifyWord2Input = it
+                            errorMsg = null
+                        },
+                        enabled = !isSaving,
+                        label = { Text("Word #${verifyIndex2 + 1}") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            autoCorrectEnabled = false,
+                            keyboardType = KeyboardType.Password
+                        ),
+                        colors = operatorFieldColors(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("create_pool_operator_verify_word2")
+                    )
+                }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { acknowledgedOffline = !acknowledgedOffline }
+                        .clickable(enabled = !isSaving) { acknowledgedOffline = !acknowledgedOffline }
                 ) {
                     Checkbox(
                         checked = acknowledgedOffline,
-                        onCheckedChange = { acknowledgedOffline = it },
+                        onCheckedChange = { if (!isSaving) acknowledgedOffline = it },
+                        enabled = !isSaving,
                         colors = CheckboxDefaults.colors(
                             checkedColor = MintlayerGreen,
                             checkmarkColor = OnAccentPrimary
-                        )
+                        ),
+                        modifier = Modifier.testTag("create_pool_operator_ack_checkbox")
                     )
                     Text(
                         text = "I wrote down this ${role.title} recovery phrase offline.",
@@ -1656,31 +1785,61 @@ private fun CreatePoolOperatorWalletDialog(
         },
         confirmButton = {
             Button(
-                onClick = {
-                    isSaving = true
-                    errorMsg = null
-                    onConfirmSave(phrase, spotCheckPassed) { res ->
-                        isSaving = false
-                        res.onFailure { e ->
-                            errorMsg = e.message ?: "Failed to create wallet."
-                        }
-                    }
-                },
-                enabled = !isSaving && acknowledgedOffline && words.size >= 12,
+                onClick = debouncedSave,
+                enabled = !isSaving && acknowledgedOffline && spotCheckPassed && words.size >= 12,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MintlayerGreen,
                     contentColor = OnAccentPrimary
-                )
+                ),
+                modifier = Modifier.testTag("create_pool_operator_save_btn")
             ) {
                 Text(if (isSaving) "Creating…" else "Save ${role.title}", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !isSaving) {
+            TextButton(onClick = requestSafeDismiss, enabled = !isSaving) {
                 Text("Cancel", color = TextMuted)
             }
         }
     )
+
+    pendingWordCountSwitch?.let { nextCount ->
+        SimpleConfirmDialog(
+            title = "SWITCH TO $nextCount WORDS?",
+            body = "Switching to $nextCount words will generate a brand-new ${role.title} recovery phrase and permanently discard the current $wordCount words.",
+            confirmLabel = "Switch & Regenerate",
+            accentColor = WhaleGold,
+            confirmContentColor = OnAccentPrimary,
+            secureWindow = true,
+            confirmTestTag = "create_pool_operator_confirm_switch_words_btn",
+            onConfirm = {
+                wordCount = nextCount
+                errorMsg = null
+                pendingWordCountSwitch = null
+            },
+            onDismiss = { pendingWordCountSwitch = null }
+        )
+    }
+
+    if (showDiscardConfirm) {
+        SimpleConfirmDialog(
+            title = "DISCARD UNSAVED RECOVERY PHRASE?",
+            body = "You have not saved this ${role.title} wallet yet. Closing now permanently discards these $wordCount words.",
+            confirmLabel = "Discard & Close",
+            accentColor = FieryRed,
+            confirmContentColor = TextPrimary,
+            secureWindow = true,
+            confirmTestTag = "create_pool_operator_confirm_discard_btn",
+            onConfirm = {
+                showDiscardConfirm = false
+                phrase = ""
+                verifyWord1Input = ""
+                verifyWord2Input = ""
+                onDismiss()
+            },
+            onDismiss = { showDiscardConfirm = false }
+        )
+    }
 }
 
 @Composable
@@ -1694,12 +1853,19 @@ private fun ImportPoolOperatorWalletDialog(
     var passphraseInput by remember(role) { mutableStateOf("") }
     var isImporting by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var showDiscardConfirm by remember { mutableStateOf(false) }
+
+    val validation = remember(mnemonicInput) {
+        if (mnemonicInput.isBlank()) null else Bip39MnemonicEngine.validateMnemonic(mnemonicInput)
+    }
 
     // P0-11: Secure imported Cold Decommission / Pool Operator mnemonic & passphrase inputs.
     SecureScreenEffect(enabled = true)
     ClearSecretsOnBackgroundEffect {
-        mnemonicInput = ""
-        passphraseInput = ""
+        if (!isImporting && !InAppAuthPromptGuard.isPromptActive()) {
+            mnemonicInput = ""
+            passphraseInput = ""
+        }
     }
     DisposableEffect(Unit) {
         onDispose {
@@ -1708,9 +1874,37 @@ private fun ImportPoolOperatorWalletDialog(
         }
     }
 
+    val requestSafeDismiss: () -> Unit = {
+        if (!isImporting) {
+            if (mnemonicInput.isNotBlank() || passphraseInput.isNotBlank()) {
+                showDiscardConfirm = true
+            } else {
+                onDismiss()
+            }
+        }
+    }
+
+    val debouncedImport = rememberDebouncedAction {
+        if (isImporting || validation?.isValid != true) return@rememberDebouncedAction
+        isImporting = true
+        errorMsg = null
+        onConfirmImport(validation.normalizedPhrase, passphraseInput) { res ->
+            isImporting = false
+            res.onSuccess {
+                Toast.makeText(context, "Imported ${role.title}", Toast.LENGTH_SHORT).show()
+            }.onFailure { e ->
+                errorMsg = e.message ?: "Import failed."
+            }
+        }
+    }
+
     AlertDialog(
-        onDismissRequest = { if (!isImporting) onDismiss() },
-        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        onDismissRequest = requestSafeDismiss,
+        properties = DialogProperties(
+            securePolicy = SecureFlagPolicy.SecureOn,
+            dismissOnBackPress = !isImporting && mnemonicInput.isBlank() && passphraseInput.isBlank(),
+            dismissOnClickOutside = false
+        ),
         containerColor = SurfaceDark,
         title = {
             Text(
@@ -1740,6 +1934,7 @@ private fun ImportPoolOperatorWalletDialog(
                         mnemonicInput = it
                         errorMsg = null
                     },
+                    enabled = !isImporting,
                     label = { Text("12 or 24 BIP-39 Recovery Words") },
                     minLines = 3,
                     maxLines = 5,
@@ -1748,11 +1943,28 @@ private fun ImportPoolOperatorWalletDialog(
                         keyboardType = KeyboardType.Password
                     ),
                     colors = operatorFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("import_pool_operator_mnemonic_input")
                 )
+                validation?.let { v ->
+                    Text(
+                        text = if (v.isValid) {
+                            "✓ Valid ${v.wordCount}-word BIP-39 phrase checksum verified"
+                        } else {
+                            v.errorMessage.ifBlank { "Invalid BIP-39 phrase (${v.wordCount} words entered)" }
+                        },
+                        color = if (v.isValid) MintlayerGreen else WhaleGold,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        modifier = Modifier.testTag("import_pool_operator_validation_status")
+                    )
+                }
                 OutlinedTextField(
                     value = passphraseInput,
                     onValueChange = { passphraseInput = it },
+                    enabled = !isImporting,
                     label = { Text("Optional BIP-39 Passphrase") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
@@ -1770,39 +1982,49 @@ private fun ImportPoolOperatorWalletDialog(
         },
         confirmButton = {
             Button(
-                onClick = {
-                    isImporting = true
-                    errorMsg = null
-                    onConfirmImport(mnemonicInput, passphraseInput) { res ->
-                        isImporting = false
-                        res.onSuccess {
-                            Toast.makeText(context, "Imported ${role.title}", Toast.LENGTH_SHORT).show()
-                        }.onFailure { e ->
-                            errorMsg = e.message ?: "Import failed."
-                        }
-                    }
-                },
-                enabled = !isImporting && mnemonicInput.trim().split(Regex("\\s+")).size >= 12,
+                onClick = debouncedImport,
+                enabled = !isImporting && validation?.isValid == true,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MintlayerGreen,
                     contentColor = OnAccentPrimary
-                )
+                ),
+                modifier = Modifier.testTag("import_pool_operator_confirm_btn")
             ) {
                 Text(if (isImporting) "Importing…" else "Import Wallet", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !isImporting) {
+            TextButton(onClick = requestSafeDismiss, enabled = !isImporting) {
                 Text("Cancel", color = TextMuted)
             }
         }
     )
+
+    if (showDiscardConfirm) {
+        SimpleConfirmDialog(
+            title = "CLEAR ENTERED RECOVERY PHRASE?",
+            body = "You have entered a recovery phrase that has not been imported yet. Closing now clears the input field.",
+            confirmLabel = "Clear & Close",
+            accentColor = FieryRed,
+            confirmContentColor = TextPrimary,
+            secureWindow = true,
+            confirmTestTag = "import_pool_operator_confirm_discard_btn",
+            onConfirm = {
+                showDiscardConfirm = false
+                mnemonicInput = ""
+                passphraseInput = ""
+                onDismiss()
+            },
+            onDismiss = { showDiscardConfirm = false }
+        )
+    }
 }
 
 @Composable
 private fun PoolOperatorKeysAndPhraseDialog(
     role: PoolOperatorWalletRole,
     profile: com.example.wallet.NonCustodialVaultProfile,
+    hasNonZeroBalance: Boolean = false,
     onRevealPhrase: ((Result<String>) -> Unit) -> Unit,
     onMarkVerified: () -> Unit,
     onWipeWallet: () -> Unit,
@@ -1816,18 +2038,32 @@ private fun PoolOperatorKeysAndPhraseDialog(
     var revealedPhrase by remember(role) { mutableStateOf<String?>(null) }
     var spotInput by remember(role) { mutableStateOf("") }
     var confirmRemove by remember(role) { mutableStateOf(false) }
+    var isRevealing by remember(role) { mutableStateOf(false) }
+    var isWiping by remember(role) { mutableStateOf(false) }
     var statusErr by remember(role) { mutableStateOf<String?>(null) }
+    var wipeErr by remember(role) { mutableStateOf<String?>(null) }
 
     val revealedWords = remember(revealedPhrase) {
         revealedPhrase?.split(" ")?.filter { it.isNotBlank() }.orEmpty()
     }
     val checkIdx = remember(revealedWords) { if (revealedWords.size >= 4) revealedWords.size - 1 else 0 }
 
+    // Auto-hide revealed phrase after 60 seconds to prevent shoulder-surfing exposure.
+    LaunchedEffect(revealedPhrase) {
+        if (revealedPhrase != null) {
+            delay(60_000L)
+            revealedPhrase = null
+            spotInput = ""
+        }
+    }
+
     // P0-11: Secure Cold Decommission phrase reveal against screenshots, Recents, & background leaks.
     SecureScreenEffect(enabled = true)
     ClearSecretsOnBackgroundEffect {
-        revealedPhrase = null
-        spotInput = ""
+        if (!InAppAuthPromptGuard.isPromptActive()) {
+            revealedPhrase = null
+            spotInput = ""
+        }
     }
     DisposableEffect(Unit) {
         onDispose {
@@ -1838,11 +2074,17 @@ private fun PoolOperatorKeysAndPhraseDialog(
 
     AlertDialog(
         onDismissRequest = {
-            revealedPhrase = null
-            spotInput = ""
-            onDismiss()
+            if (!isRevealing && !isWiping) {
+                revealedPhrase = null
+                spotInput = ""
+                onDismiss()
+            }
         },
-        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        properties = DialogProperties(
+            securePolicy = SecureFlagPolicy.SecureOn,
+            dismissOnBackPress = !isRevealing && !isWiping,
+            dismissOnClickOutside = !isRevealing && !isWiping
+        ),
         containerColor = SurfaceDark,
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1898,8 +2140,22 @@ private fun PoolOperatorKeysAndPhraseDialog(
                 }
 
                 if (revealedPhrase == null) {
-                    Button(
-                        onClick = {
+                    HoldToConfirmButton(
+                        text = "HOLD TO REVEAL RECOVERY PHRASE",
+                        holdingText = "KEEP HOLDING TO REVEAL…",
+                        busyText = "AUTHENTICATING…",
+                        holdDurationMs = AccidentalTapGuardDefaults.STANDARD_HOLD_DURATION_MS,
+                        enabled = !isRevealing && !isWiping,
+                        isBusy = isRevealing,
+                        containerColor = accent,
+                        contentColor = OnAccentPrimary,
+                        leadingIcon = Icons.Default.Visibility,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pool_operator_reveal_phrase_btn"),
+                        onConfirmed = {
+                            if (isRevealing) return@HoldToConfirmButton
+                            isRevealing = true
                             statusErr = null
                             InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
                                 context = context,
@@ -1912,6 +2168,7 @@ private fun PoolOperatorKeysAndPhraseDialog(
                                 },
                                 onSuccess = { unlockedCipher ->
                                     val handleResult: (Result<String>) -> Unit = { res ->
+                                        isRevealing = false
                                         res.onSuccess { phrase ->
                                             revealedPhrase = phrase
                                         }.onFailure { e ->
@@ -1924,19 +2181,13 @@ private fun PoolOperatorKeysAndPhraseDialog(
                                         onRevealPhrase(handleResult)
                                     }
                                 },
-                                onError = { err -> statusErr = err }
+                                onError = { err ->
+                                    isRevealing = false
+                                    statusErr = err
+                                }
                             )
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = accent,
-                            contentColor = OnAccentPrimary
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("REVEAL RECOVERY PHRASE", fontWeight = FontWeight.Black, fontSize = 12.sp)
-                    }
+                        }
+                    )
                 } else {
                     Column(
                         modifier = Modifier
@@ -1953,13 +2204,13 @@ private fun PoolOperatorKeysAndPhraseDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "${role.shortBadge} PHRASE",
+                                text = "${role.shortBadge} PHRASE (AUTO-HIDES 60s)",
                                 color = accent,
                                 fontFamily = RobotoMonoFontFamily,
                                 fontWeight = FontWeight.Black,
-                                fontSize = 10.5.sp
+                                fontSize = 10.sp
                             )
-                            TextButton(onClick = { revealedPhrase = null }) {
+                            TextButton(onClick = { revealedPhrase = null; spotInput = "" }) {
                                 Icon(Icons.Default.VisibilityOff, contentDescription = null, tint = TextMuted, modifier = Modifier.size(14.dp))
                                 Spacer(Modifier.width(3.dp))
                                 Text("Hide", color = TextMuted, fontSize = 11.sp)
@@ -2036,57 +2287,20 @@ private fun PoolOperatorKeysAndPhraseDialog(
 
                 HorizontalDivider(color = BorderSubtle.copy(alpha = 0.6f))
 
-                if (!confirmRemove) {
-                    OutlinedButton(
-                        onClick = { confirmRemove = true },
-                        border = BorderStroke(1.dp, FieryRed.copy(alpha = 0.6f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.Delete, contentDescription = null, tint = FieryRed, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("REMOVE ${role.title.uppercase(Locale.US)}", color = FieryRed, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(FieryRed.copy(alpha = 0.12f))
-                            .border(1.dp, FieryRed.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
-                            .padding(9.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "Confirm removal of ${role.title} from this device? Your Main Wallet and other Pool Operator wallet will stay untouched. Make sure you have your recovery phrase backed up first.",
-                            color = TextPrimary,
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    InAppAuthPromptGuard.authenticateGuarded(
-                                        context = context,
-                                        title = "Remove ${role.title}",
-                                        subtitle = "Authenticate to remove this isolated role wallet",
-                                        onSuccess = {
-                                            revealedPhrase = null
-                                            spotInput = ""
-                                            onWipeWallet()
-                                        },
-                                        onError = { err -> statusErr = err }
-                                    )
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = FieryRed, contentColor = TextPrimary),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("Confirm Remove", fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
-                            }
-                            TextButton(onClick = { confirmRemove = false }) {
-                                Text("Cancel", color = TextMuted)
-                            }
-                        }
-                    }
+                OutlinedButton(
+                    enabled = !isRevealing && !isWiping,
+                    onClick = {
+                        wipeErr = null
+                        confirmRemove = true
+                    },
+                    border = BorderStroke(1.dp, FieryRed.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pool_operator_remove_vault_btn")
+                ) {
+                    Icon(Icons.Default.Delete, contentDescription = null, tint = FieryRed, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("REMOVE ${role.title.uppercase(Locale.US)}", color = FieryRed, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                 }
 
                 statusErr?.let { err ->
@@ -2095,14 +2309,71 @@ private fun PoolOperatorKeysAndPhraseDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                revealedPhrase = null
-                onDismiss()
-            }) {
+            TextButton(
+                enabled = !isRevealing && !isWiping,
+                onClick = {
+                    revealedPhrase = null
+                    spotInput = ""
+                    onDismiss()
+                }
+            ) {
                 Text("Done", color = accent, fontWeight = FontWeight.Bold)
             }
         }
     )
+
+    if (confirmRemove) {
+        val riskBanner = buildList {
+            if (!profile.backupVerified) {
+                add("Backup has NOT been verified for this ${role.title}.")
+            }
+            if (hasNonZeroBalance) {
+                add("This Cold Decommission Vault currently holds spendable or locked ML funds!")
+            }
+        }.takeIf { it.isNotEmpty() }?.joinToString(" ")
+
+        DestructiveTypedConfirmDialog(
+            title = "WIPE ${role.title.uppercase(Locale.US)}?",
+            warningBody = "Permanently remove your isolated ${role.title} private keys from this device's hardware Keystore? Without your written recovery phrase, any 40,000+ ML pool pledge returned to this vault CANNOT be recovered. Your Main Wallet remains untouched.",
+            extraRiskBanner = riskBanner,
+            acknowledgeCheckboxText = "I have written down and verified my ${role.title} recovery phrase offline.",
+            requiredKeyword = "WIPE",
+            confirmButtonLabel = "HOLD TO WIPE VAULT",
+            holdDurationMs = AccidentalTapGuardDefaults.CRITICAL_HOLD_DURATION_MS,
+            isBusy = isWiping,
+            errorMessage = wipeErr,
+            confirmButtonTestTag = "pool_operator_confirm_wipe_btn",
+            keywordInputTestTag = "pool_operator_wipe_keyword_input",
+            checkboxTestTag = "pool_operator_wipe_checkbox",
+            onConfirm = {
+                if (isWiping) return@DestructiveTypedConfirmDialog
+                isWiping = true
+                wipeErr = null
+                InAppAuthPromptGuard.authenticateGuarded(
+                    context = context,
+                    title = "Remove ${role.title}",
+                    subtitle = "Authenticate to permanently wipe this isolated role vault",
+                    onSuccess = {
+                        isWiping = false
+                        confirmRemove = false
+                        revealedPhrase = null
+                        spotInput = ""
+                        onWipeWallet()
+                    },
+                    onError = { err ->
+                        isWiping = false
+                        wipeErr = err
+                    }
+                )
+            },
+            onDismiss = {
+                if (!isWiping) {
+                    confirmRemove = false
+                    wipeErr = null
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -2361,6 +2632,10 @@ private fun PoolOperatorSweepSendDialog(
                 }
 
                 preparedPlan?.let { plan ->
+                    val isSweepSignArmed = rememberTransitionArmGuard(
+                        stepKey = plan,
+                        cooldownMs = AccidentalTapGuardDefaults.DEFAULT_TRANSITION_ARM_COOLDOWN_MS
+                    )
                     val sendAmountLabel = when (val req = plan.assetRequest) {
                         is com.example.wallet.SendAssetRequest.NativeMl -> "${com.example.wallet.WalletAssetHolding.formatAtomsWithDecimals(req.amountAtoms, 11)} ML"
                         is com.example.wallet.SendAssetRequest.Mls01TokenOrNft -> "${com.example.wallet.WalletAssetHolding.formatAtomsWithDecimals(req.amountAtoms, req.decimals)} ${req.symbol}"
@@ -2413,7 +2688,86 @@ private fun PoolOperatorSweepSendDialog(
                             fontFamily = RobotoMonoFontFamily,
                             fontSize = 11.sp
                         )
+                        if (!matchesMainWallet) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(WhaleGold.copy(alpha = 0.14f))
+                                    .border(1.dp, WhaleGold, RoundedCornerShape(6.dp))
+                                    .padding(7.dp)
+                                    .testTag("pool_operator_sweep_external_warning")
+                            ) {
+                                Text(
+                                    text = "EXTERNAL DESTINATION: Recipient does NOT match your Main Wallet tab address. Verify every character before holding to broadcast.",
+                                    color = WhaleGold,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 14.sp
+                                )
+                            }
+                        }
                     }
+
+                    // Keep Step-2 Hold-to-Confirm spatially separated from Step-1 AlertDialog.confirmButton
+                    // so a double-tap on "Review Fee" can never land on the broadcast action.
+                    HoldToConfirmButton(
+                        text = "HOLD TO SIGN & BROADCAST",
+                        holdingText = "KEEP HOLDING TO BROADCAST…",
+                        armingText = "REVIEW TRANSFER DETAILS…",
+                        busyText = "BROADCASTING…",
+                        holdDurationMs = AccidentalTapGuardDefaults.CRITICAL_HOLD_DURATION_MS,
+                        enabled = !busy,
+                        armed = isSweepSignArmed,
+                        isBusy = busy,
+                        containerColor = MintlayerGreen,
+                        contentColor = OnAccentPrimary,
+                        leadingIcon = Icons.Default.Fingerprint,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pool_operator_sweep_confirm_sign_btn"),
+                        onConfirmed = {
+                            if (busy) return@HoldToConfirmButton
+                            val authAmountLabel = when (val req = plan.assetRequest) {
+                                is com.example.wallet.SendAssetRequest.NativeMl -> "${com.example.wallet.WalletAssetHolding.formatAtomsWithDecimals(req.amountAtoms, 11)} ML"
+                                is com.example.wallet.SendAssetRequest.Mls01TokenOrNft -> "${com.example.wallet.WalletAssetHolding.formatAtomsWithDecimals(req.amountAtoms, req.decimals)} ${req.symbol}"
+                            }
+                            // P1-20: Lock button BEFORE launching biometric/PIN prompt to block double-tap race.
+                            busy = true
+                            errorMsg = null
+                            InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
+                                context = context,
+                                title = "Sign ${role.title} Transfer",
+                                subtitle = "Send $authAmountLabel to ${plan.recipientAddress} (Fee ${String.format(Locale.US, "%.6f", plan.feeMl)} ML)",
+                                requiresHardwareCryptoObject = requiresHardwareCryptoObject,
+                                prepareDecryptCipher = {
+                                    onPrepareDecryptCipher?.invoke()
+                                        ?: Result.failure(IllegalStateException("Hardware decryption cipher provider is not configured."))
+                                },
+                                onSuccess = { unlockedCipher ->
+                                    val handleResult: (Result<*>) -> Unit = { res ->
+                                        busy = false
+                                        res.onSuccess {
+                                            Toast.makeText(context, "Broadcast to Mintlayer Mainnet", Toast.LENGTH_LONG).show()
+                                            onDismiss()
+                                        }.onFailure { e ->
+                                            errorMsg = e.message ?: "Broadcast failed."
+                                        }
+                                    }
+                                    if (onSignAndBroadcastWithCipher != null) {
+                                        onSignAndBroadcastWithCipher(plan, unlockedCipher, handleResult)
+                                    } else {
+                                        onSignAndBroadcast(plan, handleResult)
+                                    }
+                                },
+                                onError = { err ->
+                                    busy = false
+                                    errorMsg = err
+                                }
+                            )
+                        }
+                    )
                 }
 
                 errorMsg?.let { err ->
@@ -2423,8 +2777,10 @@ private fun PoolOperatorSweepSendDialog(
         },
         confirmButton = {
             if (preparedPlan == null) {
+                val prepareSweepGate = rememberTapDebounceGate()
                 Button(
                     onClick = {
+                        if (busy) return@Button
                         val atomsRes = MintlayerTransactionBuilder.parseStrictMlToAtoms(amountText)
                         val atoms = atomsRes.getOrElse { err ->
                             errorMsg = err.message ?: "Enter a valid ML amount greater than 0."
@@ -2434,6 +2790,7 @@ private fun PoolOperatorSweepSendDialog(
                             errorMsg = "Enter a valid ML amount greater than 0."
                             return@Button
                         }
+                        if (!prepareSweepGate.tryConsume()) return@Button
                         busy = true
                         errorMsg = null
                         onPrepareTransfer(recipient.trim(), atoms) { res ->
@@ -2443,57 +2800,10 @@ private fun PoolOperatorSweepSendDialog(
                         }
                     },
                     enabled = !busy && recipient.trim().isNotEmpty() && amountText.trim().isNotEmpty(),
-                    colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = OnAccentPrimary)
+                    colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = OnAccentPrimary),
+                    modifier = Modifier.testTag("pool_operator_sweep_prepare_btn")
                 ) {
                     Text(if (busy) "Estimating…" else "Review Fee", fontWeight = FontWeight.Bold)
-                }
-            } else {
-                Button(
-                    onClick = {
-                        if (busy) return@Button
-                        val planToSign = preparedPlan ?: return@Button
-                        val authAmountLabel = when (val req = planToSign.assetRequest) {
-                            is com.example.wallet.SendAssetRequest.NativeMl -> "${com.example.wallet.WalletAssetHolding.formatAtomsWithDecimals(req.amountAtoms, 11)} ML"
-                            is com.example.wallet.SendAssetRequest.Mls01TokenOrNft -> "${com.example.wallet.WalletAssetHolding.formatAtomsWithDecimals(req.amountAtoms, req.decimals)} ${req.symbol}"
-                        }
-                        // P1-20: Lock button BEFORE launching biometric/PIN prompt to block double-tap race.
-                        busy = true
-                        errorMsg = null
-                        InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
-                            context = context,
-                            title = "Sign ${role.title} Transfer",
-                            subtitle = "Send $authAmountLabel to ${planToSign.recipientAddress} (Fee ${String.format(Locale.US, "%.6f", planToSign.feeMl)} ML)",
-                            requiresHardwareCryptoObject = requiresHardwareCryptoObject,
-                            prepareDecryptCipher = {
-                                onPrepareDecryptCipher?.invoke()
-                                    ?: Result.failure(IllegalStateException("Hardware decryption cipher provider is not configured."))
-                            },
-                            onSuccess = { unlockedCipher ->
-                                val handleResult: (Result<*>) -> Unit = { res ->
-                                    busy = false
-                                    res.onSuccess {
-                                        Toast.makeText(context, "Broadcast to Mintlayer Mainnet", Toast.LENGTH_LONG).show()
-                                        onDismiss()
-                                    }.onFailure { e ->
-                                        errorMsg = e.message ?: "Broadcast failed."
-                                    }
-                                }
-                                if (onSignAndBroadcastWithCipher != null) {
-                                    onSignAndBroadcastWithCipher(planToSign, unlockedCipher, handleResult)
-                                } else {
-                                    onSignAndBroadcast(planToSign, handleResult)
-                                }
-                            },
-                            onError = { err ->
-                                busy = false
-                                errorMsg = err
-                            }
-                        )
-                    },
-                    enabled = !busy,
-                    colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentPrimary)
-                ) {
-                    Text(if (busy) "Broadcasting…" else "Sign & Broadcast", fontWeight = FontWeight.Bold)
                 }
             }
         },

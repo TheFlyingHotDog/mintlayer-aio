@@ -1069,7 +1069,7 @@ fun NonCustodialWalletHost(
         statusMessage = statusMsg,
         onOpenCreateWallet = { showCreateSheet = true },
         onOpenImportWallet = { showImportSheet = true },
-        onSyncNow = { viewModel.syncNonCustodialWalletNow() },
+        onSyncNow = { viewModel.syncNonCustodialWalletNow(forceFullAudit = true) },
         onOpenSend = { showSendSheet = true },
         onOpenReceive = { showReceiveSheet = true },
         onOpenSecurity = { showSecuritySheet = true },
@@ -1169,7 +1169,7 @@ fun NonCustodialWalletHost(
     if (showCreateSheet) {
         CreateWalletBottomSheet(
             onDismiss = { showCreateSheet = false },
-            onConfirmCreate = { mnemonic, passphrase, walletName, verified ->
+            onConfirmCreate = { mnemonic, passphrase, walletName, verified, onResult ->
                 InAppAuthPromptGuard.authenticateForVaultEncryptGuarded(
                     context = hostContext,
                     title = "Secure New Wallet in Hardware Keystore",
@@ -1183,12 +1183,22 @@ fun NonCustodialWalletHost(
                             walletName = walletName,
                             backupVerified = verified,
                             requireHardwareUserAuth = hardwareAuthEnabled,
-                            unlockedEncryptCipher = unlockedEncryptCipher
+                            unlockedEncryptCipher = unlockedEncryptCipher,
+                            onResult = { saveRes ->
+                                saveRes.onSuccess {
+                                    onResult(Result.success(Unit))
+                                    showCreateSheet = false
+                                }.onFailure { err ->
+                                    val msg = err.message ?: "Wallet creation failed."
+                                    Toast.makeText(hostContext, msg, Toast.LENGTH_LONG).show()
+                                    onResult(Result.failure(err))
+                                }
+                            }
                         )
-                        showCreateSheet = false
                     },
                     onError = { err ->
                         Toast.makeText(hostContext, err, Toast.LENGTH_LONG).show()
+                        onResult(Result.failure(IllegalStateException(err)))
                     }
                 )
             }
@@ -1198,7 +1208,7 @@ fun NonCustodialWalletHost(
     if (showImportSheet) {
         ImportWalletBottomSheet(
             onDismiss = { showImportSheet = false },
-            onConfirmImport = { mnemonic, passphrase, walletName ->
+            onConfirmImport = { mnemonic, passphrase, walletName, onResult ->
                 InAppAuthPromptGuard.authenticateForVaultEncryptGuarded(
                     context = hostContext,
                     title = "Secure Imported Wallet in Hardware Keystore",
@@ -1212,12 +1222,22 @@ fun NonCustodialWalletHost(
                             walletName = walletName,
                             backupVerified = true,
                             requireHardwareUserAuth = hardwareAuthEnabled,
-                            unlockedEncryptCipher = unlockedEncryptCipher
+                            unlockedEncryptCipher = unlockedEncryptCipher,
+                            onResult = { saveRes ->
+                                saveRes.onSuccess {
+                                    onResult(Result.success(Unit))
+                                    showImportSheet = false
+                                }.onFailure { err ->
+                                    val msg = err.message ?: "Wallet import failed."
+                                    Toast.makeText(hostContext, msg, Toast.LENGTH_LONG).show()
+                                    onResult(Result.failure(err))
+                                }
+                            }
                         )
-                        showImportSheet = false
                     },
                     onError = { err ->
                         Toast.makeText(hostContext, err, Toast.LENGTH_LONG).show()
+                        onResult(Result.failure(IllegalStateException(err)))
                     }
                 )
             }
@@ -1268,6 +1288,7 @@ fun NonCustodialWalletHost(
             onDismiss = { showSecuritySheet = false },
             onRevealPhrase = { cb -> viewModel.revealNonCustodialRecoveryPhrase(cb) },
             onWipeWallet = { viewModel.wipeNonCustodialWallet() },
+            accountCount = accounts.size.coerceAtLeast(1),
             requiresHardwareCryptoObject = viewModel.requiresVaultCryptoObjectUnlock(profile!!.accountId),
             onPrepareDecryptCipher = { viewModel.prepareVaultDecryptCipher(profile!!.accountId) },
             onRevealPhraseWithCipher = { unlockedCipher, cb ->

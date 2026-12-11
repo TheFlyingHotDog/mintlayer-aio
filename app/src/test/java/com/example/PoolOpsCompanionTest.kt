@@ -69,12 +69,12 @@ class PoolOpsCompanionTest {
         val validPin = "ab".repeat(32)
 
         // HTTPS always accepted by validateBaseUrl
-        val httpsPublic = PoolOpsTransportGuard.validateBaseUrl("https://poolops.example.com:8443/", allowPrivateHttp = false)
+        val httpsPublic = PoolOpsTransportGuard.validateBaseUrl("https://poolops.example.com:8443/")
         assertTrue(httpsPublic.isValid)
         assertEquals("https://poolops.example.com:8443", httpsPublic.normalizedBaseUrl)
         assertFalse(httpsPublic.isPrivateHttpOrigin)
 
-        // ALL cleartext HTTP (public, Tailscale, RFC1918 LAN, .ts.net, localhost) MUST be blocked even if allowPrivateHttp = true
+        // ALL cleartext HTTP (public, Tailscale, RFC1918 LAN, .ts.net, localhost) MUST be blocked unconditionally
         for (blockedHttp in listOf(
             "http://203.0.113.10:9100",
             "http://poolops.example.com",
@@ -85,7 +85,7 @@ class PoolOpsCompanionTest {
             "http://staker.tail1234.ts.net:9100",
             "http://localhost:9100"
         )) {
-            val res = PoolOpsTransportGuard.validateBaseUrl(blockedHttp, allowPrivateHttp = true)
+            val res = PoolOpsTransportGuard.validateBaseUrl(blockedHttp)
             assertFalse("Cleartext HTTP must be blocked: $blockedHttp", res.isValid)
         }
 
@@ -341,14 +341,16 @@ class PoolOpsCompanionTest {
             nodeId = "box-01",
             label = "Home Staker",
             baseUrl = "https://100.70.1.5:9100/",
-            certFingerprintSha256 = "sha256:$validPin",
-            allowPrivateHttp = false
+            certFingerprintSha256 = "sha256:$validPin"
         )
         val saved = vault.savePairing(config, "ro_token_super_secret").getOrThrow()
         assertEquals("https://100.70.1.5:9100", saved.baseUrl)
         assertEquals(validPin, saved.certFingerprintSha256)
-        assertFalse(saved.allowPrivateHttp)
         assertTrue(vault.isPaired())
+        assertEquals("mintlayer-aio-android/${BuildConfig.VERSION_NAME}", PoolOpsCompanionClient.CLIENT_HEADER_VALUE)
+        assertEquals(21, PoolOpsCompanionClient.DEFAULT_EVENT_TYPES.split(',').size)
+        assertTrue(PoolOpsCompanionClient.DEFAULT_EVENT_TYPES.contains("vpn_dropped"))
+        assertTrue(PoolOpsCompanionClient.DEFAULT_EVENT_TYPES.contains("binary_integrity_alert"))
         assertEquals("ro_token_super_secret", vault.loadDecryptedToken())
         assertNotNull(vault.loadConfig())
 

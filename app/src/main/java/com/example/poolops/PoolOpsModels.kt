@@ -40,7 +40,6 @@ data class PoolOpsPairingConfig(
     val label: String,
     val baseUrl: String,
     val certFingerprintSha256: String = "",
-    val allowPrivateHttp: Boolean = false,
     val pairedAtMs: Long = System.currentTimeMillis()
 )
 
@@ -169,13 +168,18 @@ data class PoolOpsCompanionTelemetry(
 )
 
 data class PoolOpsCoreUpgradeReadiness(
-    val targetVersion: String = CORE_V150_TARGET_VERSION,
+    val targetVersion: String = CORE_RECOMMENDED_VERSION,
+    val recommendedVersion: String = CORE_RECOMMENDED_VERSION,
+    val installedVersion: String = "",
+    val nodeDaemonVersion: String = "",
+    val walletDaemonVersion: String = "",
     val consensusForkHeight: Long = CORE_V150_MAINNET_FORK_HEIGHT,
     val blocksRemaining: Long? = null,
     val isNodeReady: Boolean = false,
     val upgradeRequired: Boolean = false,
     val statusLabel: String = "",
     val warningMessage: String = "",
+    val detail: String = "",
     val supportedCoreRange: String = SUPPORTED_CORE_RANGE,
     val compatibilityStatus: String = "",
     val requiresPoolOpsUpdate: Boolean = false,
@@ -188,12 +192,20 @@ data class PoolOpsCoreUpgradeReadiness(
         val minor: Int,
         val patch: Int,
         val prerelease: String? = null
-    ) {
+    ) : Comparable<ParsedCoreSemver> {
         val isPrerelease: Boolean get() = !prerelease.isNullOrBlank()
+        val versionString: String get() = "$major.$minor.$patch"
+
+        override fun compareTo(other: ParsedCoreSemver): Int {
+            if (major != other.major) return major.compareTo(other.major)
+            if (minor != other.minor) return minor.compareTo(other.minor)
+            return patch.compareTo(other.patch)
+        }
     }
 
     companion object {
-        const val CORE_V150_TARGET_VERSION = "1.5.0"
+        const val CORE_RECOMMENDED_VERSION = "1.5.1"
+        const val CORE_V150_TARGET_VERSION = CORE_RECOMMENDED_VERSION
         const val CORE_V150_MAINNET_FORK_HEIGHT = 806_500L
         const val SUPPORTED_CORE_RANGE = "v1.5.x (>=1.5.0 <1.6.0)"
         const val COMPAT_STATUS_COMPATIBLE = "compatible"
@@ -206,17 +218,17 @@ data class PoolOpsCoreUpgradeReadiness(
         )
 
         /**
-         * Normalizes target version labels (e.g. `"v1.5.0"`, `"vv1.5.0"`, `"1.5.0"`) by stripping
-         * leading `v`/`V` prefixes so UI strings never render `"vv1.5.0"`.
+         * Normalizes target version labels (e.g. `"v1.5.1"`, `"vv1.5.1"`, `"1.5.1"`) by stripping
+         * leading `v`/`V` prefixes so UI strings never render `"vv1.5.1"`.
          */
         fun normalizeTargetVersion(raw: String?): String {
             val cleaned = raw?.trim().orEmpty().trimStart('v', 'V').trim()
-            return cleaned.ifBlank { CORE_V150_TARGET_VERSION }
+            return cleaned.ifBlank { CORE_RECOMMENDED_VERSION }
         }
 
         /**
          * Extracts semantic version components from free-form Mintlayer Core version strings such as
-         * `"mintlayer-core v1.5.0 (RBB Lab Official)"`, `"v1.5.2"`, or `"1.5.1-rc1"`.
+         * `"mintlayer-core v1.5.1 (RBB Lab Official)"`, `"v1.5.0"`, or `"1.5.1-rc1"`.
          */
         fun parseSemver(rawVersion: String?): ParsedCoreSemver? {
             val input = rawVersion?.trim().orEmpty()
@@ -230,8 +242,8 @@ data class PoolOpsCoreUpgradeReadiness(
         }
 
         /**
-         * Classifies a Mintlayer Core version string against the ML-PoolOps v1.4.6 stable-only
-         * Core v1.5.x compatibility policy (`>=1.5.0 <1.6.0`, no prereleases).
+         * Classifies a Mintlayer Core version string against the ML-PoolOps stable-only
+         * Core v1.5.x compatibility policy (`>=1.5.0 <1.6.0`, no prereleases; v1.5.1 recommended).
          */
         fun classifyCoreCompatibility(
             rawVersion: String?,
@@ -258,8 +270,8 @@ data class PoolOpsCoreUpgradeReadiness(
 
         /**
          * Checks whether a Mintlayer Core `node_version` string (e.g.
-         * `"mintlayer-core v1.5.0 (RBB Lab Official)"`, `"1.5.0"`, `"v1.5.2"`) satisfies the
-         * ML-PoolOps v1.4.6 supported stable Core range `>=1.5.0 <1.6.0` (rejecting prereleases
+         * `"mintlayer-core v1.5.1 (RBB Lab Official)"`, `"1.5.0"`, `"v1.5.2"`) satisfies the
+         * ML-PoolOps supported stable Core range `>=1.5.0 <1.6.0` (rejecting prereleases
          * such as `-rc1` and unsupported newer releases `>=1.6.0`).
          * Returns `null` when no semver can be parsed.
          */
@@ -402,7 +414,7 @@ data class PoolOpsWatchlistBundle(
  */
 object PoolOpsTransportGuard {
 
-    fun validateBaseUrl(rawUrl: String, allowPrivateHttp: Boolean = false): PoolOpsTransportValidation {
+    fun validateBaseUrl(rawUrl: String): PoolOpsTransportValidation {
         val trimmed = rawUrl.trim().trimEnd('/')
         if (trimmed.isEmpty()) {
             return PoolOpsTransportValidation(false, errorMessage = "Enter a PoolOps HTTPS server URL.")
@@ -483,16 +495,15 @@ object PoolOpsTransportGuard {
 
     /**
      * Enforces complete HTTPS + certificate-pinning policy for pairing, storage, and requests:
-     *  - Rejects all cleartext `http://` URLs (even if `allowPrivateHttp` was passed).
+     *  - Rejects all cleartext `http://` URLs unconditionally.
      *  - Normalizes and validates `fp` when present.
      *  - Fails closed when a self-signed LAN / private-IP / IP-literal endpoint omits `fp`.
      */
     fun validatePairingConfig(
         baseUrl: String,
-        certFingerprintSha256: String,
-        allowPrivateHttp: Boolean = false
+        certFingerprintSha256: String
     ): Result<Pair<String, String>> {
-        val transport = validateBaseUrl(baseUrl, allowPrivateHttp = false)
+        val transport = validateBaseUrl(baseUrl)
         if (!transport.isValid) {
             return Result.failure(IllegalArgumentException(transport.errorMessage))
         }
@@ -813,8 +824,7 @@ object PoolOpsPairingUriParser {
 
         val (validatedBaseUrl, normalizedFp) = PoolOpsTransportGuard.validatePairingConfig(
             baseUrl = baseUrl,
-            certFingerprintSha256 = fp,
-            allowPrivateHttp = false
+            certFingerprintSha256 = fp
         ).getOrElse { err ->
             return Result.failure(err)
         }

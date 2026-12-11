@@ -358,11 +358,11 @@ class MintlayerHtlcSwapEngine(
         if (!cleanDest.startsWith("mtc1", ignoreCase = true) || !MintlayerBech32mCodec.validate(cleanDest).isValidMainnet) {
             return Result.failure(IllegalArgumentException("Destination address must be a valid Mainnet mtc1... address."))
         }
-        // Mintlayer Core v1.5.0 consensus (block 806,500 ZeroTokenTransferForbidden): reject zero-amount HTLC claims/refunds
+        // Mintlayer Core v1.5+ consensus (block 806,500 ZeroTokenTransferForbidden): reject zero-amount HTLC claims/refunds
         if (htlc.amountAtoms <= BigInteger.ZERO) {
             return Result.failure(
                 IllegalArgumentException(
-                    "HTLC amount must be greater than 0 (zero-amount token/coin transfers are forbidden under Mainnet Core v1.5.0 consensus)."
+                    "HTLC amount must be greater than 0 (zero-amount token/coin transfers are forbidden under Mainnet Core v1.5+ consensus)."
                 )
             )
         }

@@ -49,27 +49,36 @@ object MintlayerNetwork {
         return sha256LowerHex(clean) == LEGACY_AUTO_FILLED_REFERENCE_SHA256
     }
 
-    // Official Mintlayer Bech32m Testnet Human-Readable Parts (HRPs) & common testnet prefixes
+    // Official Mintlayer Core (Babbage) Bech32m Testnet HRPs & legacy/alternate testnet prefixes
     private val TESTNET_PREFIXES = listOf(
         "tmt1",     // Official Mintlayer Testnet public key hash address
-        "tmmtc1",   // Official Mintlayer Testnet classic multisig address
-        "tmpkc1",   // Official Mintlayer Testnet public key address
-        "tmshc1",   // Official Mintlayer Testnet script hash address
-        "tmstc1",   // Official Mintlayer Testnet script hash address (v2)
-        "tmptc1",   // Official Mintlayer Testnet pool staker public key address
-        "t1ml1",    // Legacy/alternate Mintlayer testnet prefix
-        "tml1",     // Alternate Mintlayer testnet prefix
-        "tmmltk1",  // Mintlayer Testnet MLS-01 Token ID
-        "tmmls1",   // Mintlayer Testnet MLS Token prefix
-        "tmordr1",  // Official Mintlayer Testnet Orders V2 ID
-        "tmtr1",    // Mintlayer Testnet Token/Order ID
-        "tmor1",    // Mintlayer Testnet Order ID
-        "tmpool1",  // Official Mintlayer Testnet Staking Pool ID
-        "tmpo1",    // Mintlayer Testnet Staking Pool ID
-        "tmdelg1",  // Official Mintlayer Testnet Delegation ID
-        "tmdlg1",   // Mintlayer Testnet Delegation ID
-        "tmvrfpk1", // Official Mintlayer Testnet VRF public key
-        "tmvrf1",   // Mintlayer Testnet VRF public key
+        "tpmt1",    // Official Mintlayer Testnet public key address
+        "tstc1",    // Official Mintlayer Testnet script hash address
+        "tmtc1",    // Official Mintlayer Testnet classic multisig address
+        "tpool1",   // Official Mintlayer Testnet Staking Pool ID
+        "tdelg1",   // Official Mintlayer Testnet Delegation ID
+        "tmltk1",   // Official Mintlayer Testnet MLS-01 Token ID
+        "tordr1",   // Official Mintlayer Testnet Orders V2 ID
+        "tvrfpk1",  // Official Mintlayer Testnet VRF public key
+        // Legacy / alternate / typo testnet prefixes retained for strict Mainnet isolation
+        "tmmtc1",
+        "tmpkc1",
+        "tmshc1",
+        "tmstc1",
+        "tmptc1",
+        "t1ml1",
+        "tml1",
+        "tmmltk1",
+        "tmmls1",
+        "tmordr1",
+        "tmtr1",
+        "tmor1",
+        "tmpool1",
+        "tmpo1",
+        "tmdelg1",
+        "tmdlg1",
+        "tmvrfpk1",
+        "tmvrf1",
         "t1",       // Generic testnet prefix
         "tb1"       // Bitcoin testnet Bech32 prefix
     )
@@ -119,7 +128,8 @@ object MintlayerNetwork {
 
     /**
      * Identifies if an address, token ID, pool ID, or transaction identifier belongs to Mintlayer Testnet.
-     * Official Mintlayer testnet addresses start with "tmt1...", "t1ml1...", "tml1...", "tmtr1...", "tmpo1...", "tmdlg1...".
+     * Official Mintlayer Core (Babbage) testnet identifiers start with "tmt1...", "tpmt1...", "tstc1...",
+     * "tmtc1...", "tpool1...", "tdelg1...", "tmltk1...", "tordr1...", "tvrfpk1...".
      * Any testnet address or transaction is strictly excluded from surveillance.
      */
     fun isTestnetAddress(address: String?): Boolean {
@@ -1775,15 +1785,23 @@ enum class Bech32mDisplayMode(
 
 private val KNOWN_BECH32M_HRPS = listOf(
     "mvrfpk1",
+    "tvrfpk1",
     "mpool1",
+    "tpool1",
     "mdelg1",
+    "tdelg1",
     "mmltk1",
+    "tmltk1",
     "mordr1",
+    "tordr1",
     "tmpo1",
     "tmdlg1",
     "mpkc1",
     "mshc1",
     "mptc1",
+    "tpmt1",
+    "tstc1",
+    "tmtc1",
     "mmls1",
     "mvrf1",
     "mdlg1",
@@ -1800,7 +1818,7 @@ private val KNOWN_BECH32M_HRPS = listOf(
 )
 
 private val EMBEDDED_BECH32M_REGEX = Regex(
-    "\\b(?:mvrfpk1|mpool1|mdelg1|mmltk1|mordr1|tmpo1|tmdlg1|mpkc1|mshc1|mptc1|mmls1|mvrf1|mdlg1|mtc1|mpo1|mtr1|mor1|tmt1|tml1|bc1q|bc1p|tb1q|ml1)[a-zA-Z0-9]{15,}\\b"
+    "\\b(?:mvrfpk1|tvrfpk1|mpool1|tpool1|mdelg1|tdelg1|mmltk1|tmltk1|mordr1|tordr1|tmpo1|tmdlg1|mpkc1|mshc1|mptc1|tpmt1|tstc1|tmtc1|mmls1|mvrf1|mdlg1|mtc1|mpo1|mtr1|mor1|tmt1|tml1|bc1q|bc1p|tb1q|ml1)[a-zA-Z0-9]{15,}\\b"
 )
 
 /**
@@ -2383,7 +2401,7 @@ data class CoreDevelopmentItem(
 )
 
 data class CoreNodeReleaseInfo(
-    val latestReleaseTag: String = "v1.5.0",
+    val latestReleaseTag: String = "v1.5.1",
     val releaseTitle: String,
     val publishedDateLabel: String,
     val latestCommitHash: String,
@@ -2393,10 +2411,10 @@ data class CoreNodeReleaseInfo(
     val officialRoadmapUrl: String = "https://github.com/mintlayer",
     val lastSyncedTimestamp: Long = System.currentTimeMillis(),
     val isLiveSynced: Boolean = true,
-    val currentMilestoneTitle: String = "v1.5.0 RBB Lab Mainnet Consensus & Block #806,500 Upgrade",
+    val currentMilestoneTitle: String = "v1.5.1 RBB Lab Mainnet Consensus & Block #806,500 Upgrade",
     val milestoneProgressPercent: Int = 100,
     val milestoneStageIndex: Int = 3, // 0: CORE DEV, 1: QA AUDIT, 2: TESTNET RC, 3: MAINNET
-    val milestoneStageLabel: String = "STAGE 4/4 • CORE v1.5.0 MAINNET",
+    val milestoneStageLabel: String = "STAGE 4/4 • CORE v1.5.1 MAINNET",
     val mergedPrCount: Int = 24,
     val totalMilestonePrCount: Int = 24,
     val subsystemProgress: List<CoreSubsystemProgress> = emptyList(),

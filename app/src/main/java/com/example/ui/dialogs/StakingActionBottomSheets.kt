@@ -31,6 +31,8 @@ import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -63,8 +65,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.SecureFlagPolicy
 import com.example.data.model.StakingPoolLeaderboardEntry
+import com.example.ui.components.AccidentalTapGuardDefaults
+import com.example.ui.components.HoldToConfirmButton
 import com.example.ui.components.InAppAuthPromptGuard
 import com.example.ui.components.SecureScreenEffect
+import com.example.ui.components.rememberDebouncedAction
+import com.example.ui.components.rememberTapDebounceGate
+import com.example.ui.components.rememberTransitionArmGuard
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
@@ -308,6 +315,13 @@ fun StakingActionBottomSheet(
                 // Step 2: Human-Readable Pre-Sign Safety Confirmation Sheet
                 preparedPlan != null -> {
                     val plan = preparedPlan!!
+                    val isSignArmed = rememberTransitionArmGuard(
+                        stepKey = plan,
+                        cooldownMs = AccidentalTapGuardDefaults.DEFAULT_TRANSITION_ARM_COOLDOWN_MS
+                    )
+                    val needsMaturityAck = plan.actionKind == StakingActionKind.WITHDRAW_FROM_DELEGATION &&
+                        plan.maturityLockBlocks > 0L
+                    var maturityAck by remember(plan) { mutableStateOf(false) }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -392,6 +406,39 @@ fun StakingActionBottomSheet(
                                 )
                             }
                         }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(ObsidianBackground)
+                                .border(
+                                    1.dp,
+                                    if (maturityAck) WhaleGold else BorderSubtle,
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .clickable(enabled = !isWorking) { maturityAck = !maturityAck }
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Checkbox(
+                                checked = maturityAck,
+                                onCheckedChange = { if (!isWorking) maturityAck = it },
+                                enabled = !isWorking,
+                                colors = CheckboxDefaults.colors(
+                                    checkedColor = WhaleGold,
+                                    uncheckedColor = TextSecondary,
+                                    checkmarkColor = ObsidianBackground
+                                ),
+                                modifier = Modifier.testTag("staking_withdraw_maturity_ack_checkbox")
+                            )
+                            Text(
+                                text = "I understand withdrawn ML is locked for ~${String.format(Locale.US, "%.1f", plan.estimatedMaturityDays)} days (${String.format(Locale.US, "%,d", plan.maturityLockBlocks)} blocks).",
+                                color = TextPrimary,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp
+                            )
+                        }
                     }
 
                     errorMsg?.let { Text(it, color = FieryRed, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
@@ -400,14 +447,25 @@ fun StakingActionBottomSheet(
                         OutlinedButton(
                             enabled = !isWorking,
                             onClick = { preparedPlan = null; errorMsg = null },
-                            modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                            modifier = Modifier.weight(0.9f).defaultMinSize(minHeight = 48.dp)
                         ) {
                             Text("BACK", color = TextSecondary, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold)
                         }
-                        Button(
-                            enabled = !isWorking,
-                            onClick = {
-                                if (isWorking) return@Button
+                        HoldToConfirmButton(
+                            text = "HOLD TO SIGN & BROADCAST",
+                            holdingText = "KEEP HOLDING TO SIGN…",
+                            armingText = "REVIEW STAKING TX…",
+                            busyText = "SIGNING STAKING TX…",
+                            holdDurationMs = AccidentalTapGuardDefaults.STANDARD_HOLD_DURATION_MS,
+                            enabled = !isWorking && (!needsMaturityAck || maturityAck),
+                            armed = isSignArmed,
+                            isBusy = isWorking,
+                            containerColor = accentColor,
+                            contentColor = ObsidianBackground,
+                            leadingIcon = Icons.Default.Fingerprint,
+                            modifier = Modifier.weight(1.7f).testTag("staking_biometric_sign_btn"),
+                            onConfirmed = {
+                                if (isWorking || (needsMaturityAck && !maturityAck)) return@HoldToConfirmButton
                                 // P1-20: Lock button BEFORE launching biometric/PIN prompt to prevent double-tap race.
                                 isWorking = true
                                 errorMsg = null
@@ -437,18 +495,8 @@ fun StakingActionBottomSheet(
                                         errorMsg = err
                                     }
                                 )
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = ObsidianBackground),
-                            modifier = Modifier.weight(1.6f).defaultMinSize(minHeight = 48.dp).testTag("staking_biometric_sign_btn")
-                        ) {
-                            if (isWorking) {
-                                CircularProgressIndicator(color = ObsidianBackground, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                            } else {
-                                Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("SIGN & BROADCAST", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)
                             }
-                        }
+                        )
                     }
                 }
 
@@ -474,17 +522,19 @@ fun StakingActionBottomSheet(
                                 modifier = Modifier.fillMaxWidth().testTag("staking_owner_address_input")
                             )
                             errorMsg?.let { Text(it, color = FieryRed, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                            val debouncedPrepareCreate = rememberDebouncedAction {
+                                if (isWorking) return@rememberDebouncedAction
+                                errorMsg = null
+                                isWorking = true
+                                onPrepareCreateDelegation(pool.poolId, pool.poolName, ownerOrRecipientInput.trim()) { res ->
+                                    isWorking = false
+                                    res.onSuccess { preparedPlan = it }
+                                        .onFailure { errorMsg = it.message ?: "Unable to prepare CreateDelegation." }
+                                }
+                            }
                             Button(
                                 enabled = !isWorking,
-                                onClick = {
-                                    errorMsg = null
-                                    isWorking = true
-                                    onPrepareCreateDelegation(pool.poolId, pool.poolName, ownerOrRecipientInput.trim()) { res ->
-                                        isWorking = false
-                                        res.onSuccess { preparedPlan = it }
-                                            .onFailure { errorMsg = it.message ?: "Unable to prepare CreateDelegation." }
-                                    }
-                                },
+                                onClick = debouncedPrepareCreate,
                                 colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = ObsidianBackground),
                                 modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 50.dp).testTag("staking_prepare_btn")
                             ) {
@@ -539,9 +589,11 @@ fun StakingActionBottomSheet(
                                 }
                             }
                             errorMsg?.let { Text(it, color = FieryRed, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                            val prepareStakeGate = rememberTapDebounceGate()
                             Button(
                                 enabled = !isWorking && amountInput.isNotBlank(),
                                 onClick = {
+                                    if (isWorking) return@Button
                                     errorMsg = null
                                     val atoms = MintlayerTransactionBuilder.parseStrictMlToAtoms(amountInput).getOrElse { err ->
                                         errorMsg = err.message ?: "Enter a valid ML amount to delegate."
@@ -551,6 +603,7 @@ fun StakingActionBottomSheet(
                                         errorMsg = "Enter a valid ML amount greater than 0."
                                         return@Button
                                     }
+                                    if (!prepareStakeGate.tryConsume()) return@Button
                                     isWorking = true
                                     onPrepareDelegateStaking(
                                         request.delegation.delegationId,
@@ -623,9 +676,11 @@ fun StakingActionBottomSheet(
                                 fontSize = 12.sp
                             )
                             errorMsg?.let { Text(it, color = FieryRed, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                            val prepareWithdrawGate = rememberTapDebounceGate()
                             Button(
                                 enabled = !isWorking && amountInput.isNotBlank(),
                                 onClick = {
+                                    if (isWorking) return@Button
                                     errorMsg = null
                                     val atoms = MintlayerTransactionBuilder.parseStrictMlToAtoms(amountInput).getOrElse { err ->
                                         errorMsg = err.message ?: "Enter a valid ML withdrawal amount."
@@ -635,6 +690,7 @@ fun StakingActionBottomSheet(
                                         errorMsg = "Enter a valid ML withdrawal amount greater than 0."
                                         return@Button
                                     }
+                                    if (!prepareWithdrawGate.tryConsume()) return@Button
                                     isWorking = true
                                     onPrepareWithdrawDelegation(
                                         request.delegation,
