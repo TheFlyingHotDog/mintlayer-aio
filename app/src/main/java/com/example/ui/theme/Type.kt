@@ -99,6 +99,18 @@ fun AppVisualTheme.primaryFontFamily(): FontFamily = when (this) {
     AppVisualTheme.OLED_LIQUID_GOLD -> BundledSyneFontFamily
     AppVisualTheme.OLED_CYBER_SAPPHIRE -> BundledSpaceGroteskFontFamily
     AppVisualTheme.OLED_PLATINUM_MERCURY -> BundledIbmPlexMonoFontFamily
+
+    // 10 Chromostereopsis (3D Optical Depth) Themes
+    AppVisualTheme.CHROMO_CLASSIC_RED_BLUE -> BundledSpaceGroteskFontFamily
+    AppVisualTheme.CHROMO_CRIMSON_ABYSS -> BundledChakraPetchFontFamily
+    AppVisualTheme.CHROMO_SOLAR_ULTRAVIOLET -> BundledSoraFontFamily
+    AppVisualTheme.CHROMO_NEON_CYBER -> BundledChakraPetchFontFamily
+    AppVisualTheme.CHROMO_BLOOD_AND_ICE -> BundledOutfitFontFamily
+    AppVisualTheme.CHROMO_INFERNO_DEPTH -> BundledSyneFontFamily
+    AppVisualTheme.CHROMO_LASER_RUBY -> BundledSpaceGroteskFontFamily
+    AppVisualTheme.CHROMO_PLASMA_GOLD -> BundledSoraFontFamily
+    AppVisualTheme.CHROMO_CORAL_TRENCH -> BundledPlusJakartaSansFontFamily
+    AppVisualTheme.CHROMO_INFRARED_VOID -> BundledIbmPlexMonoFontFamily
 }
 
 fun AppVisualTheme.telemetryFontFamily(): FontFamily = when (this) {
@@ -151,6 +163,18 @@ fun AppVisualTheme.telemetryFontFamily(): FontFamily = when (this) {
     AppVisualTheme.OLED_LIQUID_GOLD -> BundledIbmPlexMonoFontFamily
     AppVisualTheme.OLED_CYBER_SAPPHIRE -> BundledJetBrainsMonoFontFamily
     AppVisualTheme.OLED_PLATINUM_MERCURY -> BundledIbmPlexMonoFontFamily
+
+    // 10 Chromostereopsis (3D Optical Depth) Themes
+    AppVisualTheme.CHROMO_CLASSIC_RED_BLUE -> BundledJetBrainsMonoFontFamily
+    AppVisualTheme.CHROMO_CRIMSON_ABYSS -> BundledJetBrainsMonoFontFamily
+    AppVisualTheme.CHROMO_SOLAR_ULTRAVIOLET -> BundledIbmPlexMonoFontFamily
+    AppVisualTheme.CHROMO_NEON_CYBER -> BundledSpaceGroteskFontFamily
+    AppVisualTheme.CHROMO_BLOOD_AND_ICE -> BundledJetBrainsMonoFontFamily
+    AppVisualTheme.CHROMO_INFERNO_DEPTH -> BundledRobotoMonoFontFamily
+    AppVisualTheme.CHROMO_LASER_RUBY -> BundledRobotoMonoFontFamily
+    AppVisualTheme.CHROMO_PLASMA_GOLD -> BundledJetBrainsMonoFontFamily
+    AppVisualTheme.CHROMO_CORAL_TRENCH -> BundledJetBrainsMonoFontFamily
+    AppVisualTheme.CHROMO_INFRARED_VOID -> BundledIbmPlexMonoFontFamily
 }
 
 /**

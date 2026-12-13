@@ -66,7 +66,7 @@ fun buildColorSchemeForTheme(
             onErrorContainer = p.negativeRed
         )
     } else {
-        darkColorScheme(
+        val baseDark = darkColorScheme(
             primary = p.primaryAccent,
             onPrimary = p.onPrimaryAccent,
             primaryContainer = p.primarySubdued,
@@ -92,6 +92,11 @@ fun buildColorSchemeForTheme(
             errorContainer = p.negativeSubdued,
             onErrorContainer = p.negativeRed
         )
+        if (theme.isChromostereopsis()) {
+            baseDark.copy(outlineVariant = p.borderSubtle)
+        } else {
+            baseDark
+        }
     }
 }
 
@@ -107,8 +112,8 @@ fun buildShapesForTheme(theme: AppVisualTheme): Shapes {
 }
 
 /**
- * Cached 3D glossy dome, dual-radial liquid glass aurora, jewel prism halo, or true #000000 AMOLED
- * backdrop tailored across all 40 visual themes.
+ * Cached 3D glossy dome, dual-radial liquid glass aurora, jewel prism halo, or true #000000 AMOLED /
+ * chromostereopsis backdrop tailored across all 50 visual themes.
  */
 fun Modifier.visualThemeAtmosphereBackdrop(theme: AppVisualTheme): Modifier = this.drawWithCache {
     val palette = theme.palette()
@@ -159,8 +164,9 @@ fun Modifier.visualThemeAtmosphereBackdrop(theme: AppVisualTheme): Modifier = th
     onDrawBehind {
         drawRect(color = palette.background)
         when {
-            // True #000000 AMOLED Chrome Glass (keep pure pitch-black background pixels unlit)
-            theme.styleGroup == VisualThemeStyleGroup.OLED_CHROME && !isLight -> Unit
+            // True #000000 AMOLED Chrome Glass & Chromostereopsis 3D Depth (keep pure pitch-black background unlit)
+            (theme.styleGroup == VisualThemeStyleGroup.OLED_CHROME && !isLight) ||
+                theme.styleGroup == VisualThemeStyleGroup.CHROMOSTEREOPSIS -> Unit
 
             // Light Crystal, Pearl Enamel, Opal & Solar Quartz: Studio Skylight + Soft Prism Halo
             isLight -> {

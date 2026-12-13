@@ -104,6 +104,7 @@ import com.example.ui.components.openValidatedAppReleaseUrl
 import com.example.ui.components.safeReadClipboardText
 import com.example.ui.dialogs.StakingPoolDetailBottomSheet
 import com.example.ui.dialogs.WalletDetailBottomSheet
+import com.example.ui.theme.ActiveVisualThemeState
 import com.example.ui.theme.AppThemeChipCornerRadius
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
@@ -504,7 +505,11 @@ private fun TopUtilityAndGlobalSearchHeader(
             animationSpec = tween(durationMillis = 220),
             label = "topBarAlertsSlotBg"
         )
-        val iconTint = if (isAlertsStreamActive) OnAccentPrimary else TextPrimary
+        val iconTint = when {
+            isAlertsStreamActive -> OnAccentPrimary
+            ActiveVisualThemeState.isChromostereopsis -> BorderSubtle
+            else -> TextPrimary
+        }
         Box(
             modifier = modifier
                 .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
@@ -575,7 +580,11 @@ private fun TopUtilityAndGlobalSearchHeader(
             Icon(
                 imageVector = Icons.Default.Palette,
                 contentDescription = "Theme Studio",
-                tint = if (isThemeStudioActive) OnAccentPrimary else NeonCyan,
+                tint = when {
+                    isThemeStudioActive -> OnAccentPrimary
+                    ActiveVisualThemeState.isChromostereopsis -> BorderSubtle
+                    else -> NeonCyan
+                },
                 modifier = Modifier.size(20.dp)
             )
         }
@@ -607,7 +616,11 @@ private fun TopUtilityAndGlobalSearchHeader(
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.MenuBook,
                 contentDescription = "Guide",
-                tint = if (isGuideActive) OnAccentPrimary else TextPrimary,
+                tint = when {
+                    isGuideActive -> OnAccentPrimary
+                    ActiveVisualThemeState.isChromostereopsis -> BorderSubtle
+                    else -> TextPrimary
+                },
                 modifier = Modifier.size(20.dp)
             )
         }

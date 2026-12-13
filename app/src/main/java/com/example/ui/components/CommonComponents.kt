@@ -81,6 +81,7 @@ import com.example.data.model.DexAndBridgeVenue
 import com.example.data.model.ExchangeType
 import com.example.data.model.WalletLabelType
 import com.example.data.model.formatBech32mIdentifier
+import com.example.ui.theme.ActiveVisualThemeState
 import com.example.ui.theme.AppThemeBorderWidth
 import com.example.ui.theme.AppThemeCardShape
 import com.example.ui.theme.AppThemeChipCornerRadius
@@ -91,6 +92,7 @@ import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.appTheme3dGlossPill
 import com.example.ui.theme.appTheme3dSunkenWell
 import com.example.ui.theme.appThemeTactileSurface
@@ -385,7 +387,12 @@ fun TapToCopyIdentifier(
     } else {
         rawValue
     }
-    val activeTextColor = if (justCopied) MintlayerGreen else color
+    val isChromo = ActiveVisualThemeState.isChromostereopsis
+    val activeTextColor = when {
+        justCopied -> MintlayerGreen
+        isChromo -> TextPrimary
+        else -> color
+    }
     val shape = RoundedCornerShape(6.dp)
     val baseModifier = if (fillWidth) modifier.fillMaxWidth() else modifier
     val bgModifier = when {
@@ -397,7 +404,7 @@ fun TapToCopyIdentifier(
             .clip(shape)
             .appTheme3dSunkenWell(
                 containerColor = pillBackgroundColor,
-                accentColor = pillBorderColor ?: color,
+                accentColor = if (isChromo) BorderSubtle else (pillBorderColor ?: color),
                 cornerRadius = 6.dp
             )
         else -> baseModifier.clip(shape)

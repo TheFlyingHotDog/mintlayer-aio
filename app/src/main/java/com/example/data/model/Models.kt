@@ -1855,7 +1855,8 @@ enum class VisualThemeStyleGroup(val displayLabel: String) {
     GLOSSY_ENAMEL("Glossy"),
     LIQUID_GLASS("Glass"),
     JEWEL_PRISM("Jewel"),
-    OLED_CHROME("Chrome")
+    OLED_CHROME("Chrome"),
+    CHROMOSTEREOPSIS("3D Depth (Chromo)")
 }
 
 enum class AppVisualTheme(
@@ -2278,6 +2279,108 @@ enum class AppVisualTheme(
         fontSummary = "IBM Plex Mono",
         isLight = false,
         styleGroup = VisualThemeStyleGroup.OLED_CHROME
+    ),
+
+    // ==================== 10 CHROMOSTEREOPSIS (3D OPTICAL DEPTH) THEMES ====================
+    CHROMO_CLASSIC_RED_BLUE(
+        displayName = "Chromo: Classic Red/Blue",
+        shortTag = "CHRO-RB",
+        aestheticTagline = "Pure #000000 Void • Pop Red #FF1E27 over Recede Blue #1A4BFF",
+        description = "Classic chromostereopsis optical 3D depth on a pure #000000 canvas: vivid crimson foreground controls float above deep royal-blue 1dp card outlines with crisp white financial text.",
+        shapeSummary = "10dp Optical Slab • 1dp Depth Border",
+        fontSummary = "Space Grotesk + JetBrains Mono",
+        isLight = false,
+        styleGroup = VisualThemeStyleGroup.CHROMOSTEREOPSIS
+    ),
+    CHROMO_CRIMSON_ABYSS(
+        displayName = "Chromo: Crimson Abyss",
+        shortTag = "CHRO-CA",
+        aestheticTagline = "Pure #000000 Void • Pop Crimson #FF003C over Abyss Indigo #3B00FF",
+        description = "High-separation crimson foreground accents hovering over abyssal electric-indigo 1dp depth frames on a pitch-black OLED canvas with pure white balances and addresses.",
+        shapeSummary = "10dp Optical Slab • 1dp Depth Border",
+        fontSummary = "Chakra Petch + JetBrains Mono",
+        isLight = false,
+        styleGroup = VisualThemeStyleGroup.CHROMOSTEREOPSIS
+    ),
+    CHROMO_SOLAR_ULTRAVIOLET(
+        displayName = "Chromo: Solar Ultraviolet",
+        shortTag = "CHRO-SU",
+        aestheticTagline = "Pure #000000 Void • Pop Solar Orange #FF7A00 over UV Violet #6A00FF",
+        description = "Radiant solar-orange foreground actions optically advancing above deep ultraviolet 1dp recessed card outlines on pure #000000 black with razor-sharp white numerals.",
+        shapeSummary = "10dp Optical Slab • 1dp Depth Border",
+        fontSummary = "Sora + IBM Plex Mono",
+        isLight = false,
+        styleGroup = VisualThemeStyleGroup.CHROMOSTEREOPSIS
+    ),
+    CHROMO_NEON_CYBER(
+        displayName = "Chromo: Neon Cyber",
+        shortTag = "CHRO-NC",
+        aestheticTagline = "Pure #000000 Void • Pop Cyber Pink #FF007F over Deep Blue #0044FF",
+        description = "Electric magenta-pink foreground controls lifting cleanly off deep cobalt 1dp outlines and #050508 surfaces for zero-glare chromostereopsis depth.",
+        shapeSummary = "10dp Optical Slab • 1dp Depth Border",
+        fontSummary = "Chakra Petch + Space Grotesk",
+        isLight = false,
+        styleGroup = VisualThemeStyleGroup.CHROMOSTEREOPSIS
+    ),
+    CHROMO_BLOOD_AND_ICE(
+        displayName = "Chromo: Blood & Ice",
+        shortTag = "CHRO-BI",
+        aestheticTagline = "Pure #000000 Void • Pop Scarlet #FF2A00 over Glacial Cyan #00C8FF",
+        description = "Stark thermal chromostereopsis pairing blazing scarlet foreground badges against recessed glacial-cyan 1dp outlines over a pure #000000 field.",
+        shapeSummary = "10dp Optical Slab • 1dp Depth Border",
+        fontSummary = "Outfit + JetBrains Mono",
+        isLight = false,
+        styleGroup = VisualThemeStyleGroup.CHROMOSTEREOPSIS
+    ),
+    CHROMO_INFERNO_DEPTH(
+        displayName = "Chromo: Inferno Depth",
+        shortTag = "CHRO-ID",
+        aestheticTagline = "Pure #000000 Void • Pop Inferno #FF5500 over Trench Blue #142BFF",
+        description = "Molten orange foreground actions projecting forward from abyssal trench-blue 1dp outlines and #050508 dark cards with pure white data legibility.",
+        shapeSummary = "10dp Optical Slab • 1dp Depth Border",
+        fontSummary = "Syne + Roboto Mono",
+        isLight = false,
+        styleGroup = VisualThemeStyleGroup.CHROMOSTEREOPSIS
+    ),
+    CHROMO_LASER_RUBY(
+        displayName = "Chromo: Laser Ruby",
+        shortTag = "CHRO-LR",
+        aestheticTagline = "Pure #000000 Void • Pop Laser Ruby #E60026 over Azure Depth #0066FF",
+        description = "Precision laser-ruby foreground controls suspended in front of recessed azure-blue 1dp card outlines on a pure #000000 optical plane.",
+        shapeSummary = "10dp Optical Slab • 1dp Depth Border",
+        fontSummary = "Space Grotesk + Roboto Mono",
+        isLight = false,
+        styleGroup = VisualThemeStyleGroup.CHROMOSTEREOPSIS
+    ),
+    CHROMO_PLASMA_GOLD(
+        displayName = "Chromo: Plasma Gold",
+        shortTag = "CHRO-PG",
+        aestheticTagline = "Pure #000000 Void • Pop Plasma Gold #FFB800 over Deep Violet #5500FF",
+        description = "Luminous plasma-gold foreground buttons and active indicators floating in 3D relief over recessed deep-violet 1dp outlines and #050508 surfaces.",
+        shapeSummary = "10dp Optical Slab • 1dp Depth Border",
+        fontSummary = "Sora + JetBrains Mono",
+        isLight = false,
+        styleGroup = VisualThemeStyleGroup.CHROMOSTEREOPSIS
+    ),
+    CHROMO_CORAL_TRENCH(
+        displayName = "Chromo: Coral Trench",
+        shortTag = "CHRO-CT",
+        aestheticTagline = "Pure #000000 Void • Pop Coral Red #FF3B30 over Ocean Blue #007AFF",
+        description = "Balanced coral-red foreground highlights floating above crisp ocean-blue 1dp outlines on pitch-black OLED surfaces with high-contrast white typography.",
+        shapeSummary = "10dp Optical Slab • 1dp Depth Border",
+        fontSummary = "Plus Jakarta Sans + JetBrains Mono",
+        isLight = false,
+        styleGroup = VisualThemeStyleGroup.CHROMOSTEREOPSIS
+    ),
+    CHROMO_INFRARED_VOID(
+        displayName = "Chromo: Infrared Void",
+        shortTag = "CHRO-IV",
+        aestheticTagline = "Pure #000000 Void • Pop Infrared #D90429 over Void Purple #480CA8",
+        description = "Stealth infrared-crimson foreground indicators emerging from ultra-deep void-purple 1dp borders on pure #000000 black with crisp white financial text.",
+        shapeSummary = "10dp Optical Slab • 1dp Depth Border",
+        fontSummary = "IBM Plex Mono",
+        isLight = false,
+        styleGroup = VisualThemeStyleGroup.CHROMOSTEREOPSIS
     )
 }
 

@@ -25,6 +25,7 @@ import com.example.ui.screens.MainScreen
 import com.example.ui.theme.ActiveVisualThemeState
 import com.example.ui.theme.AppThemeBorderWidth
 import com.example.ui.theme.AppThemeCardCornerRadius
+import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.BundledChakraPetchFontFamily
 import com.example.ui.theme.BundledIbmPlexMonoFontFamily
 import com.example.ui.theme.BundledJetBrainsMonoFontFamily
@@ -35,14 +36,20 @@ import com.example.ui.theme.BundledRobotoMonoFontFamily
 import com.example.ui.theme.BundledSoraFontFamily
 import com.example.ui.theme.BundledSpaceGroteskFontFamily
 import com.example.ui.theme.BundledSyneFontFamily
+import com.example.ui.theme.ChartGridLineColor
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.OnAccentPrimary
+import com.example.ui.theme.PurpleAccent
 import com.example.ui.theme.RobotoMonoFontFamily
+import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.TactileFinishMode
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.buildAppTypography
 import com.example.ui.theme.effectiveIsLight
+import com.example.ui.theme.geometry
 import com.example.ui.theme.palette
 import com.example.ui.theme.primaryFontFamily
 import com.example.ui.theme.tactileSpec
@@ -75,15 +82,17 @@ class VisualThemeStudioRobolectricTest {
             }
             vm.setVisualTheme(AppVisualTheme.OLED_MINT_CHROME)
 
-            // 1. Verify 40 total 3D themes: 1 System + 13 Glossy Enamel + 13 Liquid Glass + 7 Jewel Prism + 6 OLED Chrome
-            assertEquals(40, AppVisualTheme.entries.size)
+            // 1. Verify 50 total 3D themes: 1 System + 13 Glossy Enamel + 13 Liquid Glass + 7 Jewel Prism + 6 OLED Chrome + 10 Chromostereopsis
+            assertEquals(50, AppVisualTheme.entries.size)
             assertEquals(1, AppVisualTheme.entries.count { it.styleGroup == VisualThemeStyleGroup.SYSTEM })
             assertEquals(13, AppVisualTheme.entries.count { it.styleGroup == VisualThemeStyleGroup.GLOSSY_ENAMEL })
             assertEquals(13, AppVisualTheme.entries.count { it.styleGroup == VisualThemeStyleGroup.LIQUID_GLASS })
             assertEquals(7, AppVisualTheme.entries.count { it.styleGroup == VisualThemeStyleGroup.JEWEL_PRISM })
             assertEquals(6, AppVisualTheme.entries.count { it.styleGroup == VisualThemeStyleGroup.OLED_CHROME })
+            assertEquals(10, AppVisualTheme.entries.count { it.styleGroup == VisualThemeStyleGroup.CHROMOSTEREOPSIS })
+            assertEquals("3D Depth (Chromo)", VisualThemeStyleGroup.CHROMOSTEREOPSIS.displayLabel)
 
-            // Verify exact posture breakdown: 1 System Dynamic + 6 Light + 33 Dark = 40
+            // Verify exact posture breakdown: 1 System Dynamic + 6 Light + 43 Dark = 50
             assertEquals(1, AppVisualTheme.entries.count { it.followsSystemDarkLight })
             assertEquals(AppVisualTheme.SYSTEM_AUTO, AppVisualTheme.entries.single { it.followsSystemDarkLight })
             assertEquals(
@@ -97,7 +106,7 @@ class VisualThemeStudioRobolectricTest {
                 ),
                 AppVisualTheme.entries.filter { it.isLight }.toSet()
             )
-            assertEquals(33, AppVisualTheme.entries.count { !it.isLight && !it.followsSystemDarkLight })
+            assertEquals(43, AppVisualTheme.entries.count { !it.isLight && !it.followsSystemDarkLight })
 
             // Verify legacy saved SharedPreferences enum keys migrate cleanly to 40-theme 3D equivalents
             val rawPrefs = app.getSharedPreferences("mintlayer_phone_notification_prefs", Context.MODE_PRIVATE)
@@ -174,6 +183,58 @@ class VisualThemeStudioRobolectricTest {
                         chromeTheme.palette().background
                     )
                 }
+            }
+
+            // Verify all 10 Chromostereopsis (3D Optical Depth) palettes, roles, guardrails & restart persistence
+            val expectedChromoSpecs = listOf(
+                Triple(AppVisualTheme.CHROMO_CLASSIC_RED_BLUE, "Chromo: Classic Red/Blue", Color(0xFFFF1E27) to Color(0xFF1A4BFF)),
+                Triple(AppVisualTheme.CHROMO_CRIMSON_ABYSS, "Chromo: Crimson Abyss", Color(0xFFFF003C) to Color(0xFF3B00FF)),
+                Triple(AppVisualTheme.CHROMO_SOLAR_ULTRAVIOLET, "Chromo: Solar Ultraviolet", Color(0xFFFF7A00) to Color(0xFF6A00FF)),
+                Triple(AppVisualTheme.CHROMO_NEON_CYBER, "Chromo: Neon Cyber", Color(0xFFFF007F) to Color(0xFF0044FF)),
+                Triple(AppVisualTheme.CHROMO_BLOOD_AND_ICE, "Chromo: Blood & Ice", Color(0xFFFF2A00) to Color(0xFF00C8FF)),
+                Triple(AppVisualTheme.CHROMO_INFERNO_DEPTH, "Chromo: Inferno Depth", Color(0xFFFF5500) to Color(0xFF142BFF)),
+                Triple(AppVisualTheme.CHROMO_LASER_RUBY, "Chromo: Laser Ruby", Color(0xFFE60026) to Color(0xFF0066FF)),
+                Triple(AppVisualTheme.CHROMO_PLASMA_GOLD, "Chromo: Plasma Gold", Color(0xFFFFB800) to Color(0xFF5500FF)),
+                Triple(AppVisualTheme.CHROMO_CORAL_TRENCH, "Chromo: Coral Trench", Color(0xFFFF3B30) to Color(0xFF007AFF)),
+                Triple(AppVisualTheme.CHROMO_INFRARED_VOID, "Chromo: Infrared Void", Color(0xFFD90429) to Color(0xFF480CA8))
+            )
+            assertEquals(
+                expectedChromoSpecs.map { it.first },
+                AppVisualTheme.entries.filter { it.styleGroup == VisualThemeStyleGroup.CHROMOSTEREOPSIS }
+            )
+            expectedChromoSpecs.forEach { (theme, expectedName, popAndRecede) ->
+                val (expectedPop, expectedRecede) = popAndRecede
+                val p = theme.palette()
+                val g = theme.geometry()
+                val spec = theme.tactileSpec()
+
+                assertEquals(expectedName, theme.displayName)
+                assertFalse("Chromo theme ${theme.name} must be dark", theme.isLight)
+                assertEquals(TactileFinishMode.CHROMOSTEREOPSIS, spec.finishMode)
+                assertEquals(1.dp, g.borderWidth)
+
+                assertEquals(Color(0xFF000000), p.background)
+                assertEquals(Color(0xFF050508), p.surface)
+                assertEquals(Color(0xFFFFFFFF), p.textPrimary)
+                assertEquals(Color(0xFFB8C0CC), p.textSecondary)
+
+                assertEquals(expectedPop, p.primaryAccent)
+                assertEquals(expectedRecede, p.borderSubtle)
+                assertEquals(expectedRecede, p.chartGridLine)
+                assertEquals(expectedRecede, p.purpleAccent)
+
+                // Readability guardrails: Pop text never on Recede background and vice versa
+                assertTrue(
+                    "onPrimaryAccent for ${theme.name} must be pure white or black",
+                    p.onPrimaryAccent == Color(0xFFFFFFFF) || p.onPrimaryAccent == Color(0xFF000000)
+                )
+                assertNotEquals(p.primarySubdued, expectedRecede)
+                assertNotEquals(p.surfaceElevated, expectedRecede)
+                assertNotEquals(p.primaryAccent, expectedRecede)
+
+                // Verify persistence across simulated app restart
+                vm.setVisualTheme(theme)
+                assertEquals(theme, MintlayerNotificationHelper.loadPreferences(app).visualTheme)
             }
 
             // Verify non-squircle 3D rounded bevel radii (8dp–12dp) and all 10 bundled Google Fonts across the 40 themes
@@ -293,7 +354,7 @@ class VisualThemeStudioRobolectricTest {
             composeTestRule.onNodeWithTag("theme_studio_screen").assertIsDisplayed()
             composeTestRule.onNodeWithTag("theme_studio_active_hero").assertIsDisplayed()
 
-            // Verify all 8 3D filter capsules (All, System, Glossy, Glass, Jewel, Chrome, Dark, Light) exist with >= 48dp height
+            // Verify all 9 3D filter capsules (All, System, Glossy, Glass, Jewel, Chrome, 3D Depth (Chromo), Dark, Light) exist with >= 48dp height
             listOf(
                 "ALL",
                 "SYSTEM",
@@ -301,6 +362,7 @@ class VisualThemeStudioRobolectricTest {
                 "LIQUID_GLASS",
                 "JEWEL_PRISM",
                 "OLED_CHROME",
+                "CHROMOSTEREOPSIS",
                 "DARK",
                 "LIGHT"
             ).forEach { filterName ->
@@ -313,7 +375,12 @@ class VisualThemeStudioRobolectricTest {
                 )
             }
 
-            // Verify all 40 3D theme cards scroll into view on 320dp phone with zero ellipsis truncation
+            // Verify "3D Depth (Chromo)" section header renders cleanly
+            composeTestRule.onNodeWithTag("theme_studio_screen")
+                .performScrollToNode(hasTestTag("theme_section_chromostereopsis"))
+            composeTestRule.onNodeWithTag("theme_section_chromostereopsis").assertIsDisplayed()
+
+            // Verify all 50 3D theme cards scroll into view on 320dp phone with zero ellipsis truncation
             AppVisualTheme.entries.forEach { theme ->
                 composeTestRule.onNodeWithTag("theme_studio_screen")
                     .performScrollToNode(hasTestTag("theme_option_${theme.name}"))
@@ -395,6 +462,38 @@ class VisualThemeStudioRobolectricTest {
             composeTestRule.waitForIdle()
             assertEquals(AppVisualTheme.OLED_LIQUID_GOLD, ActiveVisualThemeState.currentTheme)
             assertEquals(Color(0xFF000000), ObsidianBackground)
+
+            // Test 3D Depth (Chromo) filter pill, live optical palette activation, and persistence
+            composeTestRule.onNodeWithTag("theme_studio_screen")
+                .performScrollToNode(hasTestTag("theme_filter_CHROMOSTEREOPSIS"))
+            composeTestRule.onNodeWithTag("theme_filter_CHROMOSTEREOPSIS").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("theme_section_chromostereopsis").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("theme_studio_screen")
+                .performScrollToNode(hasTestTag("theme_option_CHROMO_CLASSIC_RED_BLUE"))
+            composeTestRule.onNodeWithTag("theme_option_CHROMO_CLASSIC_RED_BLUE").performClick()
+            composeTestRule.waitForIdle()
+            assertEquals(AppVisualTheme.CHROMO_CLASSIC_RED_BLUE, ActiveVisualThemeState.currentTheme)
+            assertEquals(AppVisualTheme.CHROMO_CLASSIC_RED_BLUE, MintlayerNotificationHelper.loadPreferences(app).visualTheme)
+            composeTestRule.onNodeWithTag("theme_option_CHROMO_CLASSIC_RED_BLUE").assertIsSelected()
+            assertEquals(Color(0xFF000000), ObsidianBackground)
+            assertEquals(Color(0xFF050508), SurfaceDark)
+            assertEquals(1.dp, AppThemeBorderWidth)
+            assertEquals(Color(0xFFFF1E27), NeonCyan)
+            assertEquals(Color(0xFF1A4BFF), BorderSubtle)
+            assertEquals(Color(0xFF1A4BFF), ChartGridLineColor)
+            assertEquals(Color(0xFF1A4BFF), PurpleAccent)
+            assertEquals(Color(0xFFFFFFFF), TextPrimary)
+            assertEquals(Color(0xFFB8C0CC), TextSecondary)
+
+            composeTestRule.onNodeWithTag("theme_studio_screen")
+                .performScrollToNode(hasTestTag("theme_option_CHROMO_INFRARED_VOID"))
+            composeTestRule.onNodeWithTag("theme_option_CHROMO_INFRARED_VOID").performClick()
+            composeTestRule.waitForIdle()
+            assertEquals(AppVisualTheme.CHROMO_INFRARED_VOID, ActiveVisualThemeState.currentTheme)
+            assertEquals(AppVisualTheme.CHROMO_INFRARED_VOID, MintlayerNotificationHelper.loadPreferences(app).visualTheme)
+            assertEquals(Color(0xFFD90429), NeonCyan)
+            assertEquals(Color(0xFF480CA8), BorderSubtle)
 
             // Tap flush Top Bar Back button to return cleanly to Radar Hub
             composeTestRule.onNodeWithTag("header_back_to_hub_btn").assertIsDisplayed().performClick()

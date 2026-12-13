@@ -94,13 +94,14 @@ private enum class ThemeStudioFilter(val labelPrefix: String) {
     LIQUID_GLASS("Glass"),
     JEWEL_PRISM("Jewel"),
     OLED_CHROME("Chrome"),
+    CHROMOSTEREOPSIS("3D Depth (Chromo)"),
     DARK("Dark"),
     LIGHT("Light")
 }
 
 /**
- * Dedicated full-screen 3D Glossy & Liquid Glass UI Aesthetic Studio workspace
- * (40 themes opened from the Top Bar Palette icon).
+ * Dedicated full-screen 3D Glossy, Liquid Glass & Chromostereopsis UI Aesthetic Studio workspace
+ * (50 themes opened from the Top Bar Palette icon).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -118,6 +119,7 @@ fun ThemeStudioScreen(
     val glassCount = remember(allThemes) { allThemes.count { it.styleGroup == VisualThemeStyleGroup.LIQUID_GLASS } }
     val jewelCount = remember(allThemes) { allThemes.count { it.styleGroup == VisualThemeStyleGroup.JEWEL_PRISM } }
     val chromeCount = remember(allThemes) { allThemes.count { it.styleGroup == VisualThemeStyleGroup.OLED_CHROME } }
+    val chromoCount = remember(allThemes) { allThemes.count { it.styleGroup == VisualThemeStyleGroup.CHROMOSTEREOPSIS } }
     val darkCount = remember(allThemes, isSystemDark) {
         allThemes.count { !it.effectiveIsLight(isSystemDark) }
     }
@@ -133,9 +135,16 @@ fun ThemeStudioScreen(
             ThemeStudioFilter.LIQUID_GLASS -> allThemes.filter { it.styleGroup == VisualThemeStyleGroup.LIQUID_GLASS }
             ThemeStudioFilter.JEWEL_PRISM -> allThemes.filter { it.styleGroup == VisualThemeStyleGroup.JEWEL_PRISM }
             ThemeStudioFilter.OLED_CHROME -> allThemes.filter { it.styleGroup == VisualThemeStyleGroup.OLED_CHROME }
+            ThemeStudioFilter.CHROMOSTEREOPSIS -> allThemes.filter { it.styleGroup == VisualThemeStyleGroup.CHROMOSTEREOPSIS }
             ThemeStudioFilter.DARK -> allThemes.filter { !it.effectiveIsLight(isSystemDark) }
             ThemeStudioFilter.LIGHT -> allThemes.filter { it.effectiveIsLight(isSystemDark) }
         }
+    }
+    val standardThemes = remember(filteredThemes) {
+        filteredThemes.filter { it.styleGroup != VisualThemeStyleGroup.CHROMOSTEREOPSIS }
+    }
+    val chromoThemes = remember(filteredThemes) {
+        filteredThemes.filter { it.styleGroup == VisualThemeStyleGroup.CHROMOSTEREOPSIS }
     }
 
     LazyColumn(
@@ -181,6 +190,7 @@ fun ThemeStudioScreen(
                             ThemeStudioFilter.LIQUID_GLASS -> glassCount
                             ThemeStudioFilter.JEWEL_PRISM -> jewelCount
                             ThemeStudioFilter.OLED_CHROME -> chromeCount
+                            ThemeStudioFilter.CHROMOSTEREOPSIS -> chromoCount
                             ThemeStudioFilter.DARK -> darkCount
                             ThemeStudioFilter.LIGHT -> lightCount
                         }
@@ -221,7 +231,7 @@ fun ThemeStudioScreen(
         }
 
         items(
-            items = filteredThemes,
+            items = standardThemes,
             key = { it.name }
         ) { theme ->
             VisualThemeOptionCard(
@@ -231,6 +241,64 @@ fun ThemeStudioScreen(
                 onSelect = { onSelectTheme(theme) }
             )
         }
+
+        if (chromoThemes.isNotEmpty()) {
+            item(key = "chromo_depth_section_header") {
+                ChromoDepthSectionHeader(
+                    count = chromoThemes.size,
+                    activeTheme = activeTheme
+                )
+            }
+            items(
+                items = chromoThemes,
+                key = { it.name }
+            ) { theme ->
+                VisualThemeOptionCard(
+                    theme = theme,
+                    isSystemDark = isSystemDark,
+                    isSelected = theme == activeTheme,
+                    onSelect = { onSelectTheme(theme) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChromoDepthSectionHeader(
+    count: Int,
+    activeTheme: AppVisualTheme
+) {
+    val isChromoActive = activeTheme.styleGroup == VisualThemeStyleGroup.CHROMOSTEREOPSIS
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF000000))
+            .border(
+                width = 1.dp,
+                color = if (isChromoActive) BorderSubtle else BorderSubtle.copy(alpha = 0.7f),
+                shape = RectangleShape
+            )
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .testTag("theme_section_chromostereopsis"),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(
+            text = "3D Depth (Chromo) ($count)",
+            color = Color(0xFFFFFFFF),
+            fontFamily = RobotoMonoFontFamily,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 15.sp,
+            softWrap = true
+        )
+        Text(
+            text = "Pure #000000 optical depth: Pop foreground highlights float above Recede 1dp card outlines with crisp white financial text.",
+            color = Color(0xFFB8C0CC),
+            fontFamily = RobotoMonoFontFamily,
+            fontSize = 14.sp,
+            lineHeight = 19.sp,
+            softWrap = true
+        )
     }
 }
 
@@ -256,6 +324,51 @@ fun Theme3dAppIconSwatch(
     ) {
         val w = size.width
         val h = size.height
+        if (spec.finishMode == TactileFinishMode.CHROMOSTEREOPSIS) {
+            // Optical Chromostereopsis 3D Depth Swatch:
+            // Pure #000000 field + #050508 card plate framed by Recede depth rings,
+            // optically separated by pure black from the floating Pop foreground diamond.
+            drawRect(color = Color(0xFF000000), topLeft = Offset.Zero, size = Size(w, h))
+            val outerStroke = 2.dp.toPx()
+            val innerInset = (minOf(w, h) * 0.14f).coerceAtLeast(4.dp.toPx())
+            drawRect(
+                color = p.surface,
+                topLeft = Offset(outerStroke, outerStroke),
+                size = Size((w - outerStroke * 2f).coerceAtLeast(1f), (h - outerStroke * 2f).coerceAtLeast(1f))
+            )
+            drawRect(
+                color = p.borderSubtle,
+                topLeft = Offset(outerStroke * 0.5f, outerStroke * 0.5f),
+                size = Size((w - outerStroke).coerceAtLeast(1f), (h - outerStroke).coerceAtLeast(1f)),
+                style = Stroke(width = outerStroke)
+            )
+            drawRect(
+                color = p.purpleAccent.copy(alpha = 0.78f),
+                topLeft = Offset(innerInset, innerInset),
+                size = Size((w - innerInset * 2f).coerceAtLeast(1f), (h - innerInset * 2f).coerceAtLeast(1f)),
+                style = Stroke(width = 1.dp.toPx())
+            )
+            // Pure #000000 channel behind Pop emblem so Pop and Recede never directly collide
+            val cx = w * 0.5f
+            val cy = h * 0.5f
+            val voidRadius = minOf(w, h) * 0.30f
+            drawCircle(color = Color(0xFF000000), radius = voidRadius, center = Offset(cx, cy))
+            val diamondR = minOf(w, h) * 0.22f
+            val diamondPath = Path().apply {
+                moveTo(cx, cy - diamondR)
+                lineTo(cx + diamondR, cy)
+                lineTo(cx, cy + diamondR)
+                lineTo(cx - diamondR, cy)
+                close()
+            }
+            drawPath(path = diamondPath, color = p.primaryAccent)
+            drawCircle(
+                color = Color(0xFFFFFFFF),
+                radius = diamondR * 0.28f,
+                center = Offset(cx, cy)
+            )
+            return@Canvas
+        }
         val bevel = (minOf(w, h) * 0.145f).coerceAtLeast(4.dp.toPx())
         val innerLeft = bevel
         val innerTop = bevel
@@ -501,7 +614,13 @@ private fun ActiveThemeStudioHeroCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         border = CardDefaults.outlinedCardBorder().copy(
             width = AppThemeBorderWidth,
-            brush = SolidColor(NeonCyan.copy(alpha = 0.7f))
+            brush = SolidColor(
+                if (activeTheme.styleGroup == VisualThemeStyleGroup.CHROMOSTEREOPSIS) {
+                    NeonCyan
+                } else {
+                    NeonCyan.copy(alpha = 0.7f)
+                }
+            )
         )
     ) {
         Column(
@@ -601,7 +720,7 @@ private fun ActiveThemeStudioHeroCard(
             }
 
             Text(
-                text = "Tap any of the 40 sculpted 3D glossy enamel and liquid-glass themes below to apply raised 3D ledges, rounded bevels, glass reflections, and sunken inner boxes live.",
+                text = "Tap any of the $totalCount sculpted 3D glossy enamel, liquid-glass, and chromostereopsis 3D depth themes below to apply live.",
                 color = TextSecondary,
                 fontFamily = RobotoMonoFontFamily,
                 fontSize = 14.sp,
@@ -690,6 +809,14 @@ private fun VisualThemeOptionCard(
         "DARK"
     }
 
+    val optionBorderWidth = if (theme.styleGroup == VisualThemeStyleGroup.CHROMOSTEREOPSIS) {
+        1.dp
+    } else if (isSelected) {
+        g.borderWidth + 0.8.dp
+    } else {
+        g.borderWidth
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -699,7 +826,7 @@ private fun VisualThemeOptionCard(
             .clip(optionShape)
             .background(p.surface)
             .border(
-                width = if (isSelected) (g.borderWidth + 0.8.dp) else g.borderWidth,
+                width = optionBorderWidth,
                 color = if (isSelected) p.primaryAccent else p.borderSubtle,
                 shape = optionShape
             )

@@ -25,7 +25,8 @@ enum class TactileFinishMode {
     GLOSSY_ENAMEL,
     LIQUID_GLASS,
     JEWEL_PRISM,
-    CHROME_MIRROR
+    CHROME_MIRROR,
+    CHROMOSTEREOPSIS
 }
 
 data class VisualThemeTactileSpec(
@@ -826,11 +827,32 @@ fun AppVisualTheme.tactileSpec(): VisualThemeTactileSpec = when (this) {
         glassRefractionAlpha = 0.12f,
         prismBounceAlpha = 0.40f
     )
+
+    // 10 Chromostereopsis (3D Optical Depth) Themes
+    AppVisualTheme.CHROMO_CLASSIC_RED_BLUE,
+    AppVisualTheme.CHROMO_CRIMSON_ABYSS,
+    AppVisualTheme.CHROMO_SOLAR_ULTRAVIOLET,
+    AppVisualTheme.CHROMO_NEON_CYBER,
+    AppVisualTheme.CHROMO_BLOOD_AND_ICE,
+    AppVisualTheme.CHROMO_INFERNO_DEPTH,
+    AppVisualTheme.CHROMO_LASER_RUBY,
+    AppVisualTheme.CHROMO_PLASMA_GOLD,
+    AppVisualTheme.CHROMO_CORAL_TRENCH,
+    AppVisualTheme.CHROMO_INFRARED_VOID -> VisualThemeTactileSpec(
+        finishMode = TactileFinishMode.CHROMOSTEREOPSIS,
+        shadowElevation = 0.dp,
+        ledgeHeightDp = 3.4.dp,
+        topRimAlpha = 0.0f,
+        bottomBevelAlpha = 0.72f,
+        innerSheenAlpha = 0.0f,
+        glassRefractionAlpha = 0.0f,
+        prismBounceAlpha = 0.0f
+    )
 }
 
 /**
  * Plane +1: Hardware-accelerated cached 3D Raised Slab & Rounded Bevel surface renderer for cards,
- * trade/flow rows, analytics panels, dialogs, and floating menu sheets across all 40 themes.
+ * trade/flow rows, analytics panels, dialogs, and floating menu sheets across all 50 themes.
  *
  * - On flush edge-to-edge slabs (`shape === RectangleShape`), renders zero squircle corners:
  *   instead sculpting a full-width 3D rounded top specular bevel, strong upper gloss/glass
@@ -1032,6 +1054,7 @@ fun Modifier.appThemeTactileSurface(
                 TactileFinishMode.CHROME_MIRROR -> palette.primaryAccent.copy(alpha = spec.prismBounceAlpha)
                 TactileFinishMode.LIQUID_GLASS -> specularTint.copy(alpha = spec.prismBounceAlpha * 0.75f)
                 TactileFinishMode.GLOSSY_ENAMEL -> palette.borderSubtle.copy(alpha = 0.70f)
+                TactileFinishMode.CHROMOSTEREOPSIS -> palette.borderSubtle
             }
 
             val rimBrush = Brush.linearGradient(
@@ -1066,92 +1089,115 @@ fun Modifier.appThemeTactileSurface(
             onDrawWithContent {
                 drawContent()
                 if (w > 8f && h > 8f) {
-                    clipPath(clipSlabPath) {
-                        // 1. Diagonal liquid-glass / jewel prism refraction band
-                        if (spec.finishMode == TactileFinishMode.LIQUID_GLASS ||
-                            spec.finishMode == TactileFinishMode.JEWEL_PRISM
-                        ) {
-                            drawRect(
-                                brush = refractionBrush,
+                    if (spec.finishMode == TactileFinishMode.CHROMOSTEREOPSIS) {
+                        // Preserve pure #000000 / #050508 optical plane separation without white gloss wash.
+                        // Flush cards already render their own 1.dp Recede (default) or Pop (active) borders;
+                        // floating rounded cards receive a crisp 1.dp Recede depth rim.
+                        if (isFlushEdgeToEdge) {
+                            if (shadowGroovePx > 0f && h > shadowGroovePx * 3f) {
+                                drawRect(
+                                    color = Color(0xFF000000),
+                                    topLeft = Offset(0f, bezelBottom),
+                                    size = Size(w, shadowGroovePx)
+                                )
+                            }
+                        } else {
+                            drawRoundRect(
+                                color = palette.borderSubtle,
                                 topLeft = Offset(bezelLeft, bezelTop),
                                 size = Size(bezelW, bezelH),
-                                blendMode = sheenBlendMode
-                            )
-                        }
-
-                        // 2. Strong upper convex gloss reflection dome
-                        drawPath(
-                            path = convexDomePath,
-                            brush = domeBrush,
-                            blendMode = sheenBlendMode
-                        )
-
-                        // 3. Sculpted 3D rounded top & side bevel roll-offs
-                        drawRect(
-                            brush = topRoundedBevelBrush,
-                            topLeft = Offset(bezelLeft, bezelTop),
-                            size = Size(bezelW, topBevelRollPx),
-                            blendMode = sheenBlendMode
-                        )
-                        drawRect(
-                            brush = leftBevelBrush,
-                            topLeft = Offset(bezelLeft, bezelTop),
-                            size = Size(sideBevelPx, bezelH)
-                        )
-                        drawRect(
-                            brush = rightBevelBrush,
-                            topLeft = Offset(bezelRight - sideBevelPx, bezelTop),
-                            size = Size(sideBevelPx, bezelH)
-                        )
-
-                        // 4. Physical 3D extruded bottom thickness ledge + bevel crease line
-                        if (bezelH > ledgePx * 2.5f) {
-                            drawRect(
-                                brush = ledgeWallBrush,
-                                topLeft = Offset(bezelLeft, ledgeTopY),
-                                size = Size(bezelW, ledgePx)
-                            )
-                            drawLine(
-                                color = palette.primaryAccent.copy(alpha = if (isLight) 0.28f else 0.36f),
-                                start = Offset(bezelLeft, ledgeTopY),
-                                end = Offset(bezelRight, ledgeTopY),
-                                strokeWidth = 1.dp.toPx()
-                            )
-                        }
-                    }
-
-                    if (isFlushEdgeToEdge) {
-                        // Crisp top specular crest line + recessed cast-shadow groove underneath slab
-                        drawLine(
-                            color = rimTopLeft,
-                            start = Offset(0f, 0.75.dp.toPx()),
-                            end = Offset(w, 0.75.dp.toPx()),
-                            strokeWidth = 1.5.dp.toPx()
-                        )
-                        if (shadowGroovePx > 0f && h > shadowGroovePx * 3f) {
-                            drawRect(
-                                brush = shadowGrooveBrush,
-                                topLeft = Offset(0f, bezelBottom),
-                                size = Size(w, shadowGroovePx)
+                                cornerRadius = CornerRadius(cornerPx, cornerPx),
+                                style = Stroke(width = 1.dp.toPx())
                             )
                         }
                     } else {
-                        // Dual-ring 3D rounded bevel rim on floating cards & menu sheets (no squircle)
-                        drawRoundRect(
-                            brush = rimBrush,
-                            topLeft = Offset(bezelLeft, bezelTop),
-                            size = Size(bezelW, bezelH),
-                            cornerRadius = CornerRadius(cornerPx, cornerPx),
-                            style = Stroke(width = rimStrokeWidth)
-                        )
-                        if (bezelW > innerRidgeInset * 4f && bezelH > innerRidgeInset * 4f) {
-                            drawRoundRect(
-                                brush = innerRidgeBrush,
-                                topLeft = Offset(bezelLeft + innerRidgeInset, bezelTop + innerRidgeInset),
-                                size = Size(bezelW - innerRidgeInset * 2f, bezelH - innerRidgeInset * 2f),
-                                cornerRadius = CornerRadius(innerRidgeCorner, innerRidgeCorner),
-                                style = Stroke(width = 1.dp.toPx())
+                        clipPath(clipSlabPath) {
+                            // 1. Diagonal liquid-glass / jewel prism refraction band
+                            if (spec.finishMode == TactileFinishMode.LIQUID_GLASS ||
+                                spec.finishMode == TactileFinishMode.JEWEL_PRISM
+                            ) {
+                                drawRect(
+                                    brush = refractionBrush,
+                                    topLeft = Offset(bezelLeft, bezelTop),
+                                    size = Size(bezelW, bezelH),
+                                    blendMode = sheenBlendMode
+                                )
+                            }
+
+                            // 2. Strong upper convex gloss reflection dome
+                            drawPath(
+                                path = convexDomePath,
+                                brush = domeBrush,
+                                blendMode = sheenBlendMode
                             )
+
+                            // 3. Sculpted 3D rounded top & side bevel roll-offs
+                            drawRect(
+                                brush = topRoundedBevelBrush,
+                                topLeft = Offset(bezelLeft, bezelTop),
+                                size = Size(bezelW, topBevelRollPx),
+                                blendMode = sheenBlendMode
+                            )
+                            drawRect(
+                                brush = leftBevelBrush,
+                                topLeft = Offset(bezelLeft, bezelTop),
+                                size = Size(sideBevelPx, bezelH)
+                            )
+                            drawRect(
+                                brush = rightBevelBrush,
+                                topLeft = Offset(bezelRight - sideBevelPx, bezelTop),
+                                size = Size(sideBevelPx, bezelH)
+                            )
+
+                            // 4. Physical 3D extruded bottom thickness ledge + bevel crease line
+                            if (bezelH > ledgePx * 2.5f) {
+                                drawRect(
+                                    brush = ledgeWallBrush,
+                                    topLeft = Offset(bezelLeft, ledgeTopY),
+                                    size = Size(bezelW, ledgePx)
+                                )
+                                drawLine(
+                                    color = palette.primaryAccent.copy(alpha = if (isLight) 0.28f else 0.36f),
+                                    start = Offset(bezelLeft, ledgeTopY),
+                                    end = Offset(bezelRight, ledgeTopY),
+                                    strokeWidth = 1.dp.toPx()
+                                )
+                            }
+                        }
+
+                        if (isFlushEdgeToEdge) {
+                            // Crisp top specular crest line + recessed cast-shadow groove underneath slab
+                            drawLine(
+                                color = rimTopLeft,
+                                start = Offset(0f, 0.75.dp.toPx()),
+                                end = Offset(w, 0.75.dp.toPx()),
+                                strokeWidth = 1.5.dp.toPx()
+                            )
+                            if (shadowGroovePx > 0f && h > shadowGroovePx * 3f) {
+                                drawRect(
+                                    brush = shadowGrooveBrush,
+                                    topLeft = Offset(0f, bezelBottom),
+                                    size = Size(w, shadowGroovePx)
+                                )
+                            }
+                        } else {
+                            // Dual-ring 3D rounded bevel rim on floating cards & menu sheets (no squircle)
+                            drawRoundRect(
+                                brush = rimBrush,
+                                topLeft = Offset(bezelLeft, bezelTop),
+                                size = Size(bezelW, bezelH),
+                                cornerRadius = CornerRadius(cornerPx, cornerPx),
+                                style = Stroke(width = rimStrokeWidth)
+                            )
+                            if (bezelW > innerRidgeInset * 4f && bezelH > innerRidgeInset * 4f) {
+                                drawRoundRect(
+                                    brush = innerRidgeBrush,
+                                    topLeft = Offset(bezelLeft + innerRidgeInset, bezelTop + innerRidgeInset),
+                                    size = Size(bezelW - innerRidgeInset * 2f, bezelH - innerRidgeInset * 2f),
+                                    cornerRadius = CornerRadius(innerRidgeCorner, innerRidgeCorner),
+                                    style = Stroke(width = 1.dp.toPx())
+                                )
+                            }
                         }
                     }
                 }
@@ -1357,54 +1403,77 @@ fun Modifier.appTheme3dGlossPill(
 
         onDrawWithContent {
             if (w > 4f && h > 4f) {
-                // Recessed channel fill behind flush bar keycaps
-                if (insetPx > 0f) {
-                    drawRect(color = palette.surfaceRecessed)
-                }
-
-                // 1. Cast drop shadow underneath the 3D keycap
-                drawPath(path = outerShadowPath, color = dropShadowColor)
-
-                // 2. Sculpted 3D convex body + top gloss + diagonal glass + physical bottom ledge
-                clipPath(pillFacePath) {
-                    drawRect(
-                        color = palette.surface,
+                if (spec.finishMode == TactileFinishMode.CHROMOSTEREOPSIS) {
+                    // Chromostereopsis 3D optical keycap: pure #000000 channel behind, #050508 or Pop fill,
+                    // crisp 1.dp Pop outline when selected and crisp 1.dp Recede outline when inactive.
+                    if (insetPx > 0f) {
+                        drawRect(color = palette.background)
+                    }
+                    val chromoFill = if (isSelected) resolvedContainer else palette.surface
+                    val chromoBorder = if (isSelected) accentColor else palette.borderSubtle
+                    drawRoundRect(
+                        color = chromoFill,
                         topLeft = Offset(left, top),
-                        size = Size(w, faceH)
+                        size = Size(w, h),
+                        cornerRadius = CornerRadius(radiusPx, radiusPx)
                     )
-                    drawRect(
-                        brush = bodyConvexBrush,
+                    drawRoundRect(
+                        color = chromoBorder,
                         topLeft = Offset(left, top),
-                        size = Size(w, faceH)
+                        size = Size(w, h),
+                        cornerRadius = CornerRadius(radiusPx, radiusPx),
+                        style = Stroke(width = 1.dp.toPx())
                     )
-                    if (spec.finishMode == TactileFinishMode.LIQUID_GLASS ||
-                        spec.finishMode == TactileFinishMode.JEWEL_PRISM
-                    ) {
+                } else {
+                    // Recessed channel fill behind flush bar keycaps
+                    if (insetPx > 0f) {
+                        drawRect(color = palette.surfaceRecessed)
+                    }
+
+                    // 1. Cast drop shadow underneath the 3D keycap
+                    drawPath(path = outerShadowPath, color = dropShadowColor)
+
+                    // 2. Sculpted 3D convex body + top gloss + diagonal glass + physical bottom ledge
+                    clipPath(pillFacePath) {
                         drawRect(
-                            brush = glassStreakBrush,
+                            color = palette.surface,
                             topLeft = Offset(left, top),
                             size = Size(w, faceH)
                         )
-                    }
-                    drawPath(path = domePath, brush = glossDomeBrush)
-
-                    if (faceH > ledgeHeight * 1.8f) {
                         drawRect(
-                            brush = ledgeBrush,
-                            topLeft = Offset(left, ledgeTopY),
-                            size = Size(w, ledgeHeight)
+                            brush = bodyConvexBrush,
+                            topLeft = Offset(left, top),
+                            size = Size(w, faceH)
                         )
-                    }
-                }
+                        if (spec.finishMode == TactileFinishMode.LIQUID_GLASS ||
+                            spec.finishMode == TactileFinishMode.JEWEL_PRISM
+                        ) {
+                            drawRect(
+                                brush = glassStreakBrush,
+                                topLeft = Offset(left, top),
+                                size = Size(w, faceH)
+                            )
+                        }
+                        drawPath(path = domePath, brush = glossDomeBrush)
 
-                // 3. 3D Rounded Bevel Rim
-                drawRoundRect(
-                    brush = rimBrush,
-                    topLeft = Offset(left, top),
-                    size = Size(w, faceH),
-                    cornerRadius = CornerRadius(radiusPx, radiusPx),
-                    style = Stroke(width = strokePx)
-                )
+                        if (faceH > ledgeHeight * 1.8f) {
+                            drawRect(
+                                brush = ledgeBrush,
+                                topLeft = Offset(left, ledgeTopY),
+                                size = Size(w, ledgeHeight)
+                            )
+                        }
+                    }
+
+                    // 3. 3D Rounded Bevel Rim
+                    drawRoundRect(
+                        brush = rimBrush,
+                        topLeft = Offset(left, top),
+                        size = Size(w, faceH),
+                        cornerRadius = CornerRadius(radiusPx, radiusPx),
+                        style = Stroke(width = strokePx)
+                    )
+                }
             }
             drawContent()
         }
@@ -1425,6 +1494,7 @@ fun Modifier.appTheme3dSunkenWell(
     theme: AppVisualTheme = ActiveVisualThemeState.currentTheme
 ): Modifier {
     val palette = theme.palette()
+    val spec = theme.tactileSpec()
     val isLight = theme.effectiveIsLight()
 
     return this.drawWithCache {
@@ -1526,30 +1596,46 @@ fun Modifier.appTheme3dSunkenWell(
 
         onDrawWithContent {
             if (w > 4f && h > 4f) {
-                clipPath(wellPath) {
-                    drawRect(
-                        brush = concaveFillBrush,
+                if (spec.finishMode == TactileFinishMode.CHROMOSTEREOPSIS) {
+                    drawRoundRect(
+                        color = palette.background,
                         topLeft = Offset(left, top),
-                        size = Size(w, h)
+                        size = Size(w, h),
+                        cornerRadius = CornerRadius(radiusPx, radiusPx)
                     )
-                    drawRect(
-                        brush = topShadowBrush,
+                    drawRoundRect(
+                        color = palette.borderSubtle,
                         topLeft = Offset(left, top),
-                        size = Size(w, topInnerShadowH)
+                        size = Size(w, h),
+                        cornerRadius = CornerRadius(radiusPx, radiusPx),
+                        style = Stroke(width = 1.dp.toPx())
                     )
-                    drawRect(
-                        brush = leftShadowBrush,
+                } else {
+                    clipPath(wellPath) {
+                        drawRect(
+                            brush = concaveFillBrush,
+                            topLeft = Offset(left, top),
+                            size = Size(w, h)
+                        )
+                        drawRect(
+                            brush = topShadowBrush,
+                            topLeft = Offset(left, top),
+                            size = Size(w, topInnerShadowH)
+                        )
+                        drawRect(
+                            brush = leftShadowBrush,
+                            topLeft = Offset(left, top),
+                            size = Size(leftInnerShadowW, h)
+                        )
+                    }
+                    drawRoundRect(
+                        brush = sunkenRimBrush,
                         topLeft = Offset(left, top),
-                        size = Size(leftInnerShadowW, h)
+                        size = Size(w, h),
+                        cornerRadius = CornerRadius(radiusPx, radiusPx),
+                        style = Stroke(width = 1.25.dp.toPx())
                     )
                 }
-                drawRoundRect(
-                    brush = sunkenRimBrush,
-                    topLeft = Offset(left, top),
-                    size = Size(w, h),
-                    cornerRadius = CornerRadius(radiusPx, radiusPx),
-                    style = Stroke(width = 1.25.dp.toPx())
-                )
             }
             drawContent()
         }

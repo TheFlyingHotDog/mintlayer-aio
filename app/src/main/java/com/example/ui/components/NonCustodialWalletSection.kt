@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.formatBech32mIdentifier
 import com.example.ui.theme.AppThemeFlushCardShape
+import com.example.ui.theme.ActiveVisualThemeState
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
@@ -463,7 +464,7 @@ fun NonCustodialWalletCard(
                 ) {
                     Text(
                         text = if (hideBalances) "••••• ML" else "${String.format(Locale.US, "%,.4f", totalMl)} ML",
-                        color = MintlayerGreen,
+                        color = if (ActiveVisualThemeState.isChromostereopsis) TextPrimary else MintlayerGreen,
                         fontFamily = RobotoMonoFontFamily,
                         fontWeight = FontWeight.Black,
                         fontSize = 22.sp,

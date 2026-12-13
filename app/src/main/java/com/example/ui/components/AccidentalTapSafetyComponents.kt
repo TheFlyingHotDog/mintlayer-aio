@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import com.example.ui.theme.ActiveVisualThemeState
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.ObsidianBackground
@@ -494,7 +495,7 @@ fun DestructiveTypedConfirmDialog(
                 )
                 Text(
                     text = title,
-                    color = FieryRed,
+                    color = if (ActiveVisualThemeState.isChromostereopsis) TextPrimary else FieryRed,
                     fontFamily = RobotoMonoFontFamily,
                     fontWeight = FontWeight.Black,
                     fontSize = 14.5.sp
@@ -510,7 +511,7 @@ fun DestructiveTypedConfirmDialog(
             ) {
                 Text(
                     text = warningBody,
-                    color = TextSecondary,
+                    color = if (ActiveVisualThemeState.isChromostereopsis) TextPrimary else TextSecondary,
                     fontSize = 12.5.sp,
                     lineHeight = 18.sp
                 )
@@ -688,7 +689,7 @@ fun SimpleConfirmDialog(
         title = {
             Text(
                 text = title,
-                color = accentColor,
+                color = if (ActiveVisualThemeState.isChromostereopsis) TextPrimary else accentColor,
                 fontFamily = RobotoMonoFontFamily,
                 fontWeight = FontWeight.Black,
                 fontSize = 14.5.sp
@@ -697,7 +698,7 @@ fun SimpleConfirmDialog(
         text = {
             Text(
                 text = body,
-                color = TextSecondary,
+                color = if (ActiveVisualThemeState.isChromostereopsis) TextPrimary else TextSecondary,
                 fontSize = 13.sp,
                 lineHeight = 18.sp
             )

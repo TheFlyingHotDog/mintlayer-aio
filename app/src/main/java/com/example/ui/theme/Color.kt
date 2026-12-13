@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AppVisualTheme
+import com.example.data.model.VisualThemeStyleGroup
 
 data class VisualThemePalette(
     val background: Color,
@@ -43,6 +44,10 @@ data class VisualThemeGeometry(
     val dialogCorner: Dp,
     val borderWidth: Dp
 )
+
+fun AppVisualTheme.isChromostereopsis(): Boolean {
+    return styleGroup == VisualThemeStyleGroup.CHROMOSTEREOPSIS
+}
 
 fun AppVisualTheme.effectiveIsLight(
     isSystemDark: Boolean = ActiveVisualThemeState.isSystemDark
@@ -110,6 +115,18 @@ fun AppVisualTheme.palette(
     AppVisualTheme.OLED_LIQUID_GOLD -> OledLiquidGoldPalette
     AppVisualTheme.OLED_CYBER_SAPPHIRE -> OledCyberSapphirePalette
     AppVisualTheme.OLED_PLATINUM_MERCURY -> OledPlatinumMercuryPalette
+
+    // 10 Chromostereopsis (3D Optical Depth) Themes
+    AppVisualTheme.CHROMO_CLASSIC_RED_BLUE -> ChromoClassicRedBluePalette
+    AppVisualTheme.CHROMO_CRIMSON_ABYSS -> ChromoCrimsonAbyssPalette
+    AppVisualTheme.CHROMO_SOLAR_ULTRAVIOLET -> ChromoSolarUltravioletPalette
+    AppVisualTheme.CHROMO_NEON_CYBER -> ChromoNeonCyberPalette
+    AppVisualTheme.CHROMO_BLOOD_AND_ICE -> ChromoBloodAndIcePalette
+    AppVisualTheme.CHROMO_INFERNO_DEPTH -> ChromoInfernoDepthPalette
+    AppVisualTheme.CHROMO_LASER_RUBY -> ChromoLaserRubyPalette
+    AppVisualTheme.CHROMO_PLASMA_GOLD -> ChromoPlasmaGoldPalette
+    AppVisualTheme.CHROMO_CORAL_TRENCH -> ChromoCoralTrenchPalette
+    AppVisualTheme.CHROMO_INFRARED_VOID -> ChromoInfraredVoidPalette
 }
 
 fun AppVisualTheme.geometry(): VisualThemeGeometry = when (this) {
@@ -197,6 +214,25 @@ fun AppVisualTheme.geometry(): VisualThemeGeometry = when (this) {
         dialogCorner = 12.dp,
         borderWidth = 1.45.dp
     )
+
+    // 10dp Chromostereopsis (3D Optical Depth) Themes — crisp 1.dp depth borders
+    AppVisualTheme.CHROMO_CLASSIC_RED_BLUE,
+    AppVisualTheme.CHROMO_CRIMSON_ABYSS,
+    AppVisualTheme.CHROMO_SOLAR_ULTRAVIOLET,
+    AppVisualTheme.CHROMO_NEON_CYBER,
+    AppVisualTheme.CHROMO_BLOOD_AND_ICE,
+    AppVisualTheme.CHROMO_INFERNO_DEPTH,
+    AppVisualTheme.CHROMO_LASER_RUBY,
+    AppVisualTheme.CHROMO_PLASMA_GOLD,
+    AppVisualTheme.CHROMO_CORAL_TRENCH,
+    AppVisualTheme.CHROMO_INFRARED_VOID -> VisualThemeGeometry(
+        cardCorner = 10.dp,
+        subCardCorner = 8.dp,
+        chipCorner = 6.dp,
+        navPillCorner = 7.dp,
+        dialogCorner = 13.dp,
+        borderWidth = 1.dp
+    )
 }
 
 object ActiveVisualThemeState {
@@ -217,6 +253,9 @@ object ActiveVisualThemeState {
 
     val tactile: VisualThemeTactileSpec
         get() = currentTheme.tactileSpec()
+
+    val isChromostereopsis: Boolean
+        get() = currentTheme.isChromostereopsis()
 }
 
 val LocalAppVisualTheme = compositionLocalOf { AppVisualTheme.OLED_MINT_CHROME }
