@@ -113,8 +113,8 @@ data class ParsedBtcHtlcScript(
 object BitcoinCryptoEngine {
 
     const val MAX_BTC_SATS = 2_100_000_000_000_000L
+    const val RBF_SEQUENCE = 0xFFFFFFFDL
     private val MAINNET_HASH = Chain.Mainnet.chainHash
-    private const val RBF_SEQUENCE = 0xFFFFFFFDL
     private val HEX_64_REGEX = Regex("^[0-9a-f]{64}$")
 
     fun deriveMainnetAccounts(
@@ -145,6 +145,24 @@ object BitcoinCryptoEngine {
         }
     }
 
+    private fun decodeValidatedMainnetAccountXpub(
+        encodedAccountXpub: String,
+        addressType: BitcoinAddressType
+    ): DeterministicWallet.ExtendedPublicKey {
+        val (prefix, xpub) = DeterministicWallet.ExtendedPublicKey.decode(
+            encodedAccountXpub.trim(),
+            KeyPath(addressType.accountPath)
+        )
+        val allowedPrefixes = when (addressType) {
+            BitcoinAddressType.NATIVE_SEGWIT_BIP84 -> setOf(DeterministicWallet.zpub, DeterministicWallet.xpub)
+            BitcoinAddressType.NESTED_SEGWIT_BIP49 -> setOf(DeterministicWallet.ypub, DeterministicWallet.xpub)
+        }
+        require(prefix in allowedPrefixes) {
+            "Unsupported or non-Mainnet extended public key prefix for ${addressType.displayLabel}."
+        }
+        return xpub
+    }
+
     fun deriveAddressFromAccountXpub(
         encodedAccountXpub: String,
         addressType: BitcoinAddressType,
@@ -152,10 +170,7 @@ object BitcoinCryptoEngine {
         index: Int
     ): String {
         require(index >= 0) { "HD index must be non-negative" }
-        val (_, xpub) = DeterministicWallet.ExtendedPublicKey.decode(
-            encodedAccountXpub.trim(),
-            KeyPath(addressType.accountPath)
-        )
+        val xpub = decodeValidatedMainnetAccountXpub(encodedAccountXpub, addressType)
         val pub = xpub.derivePublicKey("${chainType.pathBranch}/$index").publicKey
         return when (addressType) {
             BitcoinAddressType.NATIVE_SEGWIT_BIP84 -> pub.p2wpkhAddress(MAINNET_HASH)
@@ -169,10 +184,8 @@ object BitcoinCryptoEngine {
         chainType: HdChainType,
         index: Int
     ): String {
-        val (_, xpub) = DeterministicWallet.ExtendedPublicKey.decode(
-            encodedAccountXpub.trim(),
-            KeyPath(addressType.accountPath)
-        )
+        require(index >= 0) { "HD index must be non-negative" }
+        val xpub = decodeValidatedMainnetAccountXpub(encodedAccountXpub, addressType)
         return xpub.derivePublicKey("${chainType.pathBranch}/$index").publicKey.value.toHex()
     }
 
@@ -237,10 +250,22 @@ object BitcoinCryptoEngine {
         passphrase: String?,
         inputs: List<BitcoinUtxoInputSpec>,
         outputs: List<BitcoinTxOutputSpec>,
-        lockTime: Long = 0L
+        lockTime: Long = 0L,
+        sequences: List<Long>? = null
     ): SignedBitcoinTransactionResult {
         require(inputs.isNotEmpty()) { "Bitcoin transaction requires at least one UTXO input" }
         require(outputs.isNotEmpty()) { "Bitcoin transaction requires at least one output" }
+        require(lockTime in 0L..0xFFFFFFFFL) { "Invalid Bitcoin lockTime ($lockTime)." }
+        if (sequences != null) {
+            require(sequences.size == inputs.size) {
+                "Bitcoin input sequences count (${sequences.size}) must match inputs count (${inputs.size})."
+            }
+            sequences.forEachIndexed { idx, seq ->
+                require(seq in 0L..0xFFFFFFFFL) {
+                    "Invalid Bitcoin input sequence ($seq) at index $idx."
+                }
+            }
+        }
 
         // P2-5: Validate unique outpoints, 64-hex txids, valid bounds, overflow-safe sums, and totalIn > totalOut
         // BEFORE touching the mnemonic or deriving any private keys.
@@ -303,7 +328,7 @@ object BitcoinCryptoEngine {
                 TxIn(
                     outPoint = OutPoint(TxId(normalizedInputTxids[idx]), spec.vout.toLong()),
                     signatureScript = ByteVector.empty,
-                    sequence = RBF_SEQUENCE
+                    sequence = sequences?.get(idx) ?: RBF_SEQUENCE
                 )
             }
             val txOuts = outputs.map { out ->
@@ -393,6 +418,8 @@ object BitcoinCryptoEngine {
         val hashBytes = NativeMintlayerCryptoEngine.hexToBytes(cleanHash).byteVector32()
         val spendPub = PublicKey.parse(NativeMintlayerCryptoEngine.hexToBytes(NativeMintlayerCryptoEngine.stripSingleHexPrefix(spendPubKeyHex)))
         val refundPub = PublicKey.parse(NativeMintlayerCryptoEngine.hexToBytes(NativeMintlayerCryptoEngine.stripSingleHexPrefix(refundPubKeyHex)))
+        require(spendPub.isValid()) { "Invalid HTLC spend public key (not a valid secp256k1 point)." }
+        require(refundPub.isValid()) { "Invalid HTLC refund public key (not a valid secp256k1 point)." }
 
         val csvPushElt: ScriptElt = if (refundCsvBlocks in 1..16) {
             Script.fromSimpleValue(refundCsvBlocks.toByte())
@@ -466,7 +493,16 @@ object BitcoinCryptoEngine {
             pos += 1
         } else if (csvOp in 1..4) {
             if (pos + 1 + csvOp > bytes.size) return null
-            if ((bytes[pos + csvOp].toInt() and 0x80) != 0) return null // negative CScriptNum invalid for CSV
+            val msb = bytes[pos + csvOp].toInt() and 0xFF
+            if ((msb and 0x80) != 0) return null // negative CScriptNum invalid for CSV
+            if (csvOp == 1) {
+                val b0 = bytes[pos + 1].toInt() and 0xFF
+                // BIP-62 MINIMALDATA: 0x00 and 1..16 MUST use OP_0 / OP_1..OP_16
+                if (b0 == 0x00 || b0 in 1..16) return null
+            } else if (msb == 0x00) {
+                // Redundant trailing 0x00 is non-minimal unless preceding byte has sign bit set
+                if ((bytes[pos + csvOp - 1].toInt() and 0x80) == 0) return null
+            }
             var v = 0L
             for (k in 0 until csvOp) {
                 v = v or ((bytes[pos + 1 + k].toLong() and 0xFFL) shl (8 * k))
@@ -490,13 +526,16 @@ object BitcoinCryptoEngine {
         val refundPrefix = bytes[pos + 3]
         if (refundPrefix != 0x02.toByte() && refundPrefix != 0x03.toByte()) return null
 
+        val spendPubBytes = bytes.copyOfRange(37, 70)
+        val refundPubBytes = bytes.copyOfRange(pos + 3, pos + 36)
+        val spendPub = runCatching { PublicKey.parse(spendPubBytes) }.getOrNull()?.takeIf { it.isValid() } ?: return null
+        val refundPub = runCatching { PublicKey.parse(refundPubBytes) }.getOrNull()?.takeIf { it.isValid() } ?: return null
+
         val secretHashHex = bytes.copyOfRange(3, 35).byteVector().toHex()
-        val spendPubHex = bytes.copyOfRange(37, 70).byteVector().toHex()
-        val refundPubHex = bytes.copyOfRange(pos + 3, pos + 36).byteVector().toHex()
         return ParsedBtcHtlcScript(
             secretHashHex = secretHashHex,
-            spendPubKeyHex = spendPubHex,
-            refundPubKeyHex = refundPubHex,
+            spendPubKeyHex = spendPub.value.toHex(),
+            refundPubKeyHex = refundPub.value.toHex(),
             refundCsvBlocks = csvBlocks
         )
     }
@@ -538,7 +577,7 @@ object BitcoinCryptoEngine {
         preferredChainType: HdChainType,
         preferredKeyIndex: Int,
         expectedPubKeyHex: String,
-        scanLimit: Int = 100
+        scanLimit: Int = 1_000
     ): Pair<HdChainType, Int>? {
         val targetLower = expectedPubKeyHex.trim().lowercase()
         if (preferredKeyIndex >= 0) {
@@ -564,11 +603,11 @@ object BitcoinCryptoEngine {
         preferredChainType: HdChainType,
         preferredKeyIndex: Int,
         expectedPubKeyHex: String,
-        scanLimit: Int = 100
+        scanLimit: Int = 1_000
     ): Pair<HdChainType, Int>? {
-        val (_, xpub) = DeterministicWallet.ExtendedPublicKey.decode(
-            encodedSegwitZpub.trim(),
-            KeyPath(BitcoinAddressType.NATIVE_SEGWIT_BIP84.accountPath)
+        val xpub = decodeValidatedMainnetAccountXpub(
+            encodedSegwitZpub,
+            BitcoinAddressType.NATIVE_SEGWIT_BIP84
         )
         return findMatchingBip84PublicKeyPath(
             segwitXpub = xpub,
@@ -584,7 +623,7 @@ object BitcoinCryptoEngine {
         preferredChainType: HdChainType,
         preferredKeyIndex: Int,
         expectedPubKeyHex: String,
-        scanLimit: Int = 100
+        scanLimit: Int = 1_000
     ): PrivateKey {
         val targetLower = expectedPubKeyHex.trim().lowercase()
         // P2-2: Scan watch-only account xpub first, then derive ONLY the single matched private key.

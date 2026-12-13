@@ -62,6 +62,7 @@ import com.example.data.local.DiscoveredVenueEntity
 import com.example.wallet.ApiV2WalletHdIndexerPort
 import com.example.wallet.BiometricAuthHelper
 import com.example.wallet.BitcoinEsploraClient
+import com.example.wallet.BitcoinEsploraPort
 import com.example.wallet.BitcoinUtxoInputSpec
 import com.example.wallet.BitcoinWalletSnapshot
 import com.example.wallet.BitcoinWalletSyncAndTxEngine
@@ -71,6 +72,8 @@ import com.example.wallet.BridgeSubmissionOutcome
 import com.example.wallet.BridgeTransferPersistenceStore
 import com.example.wallet.BroadcastBitcoinOutcome
 import com.example.wallet.DexAssetDescriptor
+import com.example.wallet.HtlcSwapChainLeg
+import com.example.wallet.HtlcSwapLifecycleStatus
 import com.example.wallet.HtlcSwapPersistenceStore
 import com.example.wallet.HtlcSwapRole
 import com.example.wallet.PendingOutpoint
@@ -460,16 +463,15 @@ class MintlayerSurveillanceViewModel internal constructor(
         apiV2Client = repository.apiV2Client,
         pendingSpentTracker = pendingSpentUtxoTracker
     )
-    private val bitcoinWalletEngine = if (httpClientOverride != null) {
-        BitcoinWalletSyncAndTxEngine(
-            esplora = BitcoinEsploraClient(httpClient = httpClientOverride),
-            pendingSpentTracker = pendingSpentUtxoTracker
-        )
+    private val bitcoinEsploraClient: BitcoinEsploraPort = if (httpClientOverride != null) {
+        BitcoinEsploraClient(httpClient = httpClientOverride)
     } else {
-        BitcoinWalletSyncAndTxEngine(
-            pendingSpentTracker = pendingSpentUtxoTracker
-        )
+        BitcoinEsploraClient()
     }
+    private val bitcoinWalletEngine = BitcoinWalletSyncAndTxEngine(
+        esplora = bitcoinEsploraClient,
+        pendingSpentTracker = pendingSpentUtxoTracker
+    )
     private val blockExplorerEngine = MobileBlockExplorerEngine(
         apiClient = repository.apiV2Client,
         historyEngine = walletTxHistoryEngine
@@ -1075,6 +1077,7 @@ class MintlayerSurveillanceViewModel internal constructor(
                 )
             }
             res.onSuccess { updated ->
+                lastBtcSyncMs = 0L
                 if (_nonCustodialVaultProfile.value?.accountId == updated.accountId) {
                     _nonCustodialVaultProfile.value = updated
                 }
@@ -2729,6 +2732,7 @@ class MintlayerSurveillanceViewModel internal constructor(
                     _walletAccounts.value = walletVaultManager.listAccounts()
                     _nonCustodialSnapshot.value = null
                     _bitcoinSnapshot.value = null
+                    lastBtcSyncMs = 0L
                     _nonCustodialTxHistory.value = emptyList()
                     if (_notificationPreferences.value.primaryWalletAddress.isBlank()) {
                         pendingAutoFocusImportedWallet = true
@@ -2771,6 +2775,7 @@ class MintlayerSurveillanceViewModel internal constructor(
         _walletAccounts.value = walletVaultManager.listAccounts()
         _nonCustodialSnapshot.value = null
         _bitcoinSnapshot.value = null
+        lastBtcSyncMs = 0L
         _nonCustodialTxHistory.value = emptyList()
         hydrateCachedWalletStateForAccount(switched.accountId)
         if (_notificationPreferences.value.primaryWalletAddress.isBlank()) {
@@ -2826,6 +2831,7 @@ class MintlayerSurveillanceViewModel internal constructor(
             _nonCustodialVaultProfile.value = nextActive
             _nonCustodialSnapshot.value = null
             _bitcoinSnapshot.value = null
+            lastBtcSyncMs = 0L
             _nonCustodialTxHistory.value = emptyList()
             refreshPoolPayoutsDestinationAccounts()
             if (nextActive != null) {
@@ -2946,20 +2952,22 @@ class MintlayerSurveillanceViewModel internal constructor(
                     val shouldSyncBtc = !fastPathOnly ||
                         _bitcoinSnapshot.value == null ||
                         System.currentTimeMillis() - lastBtcSyncMs >= 180_000L
-                    val btcDeferred = if (shouldSyncBtc) {
+                    val btcDeferred: kotlinx.coroutines.Deferred<Result<BitcoinWalletSnapshot>>? = if (shouldSyncBtc) {
                         activeProfile?.takeIf {
                             it.btcSegwitZpub.isNotBlank() && it.btcNestedSegwitYpub.isNotBlank()
                         }?.let { prof ->
-                            async {
+                            async<Result<BitcoinWalletSnapshot>> {
                                 try {
-                                    bitcoinWalletEngine.syncBitcoinWallet(
-                                        prof,
-                                        previousSnapshot = _bitcoinSnapshot.value
+                                    Result.success(
+                                        bitcoinWalletEngine.syncBitcoinWallet(
+                                            prof,
+                                            previousSnapshot = _bitcoinSnapshot.value
+                                        )
                                     )
                                 } catch (ce: kotlinx.coroutines.CancellationException) {
                                     throw ce
-                                } catch (_: Exception) {
-                                    null
+                                } catch (e: Exception) {
+                                    Result.failure<BitcoinWalletSnapshot>(e)
                                 }
                             }
                         }
@@ -3028,8 +3036,9 @@ class MintlayerSurveillanceViewModel internal constructor(
                                     snapshot = fastRes.snapshot,
                                     existingMempoolTxs = existingPending.filter { !it.isBitcoinTx }
                                 )
-                                val btcHistory = _bitcoinSnapshot.value?.transactions.orEmpty() +
-                                    existingPending.filter { it.isBitcoinTx }
+                                // F6.1: Preserve existing BTC history (confirmed + pending) rather than reading
+                                // _bitcoinSnapshot.value?.transactions (empty on cold-start cache load).
+                                val btcHistory = _nonCustodialTxHistory.value.filter { it.isBitcoinTx }
                                 val unifiedFast = WalletTransactionHistoryEngine.mergeAndSortRecords(
                                     primary = mlMergedFast,
                                     secondary = btcHistory
@@ -3161,10 +3170,14 @@ class MintlayerSurveillanceViewModel internal constructor(
                         }
                     } else null
 
-                    val btcSnap = btcDeferred?.await()
+                    val btcResult = btcDeferred?.await()
                     if (!isCurrentSyncStillValid()) return@supervisorScope
+                    val btcSnap = btcResult?.getOrNull()
+                    val btcSyncError = btcResult?.exceptionOrNull()
                     if (btcSnap != null) {
-                        lastBtcSyncMs = System.currentTimeMillis()
+                        if (!btcSnap.isPartialFallback) {
+                            lastBtcSyncMs = System.currentTimeMillis()
+                        }
                         _bitcoinSnapshot.value = btcSnap
                         NonCustodialSnapshotCacheStore.saveBtcSnapshot(getApplication(), cacheAccountKey, btcSnap)
                     }
@@ -3172,8 +3185,39 @@ class MintlayerSurveillanceViewModel internal constructor(
                     if (mlHistoryDeferred != null || btcSnap != null) {
                         val mlMergedHistory = mlHistoryDeferred?.await()
                             ?: _nonCustodialTxHistory.value.filter { !it.isBitcoinTx }
-                        val btcHistory = (btcSnap ?: _bitcoinSnapshot.value)?.transactions.orEmpty() +
-                            existingPending.filter { it.isBitcoinTx }
+                        // F6.1 & F6.2: When btcSnap == null or btcSnap.isPartialFallback, preserve existing BTC
+                        // history in _nonCustodialTxHistory (do NOT read _bitcoinSnapshot.value?.transactions
+                        // which is empty on cold-start cache load).
+                        // When btcSnap != null && !btcSnap.isPartialFallback, prune any pending BTC tx whose txId
+                        // is in btcSnap.transactions or whose inputs overlap an outpoint spent by btcSnap.transactions.
+                        val btcHistory = if (btcSnap == null || btcSnap.isPartialFallback) {
+                            _nonCustodialTxHistory.value.filter { it.isBitcoinTx }
+                        } else {
+                            val chainTxIdsLower = btcSnap.transactions.mapTo(HashSet(btcSnap.transactions.size)) {
+                                it.txId.trim().lowercase(Locale.US)
+                            }
+                            val chainSpentOutpoints = HashSet<String>()
+                            btcSnap.transactions.forEach { tx ->
+                                tx.inputs.forEach { inp ->
+                                    val srcId = inp.sourceTxId.trim().lowercase(Locale.US)
+                                    if (srcId.isNotBlank() && inp.sourceVout >= 0) {
+                                        chainSpentOutpoints.add(PendingOutpoint.canonicalOutpointKey(srcId, inp.sourceVout))
+                                    }
+                                }
+                            }
+                            val survivingPendingBtc = existingPending.filter { pending ->
+                                if (!pending.isBitcoinTx) return@filter false
+                                val pendingIdLower = pending.txId.trim().lowercase(Locale.US)
+                                if (pendingIdLower in chainTxIdsLower) return@filter false
+                                val conflictsWithChain = pending.inputs.any { inp ->
+                                    val srcId = inp.sourceTxId.trim().lowercase(Locale.US)
+                                    srcId.isNotBlank() && inp.sourceVout >= 0 &&
+                                        PendingOutpoint.canonicalOutpointKey(srcId, inp.sourceVout) in chainSpentOutpoints
+                                }
+                                !conflictsWithChain
+                            }
+                            btcSnap.transactions + survivingPendingBtc
+                        }
                         val unifiedHistory = WalletTransactionHistoryEngine.mergeAndSortRecords(
                             primary = mlMergedHistory,
                             secondary = btcHistory
@@ -3190,7 +3234,40 @@ class MintlayerSurveillanceViewModel internal constructor(
                                 if (id.isNotBlank()) add(id)
                             }
                         }
-                        htlcSwapPersistenceStore.reconcileWithConfirmedTxsResult(confirmedTxIds)
+                        // F5.3: Best-effort reconcile active BTC HTLC records (including external-destination
+                        // claim/refund/funding txids) without blocking or failing sync on transient errors.
+                        val extraConfirmedBtcTxIds = HashSet<String>()
+                        if ((btcSnap != null && !btcSnap.isPartialFallback) || needsDeepGapAudit) {
+                            val activeBtcSwaps = htlcSwapPersistenceStore.listActiveResult().getOrNull().orEmpty()
+                                .filter { it.chainLeg == HtlcSwapChainLeg.BITCOIN }
+                            val txIdsToProbe = buildSet {
+                                activeBtcSwaps.forEach { rec ->
+                                    if ((rec.status == HtlcSwapLifecycleStatus.CLAIM_BROADCAST_MEMPOOL ||
+                                            rec.status == HtlcSwapLifecycleStatus.REFUND_BROADCAST_MEMPOOL) &&
+                                        rec.settlementTxId.isNotBlank() &&
+                                        rec.settlementTxId.trim().lowercase(Locale.US) !in confirmedTxIds
+                                    ) {
+                                        add(rec.settlementTxId.trim().lowercase(Locale.US))
+                                    }
+                                    if ((rec.status == HtlcSwapLifecycleStatus.BROADCAST_MEMPOOL ||
+                                            rec.status == HtlcSwapLifecycleStatus.PREPARED_PRE_BROADCAST ||
+                                            rec.status == HtlcSwapLifecycleStatus.BROADCAST_FAILED) &&
+                                        rec.fundingTxId.isNotBlank() &&
+                                        rec.fundingTxId.trim().lowercase(Locale.US) !in confirmedTxIds
+                                    ) {
+                                        add(rec.fundingTxId.trim().lowercase(Locale.US))
+                                    }
+                                }
+                            }
+                            txIdsToProbe.take(10).forEach { txid ->
+                                runCatching {
+                                    val txJson = bitcoinEsploraClient.fetchTxJsonResult(txid).getOrNull()
+                                    val confirmed = txJson?.optJSONObject("status")?.optBoolean("confirmed", false) == true
+                                    if (confirmed) extraConfirmedBtcTxIds.add(txid)
+                                }
+                            }
+                        }
+                        htlcSwapPersistenceStore.reconcileWithConfirmedTxsResult(confirmedTxIds + extraConfirmedBtcTxIds)
                             .onSuccess { updatedSwaps ->
                                 _persistedHtlcSwaps.value = updatedSwaps
                                 _htlcRecoveryStorageError.value = null
@@ -3206,6 +3283,13 @@ class MintlayerSurveillanceViewModel internal constructor(
                     val btcSummary = (btcSnap ?: _bitcoinSnapshot.value)
                         ?.let { " • BTC ${BitcoinWalletSyncAndTxEngine.formatBtc(it.totalSats)}" }
                         .orEmpty()
+                    val btcWarningSuffix = when {
+                        btcSyncError != null && (btcSnap ?: _bitcoinSnapshot.value) == null ->
+                            " • BTC sync warning: ${btcSyncError.message ?: "Esplora unreachable"}"
+                        btcSnap?.isPartialFallback == true ->
+                            " • BTC sync warning: Esplora temporarily unreachable (showing cached BTC balance)"
+                        else -> ""
+                    }
                     val txCount = _nonCustodialTxHistory.value.size
 
                     val truncSuffix = if (finalSnap.hasTruncatedApiListing) " • API capped at 1,000 items" else ""
@@ -3213,19 +3297,19 @@ class MintlayerSurveillanceViewModel internal constructor(
                         val backoffMs = listOf(3_000L, 7_000L, 14_000L)[autoRetryAttempt]
                         scheduleNextRetryDelayMs = backoffMs
                         _nonCustodialStatusMessage.value =
-                            "Synced ${finalSnap.derivedAddresses.count { it.isUsed }} ML HD addrs$btcSummary • Finishing remaining gap in ${backoffMs / 1_000L}s…$truncSuffix"
+                            "Synced ${finalSnap.derivedAddresses.count { it.isUsed }} ML HD addrs$btcSummary$btcWarningSuffix • Finishing remaining gap in ${backoffMs / 1_000L}s…$truncSuffix"
                     } else if (emittedFastSnap == null && !needsDeepGapAudit) {
                         _nonCustodialStatusMessage.value = if (finalSnap.chainTipHeight > 0L) {
-                            "Sync paused — showing cached block #${finalSnap.chainTipHeight}$btcSummary$truncSuffix"
+                            "Sync paused — showing cached block #${finalSnap.chainTipHeight}$btcSummary$btcWarningSuffix$truncSuffix"
                         } else {
-                            "Sync paused — showing cached balances$btcSummary$truncSuffix"
+                            "Sync paused — showing cached balances$btcSummary$btcWarningSuffix$truncSuffix"
                         }
                     } else if (finalSnap.chainTipHeight > 0L && !needsDeepGapAudit) {
                         _nonCustodialStatusMessage.value =
-                            "Live block #${finalSnap.chainTipHeight}$btcSummary • $txCount txs$truncSuffix"
+                            "Live block #${finalSnap.chainTipHeight}$btcSummary$btcWarningSuffix • $txCount txs$truncSuffix"
                     } else {
                         _nonCustodialStatusMessage.value =
-                            "Synced ${finalSnap.derivedAddresses.count { it.isUsed }} ML HD addrs$btcSummary • $txCount txs$truncSuffix"
+                            "Synced ${finalSnap.derivedAddresses.count { it.isUsed }} ML HD addrs$btcSummary$btcWarningSuffix • $txCount txs$truncSuffix"
                     }
 
                     // Auto-focus imported wallet in the lower tracker card after HD scan completes (zero contention)
@@ -3419,6 +3503,7 @@ class MintlayerSurveillanceViewModel internal constructor(
             _walletAccounts.value = emptyList()
             _nonCustodialSnapshot.value = null
             _bitcoinSnapshot.value = null
+            lastBtcSyncMs = 0L
             _nonCustodialTxHistory.value = emptyList()
             _nonCustodialStatusMessage.value = retainedRecoveryStatus
             refreshPoolPayoutsDestinationAccounts(statusOverride = null)
@@ -3437,6 +3522,22 @@ class MintlayerSurveillanceViewModel internal constructor(
         feeRateSatPerVb: Int,
         onResult: (Result<PreparedBitcoinSendPlan>) -> Unit
     ) {
+        prepareBitcoinSend(
+            recipientAddress = recipientAddress,
+            amountSats = amountSats,
+            feeRateSatPerVb = feeRateSatPerVb,
+            allowHighFeeOverride = false,
+            onResult = onResult
+        )
+    }
+
+    fun prepareBitcoinSend(
+        recipientAddress: String,
+        amountSats: Long,
+        feeRateSatPerVb: Int,
+        allowHighFeeOverride: Boolean,
+        onResult: (Result<PreparedBitcoinSendPlan>) -> Unit
+    ) {
         val snap = _bitcoinSnapshot.value
         if (snap == null) {
             onResult(Result.failure(IllegalStateException("Sync your Bitcoin HD wallet before sending.")))
@@ -3445,9 +3546,208 @@ class MintlayerSurveillanceViewModel internal constructor(
         val activeAccountId = walletVaultManager.getActiveAccountId().orEmpty()
         viewModelScope.launch {
             val res = withContext(Dispatchers.Default) {
-                bitcoinWalletEngine.prepareBtcSend(snap, recipientAddress, amountSats, feeRateSatPerVb)
+                bitcoinWalletEngine.prepareBtcSend(
+                    snapshot = snap,
+                    recipientAddress = recipientAddress,
+                    amountSats = amountSats,
+                    feeRateSatPerVb = feeRateSatPerVb,
+                    accountId = activeAccountId,
+                    allowHighFeeOverride = allowHighFeeOverride
+                )
             }.map { it.copy(accountId = activeAccountId) }
             onResult(res)
+        }
+    }
+
+    fun prepareBitcoinSendMax(
+        recipientAddress: String,
+        feeRateSatPerVb: Int,
+        allowHighFeeOverride: Boolean = false
+    ): Result<PreparedBitcoinSendPlan> {
+        val snap = _bitcoinSnapshot.value
+            ?: return Result.failure(IllegalStateException("Sync your Bitcoin HD wallet before sending."))
+        val activeAccountId = walletVaultManager.getActiveAccountId().orEmpty()
+        return bitcoinWalletEngine.prepareBtcSendMax(
+            snapshot = snap,
+            recipientAddress = recipientAddress,
+            feeRateSatPerVb = feeRateSatPerVb,
+            accountId = activeAccountId,
+            allowHighFeeOverride = allowHighFeeOverride
+        ).map { it.copy(accountId = activeAccountId) }
+    }
+
+    fun prepareBitcoinSendMax(
+        recipientAddress: String,
+        feeRateSatPerVb: Int,
+        allowHighFeeOverride: Boolean = false,
+        onResult: (Result<PreparedBitcoinSendPlan>) -> Unit
+    ) {
+        val snap = _bitcoinSnapshot.value
+        if (snap == null) {
+            onResult(Result.failure(IllegalStateException("Sync your Bitcoin HD wallet before sending.")))
+            return
+        }
+        val activeAccountId = walletVaultManager.getActiveAccountId().orEmpty()
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.Default) {
+                bitcoinWalletEngine.prepareBtcSendMax(
+                    snapshot = snap,
+                    recipientAddress = recipientAddress,
+                    feeRateSatPerVb = feeRateSatPerVb,
+                    accountId = activeAccountId,
+                    allowHighFeeOverride = allowHighFeeOverride
+                )
+            }.map { it.copy(accountId = activeAccountId) }
+            onResult(res)
+        }
+    }
+
+    fun prepareBitcoinRbfBump(
+        originalTx: TransactionDetailRecord,
+        newFeeRateSatPerVb: Int,
+        allowHighFeeOverride: Boolean = false
+    ): Result<PreparedBitcoinSendPlan> {
+        val snap = _bitcoinSnapshot.value
+            ?: return Result.failure(IllegalStateException("Sync your Bitcoin HD wallet before RBF fee bumping."))
+        val activeAccountId = walletVaultManager.getActiveAccountId().orEmpty()
+        return bitcoinWalletEngine.prepareBtcRbfBump(
+            snapshot = snap,
+            originalTx = originalTx,
+            newFeeRateSatPerVb = newFeeRateSatPerVb,
+            accountId = activeAccountId,
+            allowHighFeeOverride = allowHighFeeOverride
+        ).map { it.copy(accountId = activeAccountId) }
+    }
+
+    fun prepareBitcoinRbfBump(
+        originalTx: TransactionDetailRecord,
+        newFeeRateSatPerVb: Double,
+        allowHighFeeOverride: Boolean = false
+    ): Result<PreparedBitcoinSendPlan> {
+        if (!newFeeRateSatPerVb.isFinite() || newFeeRateSatPerVb <= 0.0) {
+            return Result.failure(IllegalArgumentException("Enter a valid replacement fee rate (sat/vB)."))
+        }
+        val origRate = originalTx.btcRbfMeta?.feeRateSatPerVb ?: 0.0
+        if (origRate > 0.0 && newFeeRateSatPerVb <= origRate) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Replacement fee rate (${String.format(Locale.US, "%.2f", newFeeRateSatPerVb)} sat/vB) " +
+                        "must exceed original fee rate (${String.format(Locale.US, "%.2f", origRate)} sat/vB)."
+                )
+            )
+        }
+        val intRate = kotlin.math.ceil(newFeeRateSatPerVb).toInt().coerceAtLeast(1)
+        return prepareBitcoinRbfBump(
+            originalTx = originalTx,
+            newFeeRateSatPerVb = intRate,
+            allowHighFeeOverride = allowHighFeeOverride
+        )
+    }
+
+    fun prepareBitcoinRbfBump(
+        originalTx: TransactionDetailRecord,
+        newFeeRateSatPerVb: Int,
+        allowHighFeeOverride: Boolean = false,
+        onResult: (Result<PreparedBitcoinSendPlan>) -> Unit
+    ) {
+        val snap = _bitcoinSnapshot.value
+        if (snap == null) {
+            onResult(Result.failure(IllegalStateException("Sync your Bitcoin HD wallet before RBF fee bumping.")))
+            return
+        }
+        val activeAccountId = walletVaultManager.getActiveAccountId().orEmpty()
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.Default) {
+                bitcoinWalletEngine.prepareBtcRbfBump(
+                    snapshot = snap,
+                    originalTx = originalTx,
+                    newFeeRateSatPerVb = newFeeRateSatPerVb,
+                    accountId = activeAccountId,
+                    allowHighFeeOverride = allowHighFeeOverride
+                )
+            }.map { it.copy(accountId = activeAccountId) }
+            onResult(res)
+        }
+    }
+
+    fun signAndBroadcastBitcoinRbfBump(
+        plan: PreparedBitcoinSendPlan,
+        unlockedCipher: Cipher? = null,
+        onOutcome: ((Result<BroadcastBitcoinOutcome>) -> Unit)? = null
+    ) {
+        launchSingleFlightTx(
+            onBusy = {
+                onOutcome?.invoke(Result.failure(IllegalStateException("Another transaction broadcast is already in progress.")))
+            }
+        ) {
+            verifyPinnedMainAccount(plan.accountId).onFailure { err ->
+                _nonCustodialStatusMessage.value = err.message
+                onOutcome?.invoke(Result.failure(err))
+                return@launchSingleFlightTx
+            }
+            val res = bitcoinWalletEngine.signAndBroadcastBtcRbfBump(
+                vaultManager = walletVaultManager,
+                plan = plan,
+                persistenceStore = htlcSwapPersistenceStore,
+                unlockedCipher = unlockedCipher
+            )
+            refreshPersistedHtlcSwapsFromStore()
+            res.onSuccess { outcome ->
+                val cleanAccountId = plan.accountId.trim()
+                    .ifBlank { walletVaultManager.getActiveAccountId().orEmpty() }
+                    .ifBlank { NonCustodialVaultProfile.DEFAULT_VAULT_ACCOUNT_ID }
+                val replacedLower = (outcome.replacedTxId ?: plan.replacedTxId)?.trim()?.lowercase(Locale.US).orEmpty()
+
+                // Adjust snapshot UTXOs/delta cleanly without double-deducting origInputs that were already spent:
+                // 1) Remove any unconfirmed change UTXO belonging to replacedLower (now invalidated).
+                // 2) Apply applyPendingSpentBtcFilter so ONLY newly added inputs (still in spendableUtxos) are evicted & deducted.
+                // 3) If replacedLower was already reflected in snapshot.transactions (Esplora-synced), deduct only extra fee delta.
+                _bitcoinSnapshot.value?.let { current ->
+                    val replacedInSnapshotTxs = replacedLower.isNotBlank() &&
+                        current.transactions.any { it.txId.trim().lowercase(Locale.US) == replacedLower }
+                    val withoutReplacedUtxos = if (replacedLower.isNotBlank()) {
+                        current.copy(
+                            spendableUtxos = current.spendableUtxos.filterNot {
+                                it.txid.trim().lowercase(Locale.US) == replacedLower
+                            }
+                        )
+                    } else {
+                        current
+                    }
+                    val afterNewInputs = applyPendingSpentBtcFilter(cleanAccountId, withoutReplacedUtxos)
+                    val extraFeeSats = if (replacedInSnapshotTxs) {
+                        (plan.feeSats - plan.originalFeeSats).coerceAtLeast(0L)
+                    } else {
+                        0L
+                    }
+                    _bitcoinSnapshot.value = if (extraFeeSats > 0L) {
+                        afterNewInputs.copy(unconfirmedDeltaSats = afterNewInputs.unconfirmedDeltaSats - extraFeeSats)
+                    } else {
+                        afterNewInputs
+                    }
+                }
+
+                val remainingHistory = if (replacedLower.isNotBlank()) {
+                    _nonCustodialTxHistory.value.filterNot {
+                        it.txId.trim().lowercase(Locale.US) == replacedLower
+                    }
+                } else {
+                    _nonCustodialTxHistory.value
+                }
+                _nonCustodialTxHistory.value = WalletTransactionHistoryEngine.mergeAndSortRecords(
+                    primary = listOf(outcome.optimisticRecord),
+                    secondary = remainingHistory
+                )
+                _nonCustodialStatusMessage.value = "Broadcast RBF BTC replacement ${outcome.txid.take(12)}… to Bitcoin mempool"
+                onOutcome?.invoke(Result.success(outcome))
+                viewModelScope.launch {
+                    delay(4_000L)
+                    syncNonCustodialWalletNow()
+                }
+            }.onFailure { err ->
+                _nonCustodialStatusMessage.value = err.message ?: "Bitcoin RBF fee bump failed."
+                onOutcome?.invoke(Result.failure(err))
+            }
         }
     }
 

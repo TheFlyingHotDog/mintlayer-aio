@@ -72,6 +72,10 @@ interface BitcoinEsploraPort {
         } catch (e: Exception) {
             Result.failure(e)
         }
+    suspend fun fetchTxJsonResult(txid: String): Result<JSONObject> =
+        Result.failure(UnsupportedOperationException("Not implemented"))
+    suspend fun fetchTxOutspendResult(txid: String, vout: Int): Result<Boolean> =
+        Result.failure(UnsupportedOperationException("Not implemented"))
     suspend fun fetchRecommendedFees(): BitcoinFeeRecommendations
     suspend fun fetchChainTipHeight(): Long?
     suspend fun fetchBtcSpotPriceUsd(): Double?
@@ -163,14 +167,14 @@ class BitcoinEsploraClient(
         val body = getTextWithFallbackSegments("address", cleanAddress) ?: return@withContext null
         runCatching {
             val obj = JSONObject(body)
-            val chain = obj.optJSONObject("chain_stats")
-            val mempool = obj.optJSONObject("mempool_stats")
+            val chain = obj.optJSONObject("chain_stats") ?: return@withContext null
+            val mempool = obj.optJSONObject("mempool_stats") ?: return@withContext null
             val confirmedFunded = parseBoundedSats(chain, "funded_txo_sum") ?: return@withContext null
             val confirmedSpent = parseBoundedSats(chain, "spent_txo_sum") ?: return@withContext null
-            val confirmedTxCount = chain?.optInt("tx_count", 0) ?: 0
+            val confirmedTxCount = chain.optInt("tx_count", 0)
             val mempoolFunded = parseBoundedSats(mempool, "funded_txo_sum") ?: return@withContext null
             val mempoolSpent = parseBoundedSats(mempool, "spent_txo_sum") ?: return@withContext null
-            val mempoolTxCount = mempool?.optInt("tx_count", 0) ?: 0
+            val mempoolTxCount = mempool.optInt("tx_count", 0)
             if (confirmedTxCount < 0 || mempoolTxCount < 0) return@withContext null
             // Verify sums cannot overflow Long/Int
             Math.addExact(confirmedTxCount, mempoolTxCount)
@@ -236,14 +240,105 @@ class BitcoinEsploraClient(
 
     override suspend fun fetchAddressTxsResult(address: String): Result<JSONArray> = withContext(Dispatchers.IO) {
         val cleanAddress = address.trim()
-        val body = getTextWithFallbackSegments("address", cleanAddress, "txs")
+        if (cleanAddress.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("Bitcoin address cannot be blank."))
+        }
+        val firstBody = getTextWithFallbackSegments("address", cleanAddress, "txs")
             ?: return@withContext Result.failure(IOException("Bitcoin Esplora failed to fetch transactions for $cleanAddress"))
         try {
-            Result.success(JSONArray(body))
+            val merged = JSONArray()
+            val seenTxids = HashSet<String>()
+            val seenCursors = HashSet<String>()
+
+            fun processPage(pageArr: JSONArray): Pair<Int, String?> {
+                var confirmedInPage = 0
+                var lastConfirmedTxid: String? = null
+                for (i in 0 until pageArr.length()) {
+                    val txObj = pageArr.optJSONObject(i) ?: continue
+                    val txid = txObj.optString("txid", "").trim().lowercase(Locale.US)
+                    if (txid.isNotBlank()) {
+                        if (seenTxids.add(txid)) {
+                            merged.put(txObj)
+                        }
+                    } else {
+                        merged.put(txObj)
+                    }
+                    val isConfirmed = txObj.optJSONObject("status")?.optBoolean("confirmed", false) == true
+                    if (isConfirmed && txid.isNotBlank()) {
+                        confirmedInPage++
+                        lastConfirmedTxid = txid
+                    }
+                }
+                return confirmedInPage to lastConfirmedTxid
+            }
+
+            var (confirmedInPage, lastConfirmedTxid) = processPage(JSONArray(firstBody))
+            var pageCount = 1
+            while (pageCount < MAX_TX_PAGES &&
+                confirmedInPage >= ESPLORA_CONFIRMED_PAGE_SIZE &&
+                lastConfirmedTxid != null &&
+                seenCursors.add(lastConfirmedTxid)
+            ) {
+                val nextBody = getTextWithFallbackSegments(
+                    "address",
+                    cleanAddress,
+                    "txs",
+                    "chain",
+                    lastConfirmedTxid
+                ) ?: return@withContext Result.failure(
+                    IOException("Bitcoin Esplora failed to fetch transactions page ${pageCount + 1} for $cleanAddress")
+                )
+                val nextArr = JSONArray(nextBody)
+                if (nextArr.length() == 0) break
+                val (pageConfirmed, nextCursor) = processPage(nextArr)
+                confirmedInPage = pageConfirmed
+                lastConfirmedTxid = nextCursor
+                pageCount++
+            }
+            Result.success(merged)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
             Result.failure(IOException("Invalid Bitcoin Esplora tx history JSON response", e))
+        }
+    }
+
+    override suspend fun fetchTxJsonResult(txid: String): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val cleanTxid = txid.trim().removePrefix("0x").removePrefix("0X").lowercase(Locale.US)
+        if (!HEX_64_REGEX.matches(cleanTxid)) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid Bitcoin txid (expected 64 hex chars)."))
+        }
+        val body = getTextWithFallbackSegments("tx", cleanTxid)
+            ?: return@withContext Result.failure(IOException("Bitcoin Esplora failed to fetch transaction $cleanTxid"))
+        try {
+            Result.success(JSONObject(body))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(IOException("Invalid Bitcoin Esplora tx JSON response for $cleanTxid", e))
+        }
+    }
+
+    override suspend fun fetchTxOutspendResult(txid: String, vout: Int): Result<Boolean> = withContext(Dispatchers.IO) {
+        val cleanTxid = txid.trim().removePrefix("0x").removePrefix("0X").lowercase(Locale.US)
+        if (!HEX_64_REGEX.matches(cleanTxid)) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid Bitcoin txid (expected 64 hex chars)."))
+        }
+        if (vout < 0) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid Bitcoin vout ($vout)."))
+        }
+        val body = getTextWithFallbackSegments("tx", cleanTxid, "outspend", vout.toString())
+            ?: return@withContext Result.failure(IOException("Bitcoin Esplora failed to fetch outspend for $cleanTxid:$vout"))
+        try {
+            val obj = JSONObject(body)
+            if (!obj.has("spent") || obj.isNull("spent")) {
+                return@withContext Result.failure(IOException("Missing 'spent' field in outspend response for $cleanTxid:$vout"))
+            }
+            Result.success(obj.getBoolean("spent"))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(IOException("Invalid Bitcoin Esplora outspend JSON response for $cleanTxid:$vout", e))
         }
     }
 
@@ -294,6 +389,8 @@ class BitcoinEsploraClient(
             val halfHour = parseBoundedFeeSatPerVb(obj, "3")
             val hour = parseBoundedFeeSatPerVb(obj, "6")
             val economy = parseBoundedFeeSatPerVb(obj, "24")
+                ?: parseBoundedFeeSatPerVb(obj, "20")
+                ?: parseBoundedFeeSatPerVb(obj, "12")
             val minimum = parseBoundedFeeSatPerVb(obj, "144")
             if (fastest != null || halfHour != null || hour != null) {
                 BitcoinFeeRecommendations(
@@ -317,16 +414,24 @@ class BitcoinEsploraClient(
     }
 
     override suspend fun fetchBtcSpotPriceUsd(): Double? = withContext(Dispatchers.IO) {
-        val body = getTextWithRetry("$root/v1/prices") ?: return@withContext null
-        try {
-            val obj = JSONObject(body)
-            val usd = obj.optDouble("USD", Double.NaN)
-            usd.takeIf { it.isFinite() && it > 100.0 && it < 10_000_000.0 }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Exception) {
-            null
+        fun parseUsd(rawBody: String?): Double? {
+            if (rawBody.isNullOrBlank()) return null
+            return try {
+                val obj = JSONObject(rawBody)
+                val usd = obj.optDouble("USD", Double.NaN)
+                usd.takeIf { it.isFinite() && it > 100.0 && it < 10_000_000.0 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                null
+            }
         }
+        val primaryUsd = parseUsd(getTextWithRetry("$root/v1/prices"))
+        if (primaryUsd != null) return@withContext primaryUsd
+        if (root.contains("blockstream.info", ignoreCase = true)) {
+            return@withContext parseUsd(getTextWithRetry("$DEFAULT_MEMPOOL_API_BASE/v1/prices"))
+        }
+        null
     }
 
     override suspend fun broadcastRawTx(rawTxHex: String): Result<String> = withContext(Dispatchers.IO) {
@@ -487,5 +592,7 @@ class BitcoinEsploraClient(
         private const val MAX_ESPLORA_RESPONSE_BYTES = 2 * 1024 * 1024
         private const val MAX_BROADCAST_RESPONSE_BYTES = 256 * 1024
         private const val MAX_FEE_SAT_PER_VB = 10_000
+        private const val MAX_TX_PAGES = 4
+        private const val ESPLORA_CONFIRMED_PAGE_SIZE = 25
     }
 }

@@ -3,6 +3,7 @@ package com.example.ui.dialogs
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CurrencyBitcoin
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.LockClock
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -53,9 +55,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -111,6 +115,8 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 import java.util.Locale
 import javax.crypto.Cipher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private val BitcoinOrange = Color(0xFFF7931A)
 
@@ -147,9 +153,21 @@ fun BitcoinReceiveBottomSheet(
 
     val activeAddress = if (selectedType == BitcoinAddressType.NATIVE_SEGWIT_BIP84) segwitAddress else nestedSegwitAddress
     val activePath = if (selectedType == BitcoinAddressType.NATIVE_SEGWIT_BIP84) segwitPath else nestedSegwitPath
-    val qrBitmap = remember(activeAddress) {
-        if (activeAddress.isNotBlank()) renderBtcQrBitmap("bitcoin:$activeAddress") else null
+    val qrState by produceState<Pair<String, Bitmap?>?>(
+        initialValue = null,
+        key1 = activeAddress
+    ) {
+        value = if (activeAddress.isBlank()) {
+            activeAddress to null
+        } else {
+            val bmp = withContext(Dispatchers.Default) {
+                renderBtcQrBitmap("bitcoin:$activeAddress")
+            }
+            activeAddress to bmp
+        }
     }
+    val isQrLoading = activeAddress.isNotBlank() && qrState?.first != activeAddress
+    val qrBitmap = if (qrState?.first == activeAddress) qrState?.second else null
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -188,7 +206,7 @@ fun BitcoinReceiveBottomSheet(
                 }
             }
 
-            // SegWit (bc1q) vs Taproot (bc1p) toggle
+            // Native SegWit (bc1q) vs Nested SegWit (3...) toggle
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 BitcoinAddressType.entries.forEach { type ->
                     val active = selectedType == type
@@ -215,7 +233,18 @@ fun BitcoinReceiveBottomSheet(
                 }
             }
 
-            if (qrBitmap != null) {
+            if (isQrLoading) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(234.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(SurfaceElevated)
+                        .testTag("btc_receive_qr_loading")
+                ) {
+                    CircularProgressIndicator(color = BitcoinOrange)
+                }
+            } else if (qrBitmap != null) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
@@ -233,7 +262,7 @@ fun BitcoinReceiveBottomSheet(
             Surface(
                 color = ObsidianBackground,
                 shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, BitcoinOrange.copy(alpha = 0.6f)),
+                border = BorderStroke(1.dp, (if (activeAddress.isBlank()) FieryRed else BitcoinOrange).copy(alpha = 0.6f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -245,8 +274,8 @@ fun BitcoinReceiveBottomSheet(
                         fontSize = 12.sp
                     )
                     Text(
-                        text = activeAddress,
-                        color = TextPrimary,
+                        text = activeAddress.ifBlank { "Bitcoin wallet not yet activated for this vault." },
+                        color = if (activeAddress.isBlank()) FieryRed else TextPrimary,
                         fontFamily = RobotoMonoFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
@@ -255,21 +284,58 @@ fun BitcoinReceiveBottomSheet(
                 }
             }
 
-            Button(
-                onClick = {
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cm?.setPrimaryClip(ClipData.newPlainText("Bitcoin Address", activeAddress))
-                    Toast.makeText(context, "Copied ${selectedType.shortBadge} address", Toast.LENGTH_SHORT).show()
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = BitcoinOrange, contentColor = ObsidianBackground),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("btc_copy_address_btn")
-            ) {
-                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("COPY BITCOIN ADDRESS", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    enabled = activeAddress.isNotBlank(),
+                    onClick = {
+                        if (activeAddress.isBlank()) return@Button
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("Bitcoin Address", activeAddress))
+                        Toast.makeText(context, "Copied ${selectedType.shortBadge} address", Toast.LENGTH_SHORT).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BitcoinOrange, contentColor = ObsidianBackground),
+                    modifier = Modifier
+                        .weight(1.2f)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("btc_copy_address_btn")
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("COPY ADDRESS", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    enabled = activeAddress.isNotBlank(),
+                    onClick = {
+                        if (activeAddress.isBlank()) return@OutlinedButton
+                        runCatching {
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, activeAddress)
+                            }
+                            context.startActivity(Intent.createChooser(shareIntent, "Share Bitcoin Address"))
+                        }
+                    },
+                    border = BorderStroke(1.dp, if (activeAddress.isNotBlank()) BitcoinOrange else BorderSubtle),
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("btc_share_address_btn")
+                ) {
+                    Icon(
+                        Icons.Default.Share,
+                        contentDescription = null,
+                        tint = if (activeAddress.isNotBlank()) BitcoinOrange else TextMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        "SHARE",
+                        color = if (activeAddress.isNotBlank()) BitcoinOrange else TextMuted,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 12.sp
+                    )
+                }
             }
         }
     }
@@ -304,6 +370,23 @@ fun BitcoinSendBottomSheet(
             unlockedCipher: Cipher?,
             onResult: (Result<BroadcastBitcoinOutcome>) -> Unit
         ) -> Unit
+    )? = null,
+    onPrepareSendWithOverride: (
+        (
+            recipient: String,
+            amountSats: Long,
+            feeRateSatPerVb: Int,
+            allowHighFeeOverride: Boolean,
+            onResult: (Result<PreparedBitcoinSendPlan>) -> Unit
+        ) -> Unit
+    )? = null,
+    onPrepareSendMax: (
+        (
+            recipient: String,
+            feeRateSatPerVb: Int,
+            allowHighFeeOverride: Boolean,
+            onResult: (Result<PreparedBitcoinSendPlan>) -> Unit
+        ) -> Unit
     )? = null
 ) {
     val context = LocalContext.current
@@ -314,11 +397,28 @@ fun BitcoinSendBottomSheet(
     var selectedFeeRate by remember { mutableIntStateOf(fees.halfHourFeeSatPerVb) }
     var selectedFeeTierKey by remember { mutableStateOf("medium") }
     var isCustomFeeMode by remember { mutableStateOf(false) }
+    var hasUserEditedCustomFee by remember { mutableStateOf(false) }
     var customFeeInput by remember { mutableStateOf(fees.halfHourFeeSatPerVb.toString()) }
     var isWorking by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var pendingHighFeeOverrideRequest by remember { mutableStateOf<Triple<String, Long, Int>?>(null) }
+    var highFeeOverrideReason by remember { mutableStateOf<String?>(null) }
     var preparedPlan by remember { mutableStateOf<PreparedBitcoinSendPlan?>(null) }
     var broadcastOutcome by remember { mutableStateOf<BroadcastBitcoinOutcome?>(null) }
+
+    LaunchedEffect(fees, selectedFeeTierKey, isCustomFeeMode) {
+        if (!isCustomFeeMode) {
+            val tierRate = when (selectedFeeTierKey) {
+                "slow" -> fees.hourFeeSatPerVb
+                "fast" -> fees.fastestFeeSatPerVb
+                else -> fees.halfHourFeeSatPerVb
+            }
+            selectedFeeRate = tierRate
+            if (!hasUserEditedCustomFee) {
+                customFeeInput = tierRate.toString()
+            }
+        }
+    }
 
     BackHandler { if (!isWorking) onDismiss() }
     SecureScreenEffect(enabled = true)
@@ -398,7 +498,8 @@ fun BitcoinSendBottomSheet(
                     stepKey = plan,
                     cooldownMs = AccidentalTapGuardDefaults.DEFAULT_TRANSITION_ARM_COOLDOWN_MS
                 )
-                val isHighFee = plan.feeRateSatPerVb > 100 ||
+                val isHighFee = plan.highFeeWarning != null ||
+                    plan.feeRateSatPerVb > 100 ||
                     (plan.amountSats > 0L && plan.feeSats * 20L >= plan.amountSats)
                 Surface(
                     color = ObsidianBackground,
@@ -445,7 +546,8 @@ fun BitcoinSendBottomSheet(
                                     .testTag("btc_send_high_fee_warning")
                             ) {
                                 Text(
-                                    text = "HIGH FEE WARNING: Fee is ${plan.feeRateSatPerVb} sat/vB (${String.format(Locale.US, "%,d", plan.feeSats)} sats). Double-check the fee rate before holding to sign.",
+                                    text = plan.highFeeWarning
+                                        ?: "HIGH FEE WARNING: Fee is ${plan.feeRateSatPerVb} sat/vB (${String.format(Locale.US, "%,d", plan.feeSats)} sats). Double-check the fee rate before holding to sign.",
                                     color = FieryRed,
                                     fontFamily = RobotoMonoFontFamily,
                                     fontWeight = FontWeight.Bold,
@@ -528,7 +630,11 @@ fun BitcoinSendBottomSheet(
 
                 OutlinedTextField(
                     value = recipientInput,
-                    onValueChange = { recipientInput = it },
+                    onValueChange = {
+                        recipientInput = it
+                        pendingHighFeeOverrideRequest = null
+                        highFeeOverrideReason = null
+                    },
                     enabled = !isWorking,
                     label = { Text("Recipient Bitcoin Address (bc1q..., bc1p..., 3..., 1...)", color = TextSecondary, fontSize = 12.sp) },
                     singleLine = true,
@@ -542,24 +648,150 @@ fun BitcoinSendBottomSheet(
                     modifier = Modifier.fillMaxWidth().testTag("btc_send_recipient_input")
                 )
 
-                OutlinedTextField(
-                    value = amountBtcInput,
-                    onValueChange = { amountBtcInput = it },
-                    enabled = !isWorking,
-                    label = { Text("Amount (BTC)", color = TextSecondary, fontSize = 12.sp) },
-                    singleLine = true,
-                    textStyle = TextStyle(color = TextPrimary, fontFamily = RobotoMonoFontFamily, fontSize = 13.sp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = BitcoinOrange,
-                        unfocusedBorderColor = BorderSubtle,
-                        focusedContainerColor = ObsidianBackground,
-                        unfocusedContainerColor = ObsidianBackground
-                    ),
-                    modifier = Modifier.fillMaxWidth().testTag("btc_send_amount_input")
-                )
+                val trimmedRecipient = recipientInput.trim()
+                if (trimmedRecipient.isNotEmpty()) {
+                    val isRecipientValid = BitcoinCryptoEngine.isValidMainnetAddress(trimmedRecipient)
+                    val addrKindLabel = when {
+                        trimmedRecipient.startsWith("bc1p", ignoreCase = true) -> "Taproot (bc1p)"
+                        trimmedRecipient.startsWith("bc1q", ignoreCase = true) -> "Native SegWit (bc1q)"
+                        trimmedRecipient.startsWith("3") -> "Nested SegWit (3...)"
+                        trimmedRecipient.startsWith("1") -> "Legacy P2PKH (1...)"
+                        else -> "Mainnet BTC"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(7.dp))
+                            .background((if (isRecipientValid) MintlayerGreen else FieryRed).copy(alpha = 0.14f))
+                            .border(1.dp, if (isRecipientValid) MintlayerGreen else FieryRed, RoundedCornerShape(7.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .testTag("btc_send_address_validation_badge")
+                    ) {
+                        Text(
+                            text = if (isRecipientValid) "Valid Mainnet $addrKindLabel address ✓" else "Invalid Bitcoin Mainnet address",
+                            color = if (isRecipientValid) MintlayerGreen else FieryRed,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = amountBtcInput,
+                        onValueChange = {
+                            amountBtcInput = it
+                            pendingHighFeeOverrideRequest = null
+                            highFeeOverrideReason = null
+                        },
+                        enabled = !isWorking,
+                        label = { Text("Amount (BTC)", color = TextSecondary, fontSize = 12.sp) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        textStyle = TextStyle(color = TextPrimary, fontFamily = RobotoMonoFontFamily, fontSize = 13.sp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = BitcoinOrange,
+                            unfocusedBorderColor = BorderSubtle,
+                            focusedContainerColor = ObsidianBackground,
+                            unfocusedContainerColor = ObsidianBackground
+                        ),
+                        modifier = Modifier.weight(1f).testTag("btc_send_amount_input")
+                    )
+                    OutlinedButton(
+                        enabled = !isWorking && snapshot.totalSats > 0L,
+                        onClick = {
+                            if (isWorking) return@OutlinedButton
+                            errorMsg = null
+                            pendingHighFeeOverrideRequest = null
+                            highFeeOverrideReason = null
+                            val cleanRecip = recipientInput.trim()
+                            if (!BitcoinCryptoEngine.isValidMainnetAddress(cleanRecip)) {
+                                errorMsg = "Enter a valid Bitcoin Mainnet recipient address before calculating MAX."
+                                return@OutlinedButton
+                            }
+                            val effectiveFeeRate = if (isCustomFeeMode) {
+                                customFeeInput.trim().toIntOrNull()?.takeIf { it in 1..10_000 } ?: run {
+                                    errorMsg = "Enter a valid custom fee rate (1–10,000 sat/vB)."
+                                    return@OutlinedButton
+                                }
+                            } else {
+                                selectedFeeRate
+                            }
+                            isWorking = true
+                            val handleMaxResult: (Result<PreparedBitcoinSendPlan>) -> Unit = { res ->
+                                isWorking = false
+                                res.onSuccess { plan ->
+                                    amountBtcInput = BigDecimal.valueOf(plan.amountSats)
+                                        .movePointLeft(8)
+                                        .stripTrailingZeros()
+                                        .toPlainString()
+                                }.onFailure { err ->
+                                    val msg = err.message ?: "Unable to calculate MAX BTC send."
+                                    if (msg.contains("high-fee override", ignoreCase = true) ||
+                                        msg.contains("exceeds safety guard", ignoreCase = true)
+                                    ) {
+                                        // Retry Send-Max calculation with override to populate exact max sats,
+                                        // while Prepare will still ask explicit confirmation before signing.
+                                        val overrideCb = onPrepareSendMax
+                                        if (overrideCb != null) {
+                                            isWorking = true
+                                            overrideCb(cleanRecip, effectiveFeeRate, true) { ovRes ->
+                                                isWorking = false
+                                                ovRes.onSuccess { ovPlan ->
+                                                    amountBtcInput = BigDecimal.valueOf(ovPlan.amountSats)
+                                                        .movePointLeft(8)
+                                                        .stripTrailingZeros()
+                                                        .toPlainString()
+                                                }.onFailure { ovErr ->
+                                                    errorMsg = ovErr.message ?: msg
+                                                }
+                                            }
+                                        } else {
+                                            errorMsg = msg
+                                        }
+                                    } else {
+                                        errorMsg = msg
+                                    }
+                                }
+                            }
+                            val maxProvider = onPrepareSendMax
+                            if (maxProvider != null) {
+                                maxProvider(cleanRecip, effectiveFeeRate, false, handleMaxResult)
+                            } else {
+                                val fallbackRes = BitcoinWalletSyncAndTxEngine().prepareBtcSendMax(
+                                    snapshot = snapshot,
+                                    recipientAddress = cleanRecip,
+                                    feeRateSatPerVb = effectiveFeeRate,
+                                    allowHighFeeOverride = false
+                                )
+                                handleMaxResult(fallbackRes)
+                            }
+                        },
+                        border = BorderStroke(1.dp, BitcoinOrange),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 52.dp)
+                            .testTag("btc_send_max_btn")
+                    ) {
+                        Text("MAX", color = BitcoinOrange, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 12.sp)
+                    }
+                }
 
                 // Mojito-style Fee Presets: Slow / Medium / Fast + Custom (sat/vB)
                 Text("NETWORK FEE (sat/vB)", color = TextSecondary, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                if (!fees.isLiveEstimate) {
+                    Text(
+                        text = "Using cached/fallback fee estimates — live Mempool fees unavailable.",
+                        color = WhaleGold,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 11.sp,
+                        modifier = Modifier.testTag("btc_fee_cached_notice")
+                    )
+                }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val presets = listOf(
                         Triple("Slow", fees.hourFeeSatPerVb, "slow"),
@@ -618,12 +850,14 @@ fun BitcoinSendBottomSheet(
                     OutlinedTextField(
                         value = customFeeInput,
                         onValueChange = { raw ->
+                            hasUserEditedCustomFee = true
                             customFeeInput = raw.filter { it.isDigit() }
                             customFeeInput.toIntOrNull()?.takeIf { it >= 1 }?.let { selectedFeeRate = it }
                         },
                         enabled = !isWorking,
                         label = { Text("Custom Fee Rate (sat/vB)", color = TextSecondary, fontSize = 12.sp) },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         textStyle = TextStyle(color = TextPrimary, fontFamily = RobotoMonoFontFamily, fontSize = 13.sp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = BitcoinOrange,
@@ -635,6 +869,78 @@ fun BitcoinSendBottomSheet(
                     )
                 }
 
+                pendingHighFeeOverrideRequest?.let { (ovRecip, ovSats, ovRate) ->
+                    Surface(
+                        color = FieryRed.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, FieryRed),
+                        modifier = Modifier.fillMaxWidth().testTag("btc_send_high_fee_override_card")
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "HIGH-FEE SAFETY GUARD TRIGGERED",
+                                color = FieryRed,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 12.sp
+                            )
+                            Text(
+                                text = highFeeOverrideReason ?: "Network fee exceeds 25% of the send amount or 0.01 BTC cap.",
+                                color = TextPrimary,
+                                fontSize = 11.5.sp
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    enabled = !isWorking,
+                                    onClick = {
+                                        pendingHighFeeOverrideRequest = null
+                                        highFeeOverrideReason = null
+                                    },
+                                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp)
+                                ) {
+                                    Text("LOWER FEE", color = TextPrimary, fontFamily = RobotoMonoFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Button(
+                                    enabled = !isWorking,
+                                    onClick = {
+                                        if (isWorking) return@Button
+                                        isWorking = true
+                                        errorMsg = null
+                                        val handleOverrideRes: (Result<PreparedBitcoinSendPlan>) -> Unit = { res ->
+                                            isWorking = false
+                                            res.onSuccess {
+                                                pendingHighFeeOverrideRequest = null
+                                                highFeeOverrideReason = null
+                                                preparedPlan = it
+                                            }.onFailure { err ->
+                                                errorMsg = err.message ?: "Unable to prepare BTC transaction."
+                                            }
+                                        }
+                                        val overrideProvider = onPrepareSendWithOverride
+                                        if (overrideProvider != null) {
+                                            overrideProvider(ovRecip, ovSats, ovRate, true, handleOverrideRes)
+                                        } else {
+                                            handleOverrideRes(
+                                                BitcoinWalletSyncAndTxEngine().prepareBtcSend(
+                                                    snapshot = snapshot,
+                                                    recipientAddress = ovRecip,
+                                                    amountSats = ovSats,
+                                                    feeRateSatPerVb = ovRate,
+                                                    allowHighFeeOverride = true
+                                                )
+                                            )
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = FieryRed, contentColor = TextPrimary),
+                                    modifier = Modifier.weight(1.3f).defaultMinSize(minHeight = 44.dp).testTag("btc_send_confirm_high_fee_override_btn")
+                                ) {
+                                    Text("CONFIRM HIGH-FEE OVERRIDE", fontFamily = RobotoMonoFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 errorMsg?.let { Text(it, color = FieryRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
 
                 val prepareBtcSendGate = rememberTapDebounceGate()
@@ -643,6 +949,8 @@ fun BitcoinSendBottomSheet(
                     onClick = {
                         if (isWorking) return@Button
                         errorMsg = null
+                        pendingHighFeeOverrideRequest = null
+                        highFeeOverrideReason = null
                         val sats = MintlayerTransactionBuilder.parseStrictBtcToSats(amountBtcInput).getOrElse { err ->
                             errorMsg = err.message ?: "Enter a valid BTC amount greater than 0 (max 21,000,000 BTC)."
                             return@Button
@@ -661,10 +969,29 @@ fun BitcoinSendBottomSheet(
                         }
                         if (!prepareBtcSendGate.tryConsume()) return@Button
                         isWorking = true
-                        onPrepareSend(recipientInput, sats, effectiveFeeRate) { res ->
+                        val handlePrepareResult: (Result<PreparedBitcoinSendPlan>) -> Unit = { res ->
                             isWorking = false
-                            res.onSuccess { preparedPlan = it }
-                                .onFailure { errorMsg = it.message ?: "Unable to prepare BTC transaction." }
+                            res.onSuccess {
+                                pendingHighFeeOverrideRequest = null
+                                highFeeOverrideReason = null
+                                preparedPlan = it
+                            }.onFailure { err ->
+                                val msg = err.message ?: "Unable to prepare BTC transaction."
+                                if (msg.contains("high-fee override", ignoreCase = true) ||
+                                    msg.contains("exceeds safety guard", ignoreCase = true)
+                                ) {
+                                    pendingHighFeeOverrideRequest = Triple(recipientInput, sats, effectiveFeeRate)
+                                    highFeeOverrideReason = msg
+                                } else {
+                                    errorMsg = msg
+                                }
+                            }
+                        }
+                        val overrideProvider = onPrepareSendWithOverride
+                        if (overrideProvider != null) {
+                            overrideProvider(recipientInput, sats, effectiveFeeRate, false, handlePrepareResult)
+                        } else {
+                            onPrepareSend(recipientInput, sats, effectiveFeeRate, handlePrepareResult)
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = BitcoinOrange, contentColor = ObsidianBackground),
@@ -697,7 +1024,7 @@ private data class PendingBtcHtlcSpendReview(
         "PendingBtcHtlcSpendReview(isClaim=$isClaim, txid=$txid, vout=$vout, amountSats=$amountSats, secretPreimageHex=<REDACTED>)"
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun BitcoinHtlcBottomSheet(
     snapshot: BitcoinWalletSnapshot,
@@ -811,6 +1138,27 @@ fun BitcoinHtlcBottomSheet(
     var witnessScriptInput by remember(initialRecoveryRecord) { mutableStateOf(initialRecoveryRecord?.witnessScriptHex.orEmpty()) }
     var preimageInput by remember(initialRecoveryRecord) { mutableStateOf(initialRecoveryRecord?.secretPreimageHex.orEmpty()) }
     var destAddrInput by remember { mutableStateOf(snapshot.nextUnusedSegwitReceiveAddress.ifBlank { snapshot.primarySegwitAddress }) }
+
+    val fees = snapshot.recommendedFees
+    var selectedFeeRate by remember { mutableIntStateOf(fees.halfHourFeeSatPerVb) }
+    var selectedFeeTierKey by remember { mutableStateOf("medium") }
+    var isCustomFeeMode by remember { mutableStateOf(false) }
+    var hasUserEditedCustomFee by remember { mutableStateOf(false) }
+    var customFeeInput by remember { mutableStateOf(fees.halfHourFeeSatPerVb.toString()) }
+
+    LaunchedEffect(fees, selectedFeeTierKey, isCustomFeeMode) {
+        if (!isCustomFeeMode) {
+            val tierRate = when (selectedFeeTierKey) {
+                "slow" -> fees.hourFeeSatPerVb
+                "fast" -> fees.fastestFeeSatPerVb
+                else -> fees.halfHourFeeSatPerVb
+            }
+            selectedFeeRate = tierRate
+            if (!hasUserEditedCustomFee) {
+                customFeeInput = tierRate.toString()
+            }
+        }
+    }
 
     var isWorking by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -1282,9 +1630,9 @@ fun BitcoinHtlcBottomSheet(
                         }
                         BtcField(secretHashInput, { secretHashInput = it }, "SHA-256 Secret Hash (64 hex chars)", enabled = !isWorking)
                         BtcField(counterpartyPubKeyInput, { counterpartyPubKeyInput = it }, "Counterparty Compressed BTC PubKey (66 hex)", enabled = !isWorking)
-                        BtcField(amountBtcInput, { amountBtcInput = it }, "BTC Amount to Lock in HTLC", enabled = !isWorking)
-                        BtcField(csvBlocksInput, { csvBlocksInput = it }, "BTC Refund CSV Timelock (Required, e.g. 72 ≈ 12h)", enabled = !isWorking)
-                        BtcField(companionMlTimelockInput, { companionMlTimelockInput = it }, "Companion ML Refund Timelock (Required, e.g. 1440 ≈ 48h)", enabled = !isWorking)
+                        BtcField(amountBtcInput, { amountBtcInput = it }, "BTC Amount to Lock in HTLC", keyboardType = KeyboardType.Decimal, enabled = !isWorking)
+                        BtcField(csvBlocksInput, { csvBlocksInput = it }, "BTC Refund CSV Timelock (Required, e.g. 72 ≈ 12h)", keyboardType = KeyboardType.Number, enabled = !isWorking)
+                        BtcField(companionMlTimelockInput, { companionMlTimelockInput = it }, "Companion ML Refund Timelock (Required, e.g. 1440 ≈ 48h)", keyboardType = KeyboardType.Number, enabled = !isWorking)
                         val btcCsvPreview = csvBlocksInput.trim().toIntOrNull() ?: 0
                         val mlBlkPreview = companionMlTimelockInput.trim().toLongOrNull() ?: 0L
                         val asymCheck = MintlayerHtlcSwapEngine.validateAsymmetricTimelock(
@@ -1320,20 +1668,108 @@ fun BitcoinHtlcBottomSheet(
                     }
                     1 -> {
                         BtcField(htlcTxidInput, { htlcTxidInput = it }, "Funded BTC HTLC TXID (64 hex)", enabled = !isWorking)
-                        BtcField(htlcVoutInput, { htlcVoutInput = it }, "Output Index (vout)", enabled = !isWorking)
-                        BtcField(amountBtcInput, { amountBtcInput = it }, "Locked HTLC Amount (BTC)", enabled = !isWorking)
+                        BtcField(htlcVoutInput, { htlcVoutInput = it }, "Output Index (vout)", keyboardType = KeyboardType.Number, enabled = !isWorking)
+                        BtcField(amountBtcInput, { amountBtcInput = it }, "Locked HTLC Amount (BTC)", keyboardType = KeyboardType.Decimal, enabled = !isWorking)
                         BtcField(witnessScriptInput, { witnessScriptInput = it }, "P2WSH Witness Script Hex", enabled = !isWorking)
                         BtcField(preimageInput, { preimageInput = it }, "32-Byte Secret Preimage (64 hex)", isSensitive = true, enabled = !isWorking)
                         BtcField(destAddrInput, { destAddrInput = it }, "Claim BTC Address (bc1q...)", enabled = !isWorking)
                     }
                     2 -> {
                         BtcField(htlcTxidInput, { htlcTxidInput = it }, "Funded BTC HTLC TXID (64 hex)", enabled = !isWorking)
-                        BtcField(htlcVoutInput, { htlcVoutInput = it }, "Output Index (vout)", enabled = !isWorking)
-                        BtcField(amountBtcInput, { amountBtcInput = it }, "Locked HTLC Amount (BTC)", enabled = !isWorking)
+                        BtcField(htlcVoutInput, { htlcVoutInput = it }, "Output Index (vout)", keyboardType = KeyboardType.Number, enabled = !isWorking)
+                        BtcField(amountBtcInput, { amountBtcInput = it }, "Locked HTLC Amount (BTC)", keyboardType = KeyboardType.Decimal, enabled = !isWorking)
                         BtcField(witnessScriptInput, { witnessScriptInput = it }, "P2WSH Witness Script Hex", enabled = !isWorking)
-                        BtcField(csvBlocksInput, { csvBlocksInput = it }, "Refund CSV Timelock Blocks (1–65535)", enabled = !isWorking)
+                        BtcField(csvBlocksInput, { csvBlocksInput = it }, "Refund CSV Timelock Blocks (1–65535)", keyboardType = KeyboardType.Number, enabled = !isWorking)
                         BtcField(destAddrInput, { destAddrInput = it }, "Refund BTC Address (bc1q...)", enabled = !isWorking)
                     }
+                }
+
+                // Fee Presets: Slow / Medium / Fast + Custom (sat/vB) for Fund / Claim / Refund
+                Text("NETWORK FEE (sat/vB)", color = TextSecondary, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                if (!fees.isLiveEstimate) {
+                    Text(
+                        text = "Using cached/fallback fee estimates — live Mempool fees unavailable.",
+                        color = WhaleGold,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 10.5.sp,
+                        modifier = Modifier.testTag("btc_htlc_fee_cached_notice")
+                    )
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val presets = listOf(
+                        Triple("Slow", fees.hourFeeSatPerVb, "slow"),
+                        Triple("Medium", fees.halfHourFeeSatPerVb, "medium"),
+                        Triple("Fast", fees.fastestFeeSatPerVb, "fast")
+                    )
+                    presets.forEach { (label, rate, key) ->
+                        val active = !isCustomFeeMode && selectedFeeTierKey == key
+                        Surface(
+                            color = if (active) BitcoinOrange.copy(alpha = 0.22f) else SurfaceElevated,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, if (active) BitcoinOrange else BorderSubtle),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 38.dp)
+                                .clickable(enabled = !isWorking) {
+                                    isCustomFeeMode = false
+                                    selectedFeeTierKey = key
+                                    selectedFeeRate = rate
+                                    customFeeInput = rate.toString()
+                                }
+                                .testTag("btc_htlc_fee_preset_$key")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
+                                Text(
+                                    text = "$label ($rate sat/vB)",
+                                    color = if (active) BitcoinOrange else TextSecondary,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
+                    Surface(
+                        color = if (isCustomFeeMode) BitcoinOrange.copy(alpha = 0.22f) else SurfaceElevated,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (isCustomFeeMode) BitcoinOrange else BorderSubtle),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 38.dp)
+                            .clickable(enabled = !isWorking) { isCustomFeeMode = true }
+                            .testTag("btc_htlc_fee_preset_custom")
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
+                            Text(
+                                text = "Custom",
+                                color = if (isCustomFeeMode) BitcoinOrange else TextSecondary,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+
+                if (isCustomFeeMode) {
+                    OutlinedTextField(
+                        value = customFeeInput,
+                        onValueChange = { raw ->
+                            hasUserEditedCustomFee = true
+                            customFeeInput = raw.filter { it.isDigit() }
+                            customFeeInput.toIntOrNull()?.takeIf { it >= 1 }?.let { selectedFeeRate = it }
+                        },
+                        enabled = !isWorking,
+                        label = { Text("Custom Fee Rate (sat/vB)", color = TextSecondary, fontSize = 12.sp) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        textStyle = TextStyle(color = TextPrimary, fontFamily = RobotoMonoFontFamily, fontSize = 12.sp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = BitcoinOrange,
+                            unfocusedBorderColor = BorderSubtle,
+                            focusedContainerColor = ObsidianBackground,
+                            unfocusedContainerColor = ObsidianBackground
+                        ),
+                        modifier = Modifier.fillMaxWidth().testTag("btc_htlc_fee_custom_input")
+                    )
                 }
 
                 errorMsg?.let { Text(it, color = FieryRed, fontSize = 12.sp) }
@@ -1352,7 +1788,14 @@ fun BitcoinHtlcBottomSheet(
                             errorMsg = "Enter a valid BTC HTLC amount greater than 0 (max 21,000,000 BTC)."
                             return@Button
                         }
-                        val feeRate = snapshot.recommendedFees.halfHourFeeSatPerVb
+                        val feeRate = if (isCustomFeeMode) {
+                            customFeeInput.trim().toIntOrNull()?.takeIf { it in 1..10_000 } ?: run {
+                                errorMsg = "Enter a valid custom fee rate (1–10,000 sat/vB)."
+                                return@Button
+                            }
+                        } else {
+                            selectedFeeRate
+                        }
                         when (mode) {
                             0 -> {
                                 val csv = csvBlocksInput.trim().toIntOrNull()
@@ -1520,6 +1963,7 @@ private fun BtcField(
     onValueChange: (String) -> Unit,
     label: String,
     isSensitive: Boolean = false,
+    keyboardType: KeyboardType = KeyboardType.Text,
     enabled: Boolean = true
 ) {
     OutlinedTextField(
@@ -1531,7 +1975,7 @@ private fun BtcField(
         keyboardOptions = if (isSensitive) {
             KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password)
         } else {
-            KeyboardOptions.Default
+            KeyboardOptions(keyboardType = keyboardType)
         },
         textStyle = TextStyle(color = TextPrimary, fontFamily = RobotoMonoFontFamily, fontSize = 12.sp),
         colors = OutlinedTextFieldDefaults.colors(

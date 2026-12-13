@@ -1,6 +1,7 @@
 package com.example.wallet
 
 import com.example.data.model.MintlayerNetwork
+import java.math.BigDecimal
 import java.math.BigInteger
 
 enum class WalletTxConfirmationStatus(val badgeText: String) {
@@ -53,7 +54,10 @@ data class DecodedTxInputItem(
     val delegationId: String? = null,
     val orderId: String? = null,
     val coinSymbol: String = "ML",
-    val coinDecimals: Int = 11
+    val coinDecimals: Int = 11,
+    val sourceTxId: String = "",
+    val sourceVout: Int = -1,
+    val sequence: Long = 0xFFFFFFFFL
 ) {
     val coinMl: Double get() = MintlayerNetwork.atomsBigIntegerToDecimalMl(coinAtoms)
 
@@ -86,7 +90,10 @@ data class DecodedTxOutputItem(
     val orderId: String? = null,
     val lockSummary: String? = null,
     val coinSymbol: String = "ML",
-    val coinDecimals: Int = 11
+    val coinDecimals: Int = 11,
+    val sourceTxId: String = "",
+    val sourceVout: Int = -1,
+    val sequence: Long = 0xFFFFFFFFL
 ) {
     val coinMl: Double get() = MintlayerNetwork.atomsBigIntegerToDecimalMl(coinAtoms)
 
@@ -118,6 +125,14 @@ data class DecodedDexTxMeta(
     val askAssetLabel: String = ""
 )
 
+data class BtcRbfMetadata(
+    val isRbfSignaled: Boolean = false,
+    val vsizeBytes: Long = 0L,
+    val feeRateSatPerVb: Double = 0.0,
+    val allInputsOwn: Boolean = false,
+    val canRbfBump: Boolean = false
+)
+
 /**
  * Unified, mobile-first Mintlayer transaction detail record shared directly between:
  *  - Phase 2: Non-Custodial HD Wallet Merged Activity Feed & Transaction Detail Sheet
@@ -143,7 +158,8 @@ data class TransactionDetailRecord(
     // Dual-Chain Native Bitcoin (BTC) fields (defaulted to ML for backward compatibility)
     val assetSymbol: String = "ML",
     val btcNetSats: Long = 0L,
-    val btcFeeSats: Long = 0L
+    val btcFeeSats: Long = 0L,
+    val btcRbfMeta: BtcRbfMetadata? = null
 ) {
     val isBitcoinTx: Boolean get() = assetSymbol.equals("BTC", ignoreCase = true)
     val netMlDelta: Double get() = MintlayerNetwork.atomsBigIntegerToDecimalMl(netMlDeltaAtoms)
@@ -151,4 +167,19 @@ data class TransactionDetailRecord(
     val netBtcDelta: Double get() = btcNetSats / 100_000_000.0
     val feeBtc: Double get() = btcFeeSats / 100_000_000.0
     val isPendingMempool: Boolean get() = status == WalletTxConfirmationStatus.MEMPOOL
+
+    fun formattedNetBtcExact(): String {
+        val sign = when {
+            btcNetSats > 0L -> "+"
+            btcNetSats < 0L -> "-"
+            else -> ""
+        }
+        val absBd = BigDecimal(BigInteger.valueOf(btcNetSats).abs()).movePointLeft(8)
+        return "$sign${absBd.toPlainString()} BTC"
+    }
+
+    fun formattedFeeBtcExact(): String {
+        val feeBd = BigDecimal(BigInteger.valueOf(btcFeeSats.coerceAtLeast(0L))).movePointLeft(8)
+        return "${feeBd.toPlainString()} BTC"
+    }
 }

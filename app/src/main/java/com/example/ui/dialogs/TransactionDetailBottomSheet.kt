@@ -25,26 +25,36 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Pending
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,12 +64,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.SecureFlagPolicy
 import com.example.data.model.formatBech32mIdentifier
+import com.example.ui.components.AccidentalTapGuardDefaults
+import com.example.ui.components.HoldToConfirmButton
+import com.example.ui.components.InAppAuthPromptGuard
 import com.example.ui.components.LocalBech32mDisplayMode
 import com.example.ui.components.LocalSecureDialogPolicy
+import com.example.ui.components.SecureScreenEffect
+import com.example.ui.components.rememberTapDebounceGate
+import com.example.ui.components.rememberTransitionArmGuard
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
@@ -73,8 +92,13 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WhaleGold
+import com.example.wallet.BitcoinFeeRecommendations
+import com.example.wallet.BitcoinWalletSyncAndTxEngine
+import com.example.wallet.BroadcastBitcoinOutcome
 import com.example.wallet.DecodedTxInputItem
 import com.example.wallet.DecodedTxOutputItem
+import com.example.wallet.PreparedBitcoinSendPlan
+import com.example.wallet.PreparedVaultDecryptCipher
 import com.example.wallet.TransactionDetailRecord
 import com.example.wallet.WalletTxActionType
 import com.example.wallet.WalletTxConfirmationStatus
@@ -82,7 +106,9 @@ import java.math.BigInteger
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import javax.crypto.Cipher
 import kotlin.math.abs
+import kotlin.math.floor
 
 /**
  * Reusable mobile-first Transaction Detail Bottom Sheet shared between:
@@ -96,15 +122,59 @@ fun TransactionDetailBottomSheet(
     spotPriceUsd: Double,
     hideBalances: Boolean = false,
     onDismiss: () -> Unit,
-    onInspectAddress: ((String) -> Unit)? = null
+    onInspectAddress: ((String) -> Unit)? = null,
+    btcRecommendedFees: BitcoinFeeRecommendations? = null,
+    requiresHardwareCryptoObject: Boolean = false,
+    onPrepareDecryptCipher: (() -> Result<PreparedVaultDecryptCipher>)? = null,
+    onPrepareRbfBump: (
+        (
+            originalTx: TransactionDetailRecord,
+            newFeeRateSatPerVb: Int,
+            allowHighFeeOverride: Boolean,
+            onResult: (Result<PreparedBitcoinSendPlan>) -> Unit
+        ) -> Unit
+    )? = null,
+    onSignAndBroadcastRbfBump: (
+        (
+            plan: PreparedBitcoinSendPlan,
+            unlockedCipher: Cipher?,
+            onResult: (Result<BroadcastBitcoinOutcome>) -> Unit
+        ) -> Unit
+    )? = null,
+    onInspectReplacementTx: ((TransactionDetailRecord) -> Unit)? = null
 ) {
-    BackHandler { onDismiss() }
-
     val context = LocalContext.current
     val bech32mMode = LocalBech32mDisplayMode.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var inputsExpanded by remember(tx.txId) { mutableStateOf(true) }
     var outputsExpanded by remember(tx.txId) { mutableStateOf(true) }
+
+    val rbfMeta = tx.btcRbfMeta
+    val canShowRbf = tx.isBitcoinTx &&
+        tx.isPendingMempool &&
+        rbfMeta?.canRbfBump == true &&
+        onPrepareRbfBump != null &&
+        onSignAndBroadcastRbfBump != null
+
+    val origRate = rbfMeta?.feeRateSatPerVb ?: 0.0
+    val minRbfRate = remember(tx.txId, origRate) {
+        (floor(origRate).toInt() + 1).coerceAtLeast(2)
+    }
+    var selectedRbfRate by remember(tx.txId) { mutableIntStateOf(minRbfRate) }
+    var isCustomRbfRate by remember(tx.txId) { mutableStateOf(false) }
+    var customRbfRateInput by remember(tx.txId) { mutableStateOf(minRbfRate.toString()) }
+    var isRbfWorking by remember(tx.txId) { mutableStateOf(false) }
+    var rbfErrorMsg by remember(tx.txId) { mutableStateOf<String?>(null) }
+    var pendingRbfHighFeeRate by remember(tx.txId) { mutableStateOf<Int?>(null) }
+    var rbfHighFeeReason by remember(tx.txId) { mutableStateOf<String?>(null) }
+    var preparedRbfPlan by remember(tx.txId) { mutableStateOf<PreparedBitcoinSendPlan?>(null) }
+    var rbfOutcome by remember(tx.txId) { mutableStateOf<BroadcastBitcoinOutcome?>(null) }
+
+    BackHandler { if (!isRbfWorking) onDismiss() }
+    SecureScreenEffect(enabled = canShowRbf && (preparedRbfPlan != null || rbfOutcome != null))
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { target -> !isRbfWorking || target != SheetValue.Hidden }
+    )
 
     val isMempool = tx.status == WalletTxConfirmationStatus.MEMPOOL
     val statusColor = if (isMempool) WhaleGold else MintlayerGreen
@@ -126,9 +196,12 @@ fun TransactionDetailBottomSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isRbfWorking) onDismiss() },
         sheetState = sheetState,
-        properties = ModalBottomSheetProperties(securePolicy = LocalSecureDialogPolicy.current),
+        properties = ModalBottomSheetProperties(
+            securePolicy = if (canShowRbf) SecureFlagPolicy.SecureOn else LocalSecureDialogPolicy.current,
+            shouldDismissOnBackPress = !isRbfWorking
+        ),
         containerColor = SurfaceDark,
         contentColor = TextPrimary,
         modifier = Modifier.testTag("tx_detail_bottom_sheet")
@@ -216,7 +289,8 @@ fun TransactionDetailBottomSheet(
                 }
 
                 IconButton(
-                    onClick = onDismiss,
+                    enabled = !isRbfWorking,
+                    onClick = { if (!isRbfWorking) onDismiss() },
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .testTag("tx_detail_close_btn")
@@ -240,10 +314,8 @@ fun TransactionDetailBottomSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (tx.isBitcoinTx) {
-                    val sign = if (tx.btcNetSats > 0L) "+" else if (tx.btcNetSats < 0L) "-" else ""
-                    val absBtc = abs(tx.netBtcDelta)
                     Text(
-                        text = if (hideBalances) "••••• BTC" else "$sign${String.format(Locale.US, "%.8f", absBtc)} BTC",
+                        text = if (hideBalances) "••••• BTC" else tx.formattedNetBtcExact(),
                         color = deltaColor,
                         fontFamily = RobotoMonoFontFamily,
                         fontWeight = FontWeight.Black,
@@ -302,7 +374,7 @@ fun TransactionDetailBottomSheet(
                         text = when {
                             hideBalances && tx.isBitcoinTx -> "•••• sats"
                             hideBalances -> "•••• ML"
-                            tx.isBitcoinTx -> "${String.format(Locale.US, "%,d", tx.btcFeeSats)} sats (${String.format(Locale.US, "%.8f", tx.feeBtc)} BTC)"
+                            tx.isBitcoinTx -> "${String.format(Locale.US, "%,d", tx.btcFeeSats)} sats (${tx.formattedFeeBtcExact()})"
                             else -> "${String.format(Locale.US, "%.6f", tx.feeMl)} ML"
                         },
                         color = TextPrimary,
@@ -352,6 +424,376 @@ fun TransactionDetailBottomSheet(
                         tint = NeonCyan,
                         modifier = Modifier.size(18.dp)
                     )
+                }
+            }
+
+            if (canShowRbf) {
+                val rbfOrange = Color(0xFFF7931A)
+                Surface(
+                    color = ObsidianBackground,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, rbfOrange.copy(alpha = 0.75f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("tx_detail_rbf_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.Speed, contentDescription = null, tint = rbfOrange, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "BUMP FEE (RBF)",
+                                color = rbfOrange,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 13.5.sp
+                            )
+                        }
+                        Text(
+                            text = "Current Fee: ${String.format(Locale.US, "%,d", tx.btcFeeSats)} sats • ${String.format(Locale.US, "%.1f", origRate)} sat/vB (~${rbfMeta!!.vsizeBytes} vB)",
+                            color = TextSecondary,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontSize = 11.5.sp
+                        )
+
+                        if (rbfOutcome != null) {
+                            val out = rbfOutcome!!
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MintlayerGreen.copy(alpha = 0.14f))
+                                    .border(1.dp, MintlayerGreen, RoundedCornerShape(8.dp))
+                                    .padding(10.dp)
+                                    .testTag("tx_detail_rbf_success_card"),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "RBF REPLACEMENT BROADCAST",
+                                    color = MintlayerGreen,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 12.5.sp
+                                )
+                                Text(
+                                    text = "New TXID: ${out.txid}",
+                                    color = NeonCyan,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontSize = 11.5.sp
+                                )
+                                Button(
+                                    onClick = {
+                                        onInspectReplacementTx?.invoke(out.optimisticRecord) ?: onDismiss()
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = ObsidianBackground),
+                                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 44.dp).testTag("tx_detail_rbf_view_replacement_btn")
+                                ) {
+                                    Text("VIEW REPLACEMENT TX", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 12.sp)
+                                }
+                            }
+                        } else if (preparedRbfPlan != null) {
+                            val plan = preparedRbfPlan!!
+                            val isRbfArmed = rememberTransitionArmGuard(
+                                stepKey = plan,
+                                cooldownMs = AccidentalTapGuardDefaults.DEFAULT_TRANSITION_ARM_COOLDOWN_MS
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(SurfaceElevated)
+                                    .border(1.dp, rbfOrange, RoundedCornerShape(8.dp))
+                                    .padding(10.dp)
+                                    .testTag("tx_detail_rbf_presign_card"),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(
+                                    text = "REVIEW RBF REPLACEMENT",
+                                    color = rbfOrange,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 12.sp
+                                )
+                                Text(
+                                    text = "Fee: ${String.format(Locale.US, "%,d", plan.originalFeeSats)} → ${String.format(Locale.US, "%,d", plan.feeSats)} sats (+${String.format(Locale.US, "%,d", (plan.feeSats - plan.originalFeeSats).coerceAtLeast(0L))} sats)",
+                                    color = WhaleGold,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                                Text(
+                                    text = "Rate: ${plan.feeRateSatPerVb} sat/vB • ~${plan.estimatedVsizeBytes} vB • Inputs: ${plan.selectedInputs.size}",
+                                    color = TextPrimary,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontSize = 11.5.sp
+                                )
+                                Text(
+                                    text = if (plan.changeSats > 0L) {
+                                        "Change: ${BitcoinWalletSyncAndTxEngine.formatBtc(plan.changeSats)} BTC → ${plan.changeAddress}"
+                                    } else {
+                                        "Change: 0 BTC"
+                                    },
+                                    color = TextSecondary,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontSize = 11.sp
+                                )
+                                plan.highFeeWarning?.let { warn ->
+                                    Text(
+                                        text = warn,
+                                        color = FieryRed,
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+
+                            rbfErrorMsg?.let { Text(it, color = FieryRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    enabled = !isRbfWorking,
+                                    onClick = {
+                                        preparedRbfPlan = null
+                                        rbfErrorMsg = null
+                                    },
+                                    modifier = Modifier.weight(0.9f).defaultMinSize(minHeight = 46.dp)
+                                ) {
+                                    Text("EDIT", color = TextPrimary, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold)
+                                }
+                                HoldToConfirmButton(
+                                    text = "HOLD TO BUMP FEE",
+                                    holdingText = "KEEP HOLDING TO BUMP…",
+                                    armingText = "REVIEW RBF DETAILS…",
+                                    busyText = "BROADCASTING RBF…",
+                                    holdDurationMs = AccidentalTapGuardDefaults.STANDARD_HOLD_DURATION_MS,
+                                    enabled = !isRbfWorking,
+                                    armed = isRbfArmed,
+                                    isBusy = isRbfWorking,
+                                    containerColor = rbfOrange,
+                                    contentColor = ObsidianBackground,
+                                    leadingIcon = Icons.Default.Fingerprint,
+                                    modifier = Modifier.weight(1.7f).testTag("tx_detail_rbf_confirm_sign_btn"),
+                                    onConfirmed = {
+                                        if (isRbfWorking) return@HoldToConfirmButton
+                                        isRbfWorking = true
+                                        rbfErrorMsg = null
+                                        InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
+                                            context = context,
+                                            title = "Sign Bitcoin RBF Fee Bump",
+                                            subtitle = "Replace tx at ${plan.feeRateSatPerVb} sat/vB (${plan.feeSats} sats fee)",
+                                            requiresHardwareCryptoObject = requiresHardwareCryptoObject,
+                                            prepareDecryptCipher = {
+                                                onPrepareDecryptCipher?.invoke()
+                                                    ?: Result.failure(IllegalStateException("Hardware decryption cipher provider is not configured."))
+                                            },
+                                            onSuccess = { unlockedCipher ->
+                                                onSignAndBroadcastRbfBump!!.invoke(plan, unlockedCipher) { res ->
+                                                    isRbfWorking = false
+                                                    res.onSuccess { out ->
+                                                        preparedRbfPlan = null
+                                                        rbfOutcome = out
+                                                    }.onFailure { err ->
+                                                        rbfErrorMsg = err.message ?: "RBF replacement broadcast failed."
+                                                    }
+                                                }
+                                            },
+                                            onError = { err ->
+                                                isRbfWorking = false
+                                                rbfErrorMsg = err
+                                            }
+                                        )
+                                    }
+                                )
+                            }
+                        } else {
+                            val fastRec = ((btcRecommendedFees?.fastestFeeSatPerVb ?: (minRbfRate + 5))).coerceAtLeast(minRbfRate + 2)
+                            val urgentRec = (minRbfRate * 2).coerceAtLeast(fastRec + 5)
+                            val presetRates = listOf(
+                                "Min ($minRbfRate)" to minRbfRate,
+                                "Fast ($fastRec)" to fastRec,
+                                "Urgent ($urgentRec)" to urgentRec
+                            ).distinctBy { it.second }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                presetRates.forEach { (label, rate) ->
+                                    val active = !isCustomRbfRate && selectedRbfRate == rate
+                                    Surface(
+                                        color = if (active) rbfOrange.copy(alpha = 0.22f) else SurfaceElevated,
+                                        shape = RoundedCornerShape(7.dp),
+                                        border = BorderStroke(1.dp, if (active) rbfOrange else BorderSubtle),
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 38.dp)
+                                            .clickable(enabled = !isRbfWorking) {
+                                                isCustomRbfRate = false
+                                                selectedRbfRate = rate
+                                                customRbfRateInput = rate.toString()
+                                                pendingRbfHighFeeRate = null
+                                                rbfHighFeeReason = null
+                                                rbfErrorMsg = null
+                                            }
+                                            .testTag("tx_detail_rbf_preset_$rate")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
+                                            Text(
+                                                text = "$label sat/vB",
+                                                color = if (active) rbfOrange else TextSecondary,
+                                                fontFamily = RobotoMonoFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    color = if (isCustomRbfRate) rbfOrange.copy(alpha = 0.22f) else SurfaceElevated,
+                                    shape = RoundedCornerShape(7.dp),
+                                    border = BorderStroke(1.dp, if (isCustomRbfRate) rbfOrange else BorderSubtle),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 38.dp)
+                                        .clickable(enabled = !isRbfWorking) {
+                                            isCustomRbfRate = true
+                                            pendingRbfHighFeeRate = null
+                                            rbfHighFeeReason = null
+                                        }
+                                        .testTag("tx_detail_rbf_preset_custom")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
+                                        Text(
+                                            text = "Custom",
+                                            color = if (isCustomRbfRate) rbfOrange else TextSecondary,
+                                            fontFamily = RobotoMonoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (isCustomRbfRate) {
+                                OutlinedTextField(
+                                    value = customRbfRateInput,
+                                    onValueChange = { raw ->
+                                        customRbfRateInput = raw.filter { it.isDigit() }
+                                        customRbfRateInput.toIntOrNull()?.takeIf { it >= 1 }?.let { selectedRbfRate = it }
+                                        pendingRbfHighFeeRate = null
+                                        rbfHighFeeReason = null
+                                    },
+                                    enabled = !isRbfWorking,
+                                    label = { Text("New Fee Rate (sat/vB, ≥ $minRbfRate)", color = TextSecondary, fontSize = 12.sp) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    textStyle = TextStyle(color = TextPrimary, fontFamily = RobotoMonoFontFamily, fontSize = 12.5.sp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = rbfOrange,
+                                        unfocusedBorderColor = BorderSubtle,
+                                        focusedContainerColor = SurfaceElevated,
+                                        unfocusedContainerColor = SurfaceElevated
+                                    ),
+                                    modifier = Modifier.fillMaxWidth().testTag("tx_detail_rbf_custom_rate_input")
+                                )
+                            }
+
+                            pendingRbfHighFeeRate?.let { ovRate ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(FieryRed.copy(alpha = 0.14f))
+                                        .border(1.dp, FieryRed, RoundedCornerShape(8.dp))
+                                        .padding(10.dp)
+                                        .testTag("tx_detail_rbf_high_fee_override_card"),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "HIGH-FEE SAFETY GUARD TRIGGERED",
+                                        color = FieryRed,
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 11.5.sp
+                                    )
+                                    Text(
+                                        text = rbfHighFeeReason ?: "Replacement fee exceeds 25% of send amount or 0.01 BTC cap.",
+                                        color = TextPrimary,
+                                        fontSize = 11.5.sp
+                                    )
+                                    Button(
+                                        enabled = !isRbfWorking,
+                                        onClick = {
+                                            if (isRbfWorking) return@Button
+                                            isRbfWorking = true
+                                            rbfErrorMsg = null
+                                            onPrepareRbfBump!!.invoke(tx, ovRate, true) { res ->
+                                                isRbfWorking = false
+                                                res.onSuccess { plan ->
+                                                    pendingRbfHighFeeRate = null
+                                                    rbfHighFeeReason = null
+                                                    preparedRbfPlan = plan
+                                                }.onFailure { err ->
+                                                    rbfErrorMsg = err.message ?: "Unable to prepare RBF fee bump."
+                                                }
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = FieryRed, contentColor = TextPrimary),
+                                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 42.dp).testTag("tx_detail_rbf_confirm_high_fee_override_btn")
+                                    ) {
+                                        Text("CONFIRM HIGH-FEE OVERRIDE", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 11.sp)
+                                    }
+                                }
+                            }
+
+                            rbfErrorMsg?.let { Text(it, color = FieryRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+
+                            val rbfPrepareGate = rememberTapDebounceGate()
+                            Button(
+                                enabled = !isRbfWorking,
+                                onClick = {
+                                    if (isRbfWorking) return@Button
+                                    rbfErrorMsg = null
+                                    pendingRbfHighFeeRate = null
+                                    rbfHighFeeReason = null
+                                    val effectiveRate = if (isCustomRbfRate) {
+                                        customRbfRateInput.trim().toIntOrNull()?.takeIf { it in minRbfRate..10_000 } ?: run {
+                                            rbfErrorMsg = "Enter a valid fee rate between $minRbfRate and 10,000 sat/vB."
+                                            return@Button
+                                        }
+                                    } else {
+                                        selectedRbfRate.coerceAtLeast(minRbfRate)
+                                    }
+                                    if (!rbfPrepareGate.tryConsume()) return@Button
+                                    isRbfWorking = true
+                                    onPrepareRbfBump!!.invoke(tx, effectiveRate, false) { res ->
+                                        isRbfWorking = false
+                                        res.onSuccess { plan ->
+                                            preparedRbfPlan = plan
+                                        }.onFailure { err ->
+                                            val msg = err.message ?: "Unable to prepare RBF fee bump."
+                                            if (msg.contains("high-fee override", ignoreCase = true) ||
+                                                msg.contains("exceeds safety guard", ignoreCase = true)
+                                            ) {
+                                                pendingRbfHighFeeRate = effectiveRate
+                                                rbfHighFeeReason = msg
+                                            } else {
+                                                rbfErrorMsg = msg
+                                            }
+                                        }
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = rbfOrange, contentColor = ObsidianBackground),
+                                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 46.dp).testTag("tx_detail_rbf_prepare_btn")
+                            ) {
+                                Text("PREVIEW RBF BUMP", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 12.sp)
+                            }
+                        }
+                    }
                 }
             }
 

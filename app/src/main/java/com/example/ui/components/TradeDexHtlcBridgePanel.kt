@@ -118,7 +118,9 @@ fun TradeDexHtlcBridgeCard(
     modifier: Modifier = Modifier,
     persistedHtlcSwaps: List<PersistedHtlcSwapRecord> = emptyList(),
     onRecoverBtcHtlcSwap: ((PersistedHtlcSwapRecord, Int) -> Unit)? = null,
-    onRemoveConfirmedHtlcSwap: ((String) -> Unit)? = null
+    onRemoveConfirmedHtlcSwap: ((String) -> Unit)? = null,
+    onActivateBitcoinWallet: (() -> Unit)? = null,
+    isActivatingBitcoinWallet: Boolean = false
 ) {
     val context = LocalContext.current
     val spacing = currentCardSpacing()
@@ -384,6 +386,28 @@ fun TradeDexHtlcBridgeCard(
                         Text("START ML SWAP LEG", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 13.sp)
                     }
 
+                    val needsBtcActivation = profile != null &&
+                        (profile.btcSegwitZpub.isBlank() || profile.btcNestedSegwitYpub.isBlank())
+                    if (needsBtcActivation && onActivateBitcoinWallet != null) {
+                        Button(
+                            enabled = !isActivatingBitcoinWallet,
+                            onClick = onActivateBitcoinWallet,
+                            colors = ButtonDefaults.buttonColors(containerColor = WhaleGold, contentColor = ObsidianBackground),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 46.dp)
+                                .testTag("trade_btc_activate_wallet_btn")
+                        ) {
+                            Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isActivatingBitcoinWallet) "ACTIVATING BITCOIN WALLET…" else "ACTIVATE BITCOIN (BTC) WALLET",
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
                     onOpenBtcHtlcLeg?.let { openBtcHtlc ->
                         OutlinedButton(
                             onClick = openBtcHtlc,
@@ -395,7 +419,13 @@ fun TradeDexHtlcBridgeCard(
                         ) {
                             Icon(Icons.Default.CurrencyBitcoin, contentDescription = null, tint = WhaleGold, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("BITCOIN SWAP LEG (FUND / CLAIM / REFUND)", color = WhaleGold, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 12.sp)
+                            Text(
+                                text = if (needsBtcActivation) "ACTIVATE BTC FOR SWAP LEG" else "BITCOIN SWAP LEG (FUND / CLAIM / REFUND)",
+                                color = WhaleGold,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 12.sp
+                            )
                         }
                     }
 
@@ -971,11 +1001,48 @@ fun TradeExecutionDeskHost(
     val hideBalances by viewModel.hideBalances.collectAsState()
     var showBtcHtlcSheet by remember { mutableStateOf(false) }
     var btcHtlcRecoveryTarget by remember { mutableStateOf<Pair<PersistedHtlcSwapRecord, Int>?>(null) }
+    var isActivatingBitcoinWallet by remember { mutableStateOf(false) }
 
-    androidx.compose.runtime.DisposableEffect(showBtcHtlcSheet) {
-        if (showBtcHtlcSheet) viewModel.beginLocalSendSheet()
+    val needsBtcActivation = profile != null &&
+        (profile!!.btcSegwitZpub.isBlank() || profile!!.btcNestedSegwitYpub.isBlank())
+
+    fun activateBitcoinWalletWithAuth() {
+        val activeProf = profile ?: return
+        if (isActivatingBitcoinWallet) return
+        isActivatingBitcoinWallet = true
+        InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
+            context = context,
+            title = "Activate Bitcoin (BTC) Wallet",
+            subtitle = "Authorize to derive BIP-84 (bc1q) & BIP-49 (3...) Bitcoin accounts",
+            requiresHardwareCryptoObject = viewModel.requiresVaultCryptoObjectUnlock(activeProf.accountId),
+            prepareDecryptCipher = { viewModel.prepareVaultDecryptCipher(activeProf.accountId) },
+            onSuccess = { unlockedCipher ->
+                viewModel.deriveBitcoinAccountsWithAuthorization(
+                    targetAccountId = activeProf.accountId,
+                    unlockedCipher = unlockedCipher
+                ) { res ->
+                    isActivatingBitcoinWallet = false
+                    res.onSuccess {
+                        Toast.makeText(context, "Bitcoin (BTC) wallet activated — syncing UTXOs…", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "Bitcoin activation failed.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            },
+            onError = { err ->
+                isActivatingBitcoinWallet = false
+                Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+            }
+        )
+    }
+
+    val localRbfDetailOpen = !LocalGlobalModalsMounted.current &&
+        inspectedTx?.let { it.isBitcoinTx && it.isPendingMempool && it.btcRbfMeta?.canRbfBump == true } == true
+    val guardActive = showBtcHtlcSheet || localRbfDetailOpen
+    androidx.compose.runtime.DisposableEffect(guardActive) {
+        if (guardActive) viewModel.beginLocalSendSheet()
         onDispose {
-            if (showBtcHtlcSheet) viewModel.endLocalSendSheet()
+            if (guardActive) viewModel.endLocalSendSheet()
         }
     }
 
@@ -1015,6 +1082,8 @@ fun TradeExecutionDeskHost(
         onOpenBtcHtlcLeg = {
             if (profile == null) {
                 Toast.makeText(context, "Create or import a non-custodial wallet in the Wallet tab first.", Toast.LENGTH_LONG).show()
+            } else if (needsBtcActivation) {
+                activateBitcoinWalletWithAuth()
             } else if (btcSnapshot == null) {
                 viewModel.syncNonCustodialWalletNow()
                 Toast.makeText(context, "Syncing Bitcoin HD UTXOs… tap again in a moment.", Toast.LENGTH_SHORT).show()
@@ -1029,6 +1098,8 @@ fun TradeExecutionDeskHost(
         onRecoverBtcHtlcSwap = { rec, targetMode ->
             if (profile == null) {
                 Toast.makeText(context, "Create or import a non-custodial wallet in the Wallet tab first.", Toast.LENGTH_LONG).show()
+            } else if (needsBtcActivation) {
+                activateBitcoinWalletWithAuth()
             } else if (btcSnapshot == null) {
                 viewModel.syncNonCustodialWalletNow()
                 Toast.makeText(context, "Syncing Bitcoin HD UTXOs… tap again in a moment.", Toast.LENGTH_SHORT).show()
@@ -1037,7 +1108,9 @@ fun TradeExecutionDeskHost(
                 showBtcHtlcSheet = true
             }
         },
-        onRemoveConfirmedHtlcSwap = { swapId -> viewModel.removeConfirmedHtlcSwap(swapId) }
+        onRemoveConfirmedHtlcSwap = { swapId -> viewModel.removeConfirmedHtlcSwap(swapId) },
+        onActivateBitcoinWallet = { activateBitcoinWalletWithAuth() },
+        isActivatingBitcoinWallet = isActivatingBitcoinWallet
     )
 
     if (showBtcHtlcSheet && btcSnapshot != null) {
@@ -1262,6 +1335,22 @@ fun TradeExecutionDeskHost(
                 onInspectAddress = { addr ->
                     viewModel.dismissInspectedTransactionDetail()
                     viewModel.openWalletInLiveTracker(addr)
+                },
+                btcRecommendedFees = btcSnapshot?.recommendedFees,
+                requiresHardwareCryptoObject = viewModel.requiresVaultCryptoObjectUnlock(profile?.accountId),
+                onPrepareDecryptCipher = { viewModel.prepareVaultDecryptCipher(profile?.accountId) },
+                onPrepareRbfBump = { origTx, newRate, allowOverride, cb ->
+                    viewModel.prepareBitcoinRbfBump(origTx, newRate, allowOverride, cb)
+                },
+                onSignAndBroadcastRbfBump = { plan, unlockedCipher, cb ->
+                    viewModel.signAndBroadcastBitcoinRbfBump(
+                        plan = plan,
+                        unlockedCipher = unlockedCipher,
+                        onOutcome = cb
+                    )
+                },
+                onInspectReplacementTx = { replacement ->
+                    viewModel.inspectTransactionDetail(replacement)
                 }
             )
         }

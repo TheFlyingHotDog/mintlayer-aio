@@ -35,6 +35,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -732,6 +733,7 @@ fun ActiveStakingPositionsHost(
 ) {
     val profile by viewModel.nonCustodialVaultProfile.collectAsState()
     val snapshot by viewModel.nonCustodialSnapshot.collectAsState()
+    val btcSnapshot by viewModel.bitcoinSnapshot.collectAsState()
     val market by viewModel.marketOverview.collectAsState()
     val activeSheetRequest by viewModel.activeStakingSheetRequest.collectAsState()
     val inspectedTx by viewModel.inspectedTxDetail.collectAsState()
@@ -740,6 +742,15 @@ fun ActiveStakingPositionsHost(
     val residualThresholdMl by viewModel.residualStakingThresholdMl.collectAsState()
     val hiddenDelegationIds by viewModel.hiddenDelegationIds.collectAsState()
     val isSyncingPools by viewModel.isSyncingStakingPools.collectAsState()
+
+    val localRbfDetailOpen = !LocalGlobalModalsMounted.current &&
+        inspectedTx?.let { it.isBitcoinTx && it.isPendingMempool && it.btcRbfMeta?.canRbfBump == true } == true
+    DisposableEffect(localRbfDetailOpen) {
+        if (localRbfDetailOpen) viewModel.beginLocalSendSheet()
+        onDispose {
+            if (localRbfDetailOpen) viewModel.endLocalSendSheet()
+        }
+    }
 
     ActiveStakingPositionsCard(
         profile = profile,
@@ -810,6 +821,22 @@ fun ActiveStakingPositionsHost(
                 onInspectAddress = { addr ->
                     viewModel.dismissInspectedTransactionDetail()
                     viewModel.openWalletInLiveTracker(addr)
+                },
+                btcRecommendedFees = btcSnapshot?.recommendedFees,
+                requiresHardwareCryptoObject = viewModel.requiresVaultCryptoObjectUnlock(profile?.accountId),
+                onPrepareDecryptCipher = { viewModel.prepareVaultDecryptCipher(profile?.accountId) },
+                onPrepareRbfBump = { origTx, newRate, allowOverride, cb ->
+                    viewModel.prepareBitcoinRbfBump(origTx, newRate, allowOverride, cb)
+                },
+                onSignAndBroadcastRbfBump = { plan, unlockedCipher, cb ->
+                    viewModel.signAndBroadcastBitcoinRbfBump(
+                        plan = plan,
+                        unlockedCipher = unlockedCipher,
+                        onOutcome = cb
+                    )
+                },
+                onInspectReplacementTx = { replacement ->
+                    viewModel.inspectTransactionDetail(replacement)
                 }
             )
         }
@@ -826,10 +853,21 @@ fun StakingAndTxGlobalDialogsHost(
 ) {
     val profile by viewModel.nonCustodialVaultProfile.collectAsState()
     val snapshot by viewModel.nonCustodialSnapshot.collectAsState()
+    val btcSnapshot by viewModel.bitcoinSnapshot.collectAsState()
     val market by viewModel.marketOverview.collectAsState()
     val activeSheetRequest by viewModel.activeStakingSheetRequest.collectAsState()
     val inspectedTx by viewModel.inspectedTxDetail.collectAsState()
     val hideBalances by viewModel.hideBalances.collectAsState()
+
+    val globalRbfDetailOpen = inspectedTx?.let {
+        it.isBitcoinTx && it.isPendingMempool && it.btcRbfMeta?.canRbfBump == true
+    } == true
+    DisposableEffect(globalRbfDetailOpen) {
+        if (globalRbfDetailOpen) viewModel.beginLocalSendSheet()
+        onDispose {
+            if (globalRbfDetailOpen) viewModel.endLocalSendSheet()
+        }
+    }
 
     val currentRequest = activeSheetRequest
     val currentSnapshot = snapshot
@@ -877,6 +915,22 @@ fun StakingAndTxGlobalDialogsHost(
             onInspectAddress = { addr ->
                 viewModel.dismissInspectedTransactionDetail()
                 viewModel.openWalletInLiveTracker(addr)
+            },
+            btcRecommendedFees = btcSnapshot?.recommendedFees,
+            requiresHardwareCryptoObject = viewModel.requiresVaultCryptoObjectUnlock(profile?.accountId),
+            onPrepareDecryptCipher = { viewModel.prepareVaultDecryptCipher(profile?.accountId) },
+            onPrepareRbfBump = { origTx, newRate, allowOverride, cb ->
+                viewModel.prepareBitcoinRbfBump(origTx, newRate, allowOverride, cb)
+            },
+            onSignAndBroadcastRbfBump = { plan, unlockedCipher, cb ->
+                viewModel.signAndBroadcastBitcoinRbfBump(
+                    plan = plan,
+                    unlockedCipher = unlockedCipher,
+                    onOutcome = cb
+                )
+            },
+            onInspectReplacementTx = { replacement ->
+                viewModel.inspectTransactionDetail(replacement)
             }
         )
     }

@@ -1,6 +1,7 @@
 package com.example.wallet
 
 import java.io.IOException
+import java.math.BigDecimal
 import java.math.BigInteger
 import java.util.Locale
 import javax.crypto.Cipher
@@ -44,7 +45,8 @@ data class BitcoinWalletSnapshot(
     val derivedAddresses: List<DerivedBtcAddressState>,
     val spendableUtxos: List<BitcoinUtxoInputSpec>,
     val transactions: List<TransactionDetailRecord>,
-    val syncedAtMs: Long = System.currentTimeMillis()
+    val syncedAtMs: Long = System.currentTimeMillis(),
+    val isPartialFallback: Boolean = false
 ) {
     val totalSats: Long get() = (confirmedSats + unconfirmedDeltaSats).coerceAtLeast(0L)
     val confirmedBtc: Double get() = confirmedSats / 100_000_000.0
@@ -68,7 +70,12 @@ data class PreparedBitcoinSendPlan(
     val htlcSwapRole: HtlcSwapRole = HtlcSwapRole.RESPONDER,
     val htlcSecretPreimageHex: String? = null,
     val mlCounterpartyTimelockBlocks: Long? = null,
-    val highFeeWarning: String? = null
+    val highFeeWarning: String? = null,
+    val isRbfReplacement: Boolean = false,
+    val replacedTxId: String? = null,
+    val originalFeeSats: Long = 0L,
+    val originalFeeRateSatPerVb: Double = 0.0,
+    val isSelfTransfer: Boolean = false
 ) {
     val amountBtc: Double get() = amountSats / 100_000_000.0
     val feeBtc: Double get() = feeSats / 100_000_000.0
@@ -79,7 +86,8 @@ data class BroadcastBitcoinOutcome(
     val txid: String,
     val rawTxHex: String,
     val optimisticRecord: TransactionDetailRecord,
-    val htlcContractSpec: BitcoinHtlcContractSpec? = null
+    val htlcContractSpec: BitcoinHtlcContractSpec? = null,
+    val replacedTxId: String? = null
 )
 
 /**
@@ -203,17 +211,27 @@ class BitcoinWalletSyncAndTxEngine(
             val expectedPrimary = profile.primaryBtcSegwitAddress.trim()
             expectedPrimary.isBlank() || prev.primarySegwitAddress.equals(expectedPrimary, ignoreCase = true)
         }
+        val effectiveTipHeight = tipHeight.takeIf { it > 0L } ?: (matchingPrevious?.chainTipHeight ?: 0L)
         // P1-17: Never clobber balances, UTXOs, or HD indices with a truncated/rate-limited partial scan.
         if (totalBranchErrors > 0 || utxoOrTxFetchFailed) {
             if (matchingPrevious != null) {
+                val filteredPrevUtxos = pendingSpentTracker.filterUnspentBtc(
+                    profile.accountId,
+                    matchingPrevious.spendableUtxos
+                )
+                val keptPrevKeys = filteredPrevUtxos.mapTo(HashSet(filteredPrevUtxos.size)) {
+                    PendingOutpoint.canonicalOutpointKey(it.txid, it.vout)
+                }
+                val newlyEvictedSats = matchingPrevious.spendableUtxos
+                    .filterNot { PendingOutpoint.canonicalOutpointKey(it.txid, it.vout) in keptPrevKeys }
+                    .sumOf { it.valueSats }
                 return@withContext matchingPrevious.copy(
-                    chainTipHeight = tipHeight.takeIf { it > 0L } ?: matchingPrevious.chainTipHeight,
+                    chainTipHeight = effectiveTipHeight,
                     btcSpotPriceUsd = spotUsd.takeIf { it > 0.0 } ?: matchingPrevious.btcSpotPriceUsd,
                     recommendedFees = if (recFees.isLiveEstimate) recFees else matchingPrevious.recommendedFees,
-                    spendableUtxos = pendingSpentTracker.filterUnspentBtc(
-                        profile.accountId,
-                        matchingPrevious.spendableUtxos
-                    )
+                    spendableUtxos = filteredPrevUtxos,
+                    unconfirmedDeltaSats = matchingPrevious.unconfirmedDeltaSats - newlyEvictedSats,
+                    isPartialFallback = true
                 )
             }
             if (totalBranchErrors > 0) {
@@ -223,7 +241,7 @@ class BitcoinWalletSyncAndTxEngine(
         }
 
         val parsedTxs = rawTxsById.values
-            .mapNotNull { parseEsploraTx(it, ownMap, tipHeight) }
+            .mapNotNull { parseEsploraTx(it, ownMap, effectiveTipHeight) }
             .sortedWith(
                 compareByDescending<TransactionDetailRecord> { it.isPendingMempool }
                     .thenByDescending { it.timestampMs }
@@ -259,6 +277,13 @@ class BitcoinWalletSyncAndTxEngine(
             accountId = profile.accountId,
             utxos = distinctChainUtxos
         )
+        val keptOutpointKeys = filteredSpendableUtxos.mapTo(HashSet(filteredSpendableUtxos.size)) {
+            PendingOutpoint.canonicalOutpointKey(it.txid, it.vout)
+        }
+        val evictedPendingSats = distinctChainUtxos
+            .filterNot { PendingOutpoint.canonicalOutpointKey(it.txid, it.vout) in keptOutpointKeys }
+            .sumOf { it.valueSats }
+        val adjustedUnconfirmedDeltaSats = unconfirmedDeltaSats - evictedPendingSats
 
         BitcoinWalletSnapshot(
             primarySegwitAddress = profile.primaryBtcSegwitAddress.ifBlank {
@@ -275,15 +300,60 @@ class BitcoinWalletSyncAndTxEngine(
             nextUnusedSegwitChangeAddress = nextSegwitChgAddr,
             nextUnusedSegwitChangeIndex = nextSegwitChgIdx,
             confirmedSats = confirmedSats,
-            unconfirmedDeltaSats = unconfirmedDeltaSats,
-            chainTipHeight = tipHeight.takeIf { it > 0L } ?: (matchingPrevious?.chainTipHeight ?: 0L),
+            unconfirmedDeltaSats = adjustedUnconfirmedDeltaSats,
+            chainTipHeight = effectiveTipHeight,
             btcSpotPriceUsd = spotUsd.takeIf { it > 0.0 } ?: (matchingPrevious?.btcSpotPriceUsd ?: 0.0),
             recommendedFees = effectiveFees,
             derivedAddresses = allAddresses,
             spendableUtxos = filteredSpendableUtxos,
             transactions = parsedTxs,
-            syncedAtMs = System.currentTimeMillis()
+            syncedAtMs = System.currentTimeMillis(),
+            isPartialFallback = false
         )
+    }
+
+    private fun inputMarginalVbytes(addressType: BitcoinAddressType): Long = when (addressType) {
+        BitcoinAddressType.NATIVE_SEGWIT_BIP84 -> 68L
+        BitcoinAddressType.NESTED_SEGWIT_BIP49 -> 91L
+    }
+
+    private fun isOwnSnapshotAddress(snapshot: BitcoinWalletSnapshot, address: String): Boolean {
+        val clean = address.trim()
+        if (clean.isEmpty()) return false
+        return snapshot.derivedAddresses.any { it.address.equals(clean, ignoreCase = true) } ||
+            clean.equals(snapshot.primarySegwitAddress.trim(), ignoreCase = true) ||
+            clean.equals(snapshot.primaryNestedSegwitAddress.trim(), ignoreCase = true) ||
+            clean.equals(snapshot.nextUnusedSegwitReceiveAddress.trim(), ignoreCase = true) ||
+            clean.equals(snapshot.nextUnusedNestedSegwitReceiveAddress.trim(), ignoreCase = true) ||
+            clean.equals(snapshot.nextUnusedSegwitChangeAddress.trim(), ignoreCase = true)
+    }
+
+    private fun enforceBtcFeeGuards(
+        feeSats: Long,
+        referenceAmountSats: Long,
+        allowHighFeeOverride: Boolean
+    ): Result<String?> {
+        val safeDenom = referenceAmountSats.coerceAtLeast(1L).toDouble()
+        val feeExceedsAbsoluteCap = feeSats > MAX_ABSOLUTE_BTC_FEE_SATS
+        val feeRatio = feeSats.toDouble() / safeDenom
+        val feeExceedsRatioCap = feeRatio > MAX_FEE_TO_AMOUNT_RATIO
+        if (!allowHighFeeOverride && (feeExceedsAbsoluteCap || feeExceedsRatioCap)) {
+            val pctStr = String.format(Locale.US, "%.1f%%", feeRatio * 100.0)
+            return Result.failure(
+                IllegalArgumentException(
+                    "Bitcoin network fee (${formatBtc(feeSats)} BTC / $feeSats sats, $pctStr of send amount) " +
+                        "exceeds safety guard (max ${formatBtc(MAX_ABSOLUTE_BTC_FEE_SATS)} BTC or ${(MAX_FEE_TO_AMOUNT_RATIO * 100).toInt()}% of send). " +
+                        "Lower the sat/vB rate or explicitly confirm high-fee override."
+                )
+            )
+        }
+        val highFeeWarning = if (feeExceedsAbsoluteCap || feeExceedsRatioCap || feeRatio > WARN_FEE_TO_AMOUNT_RATIO) {
+            val pctStr = String.format(Locale.US, "%.1f%%", feeRatio * 100.0)
+            "High Bitcoin fee: ${formatBtc(feeSats)} BTC ($feeSats sats, $pctStr of send amount)."
+        } else {
+            null
+        }
+        return Result.success(highFeeWarning)
     }
 
     fun prepareBtcSend(
@@ -308,21 +378,38 @@ class BitcoinWalletSyncAndTxEngine(
             return Result.failure(IllegalArgumentException("Fee rate ($feeRateSatPerVb sat/vB) exceeds safety cap ($MAX_FEE_RATE_SAT_PER_VB sat/vB)."))
         }
         val cleanFeeRate = feeRateSatPerVb.coerceAtLeast(1)
+        val changeAddr = snapshot.nextUnusedSegwitChangeAddress.ifBlank { snapshot.primarySegwitAddress }.trim()
+        if (!BitcoinCryptoEngine.isValidMainnetAddress(changeAddr)) {
+            return Result.failure(IllegalStateException("Bitcoin change address is missing or invalid; sync your Bitcoin wallet."))
+        }
         val rawPositiveUtxos = snapshot.spendableUtxos.filter { it.valueSats in 1L..MAX_BTC_SATS }
         if (rawPositiveUtxos.isEmpty()) {
             return Result.failure(IllegalStateException("No spendable Bitcoin UTXOs available."))
         }
-        val utxos = pendingSpentTracker.filterUnspentBtc(accountId, rawPositiveUtxos)
-            .sortedWith(compareByDescending<BitcoinUtxoInputSpec> { it.confirmed }.thenByDescending { it.valueSats })
-        if (utxos.isEmpty()) {
+        val pendingFiltered = pendingSpentTracker.filterUnspentBtc(accountId, rawPositiveUtxos)
+        if (pendingFiltered.isEmpty()) {
             return Result.failure(
                 IllegalStateException(
                     "All available Bitcoin UTXOs are already spent in a pending mempool transaction. Wait for confirmation or change output before sending again."
                 )
             )
         }
+        val utxos = pendingFiltered
+            .filter { u ->
+                val minEconomicalSats = runCatching {
+                    Math.multiplyExact(inputMarginalVbytes(u.addressType), cleanFeeRate.toLong())
+                }.getOrDefault(Long.MAX_VALUE)
+                u.valueSats > minEconomicalSats
+            }
+            .sortedWith(compareByDescending<BitcoinUtxoInputSpec> { it.confirmed }.thenByDescending { it.valueSats })
+        if (utxos.isEmpty()) {
+            return Result.failure(
+                IllegalStateException(
+                    "Available Bitcoin UTXOs are uneconomical to spend at $cleanFeeRate sat/vB."
+                )
+            )
+        }
 
-        val changeAddr = snapshot.nextUnusedSegwitChangeAddress.ifBlank { snapshot.primarySegwitAddress }
         val selected = ArrayList<BitcoinUtxoInputSpec>()
         var sumSats = 0L
         var estVsize = 141L
@@ -331,6 +418,7 @@ class BitcoinWalletSyncAndTxEngine(
         } catch (ae: ArithmeticException) {
             return Result.failure(IllegalArgumentException("Bitcoin fee calculation overflow.", ae))
         }
+        var fittedSingleOutput = false
 
         for (u in utxos) {
             selected.add(u)
@@ -354,10 +442,28 @@ class BitcoinWalletSyncAndTxEngine(
             }
             val neededWithChange = runCatching { Math.addExact(amountSats, feeSats) }.getOrNull() ?: Long.MAX_VALUE
             if (sumSats >= neededWithChange) break
+
+            // Clean 1-output fit when remainder < DUST_THRESHOLD_SATS (avoid pulling an extra UTXO needlessly)
+            val singleOutVsize = BitcoinCryptoEngine.estimateTransactionVsize(
+                selected,
+                listOf(BitcoinTxOutputSpec(cleanRecipient, amountSats))
+            )
+            val singleOutFee = try {
+                Math.multiplyExact(singleOutVsize, cleanFeeRate.toLong())
+            } catch (ae: ArithmeticException) {
+                return Result.failure(IllegalArgumentException("Bitcoin fee calculation overflow.", ae))
+            }
+            val neededSingle = runCatching { Math.addExact(amountSats, singleOutFee) }.getOrNull() ?: Long.MAX_VALUE
+            if (sumSats >= neededSingle && (sumSats - neededSingle) < DUST_THRESHOLD_SATS) {
+                estVsize = singleOutVsize
+                feeSats = singleOutFee
+                fittedSingleOutput = true
+                break
+            }
         }
 
         val neededAfterLoop = runCatching { Math.addExact(amountSats, feeSats) }.getOrNull() ?: Long.MAX_VALUE
-        if (sumSats < neededAfterLoop) {
+        if (!fittedSingleOutput && sumSats < neededAfterLoop) {
             // Retry without change output in case exact spend fits without change
             val singleOutVsize = BitcoinCryptoEngine.estimateTransactionVsize(
                 selected,
@@ -381,30 +487,14 @@ class BitcoinWalletSyncAndTxEngine(
         }
 
         val rawChange = Math.subtractExact(Math.subtractExact(sumSats, amountSats), feeSats)
-        val finalChange = if (rawChange >= DUST_THRESHOLD_SATS) rawChange else 0L
+        val finalChange = if (!fittedSingleOutput && rawChange >= DUST_THRESHOLD_SATS) rawChange else 0L
         val effectiveFee = if (finalChange == 0L) Math.subtractExact(sumSats, amountSats) else feeSats
 
-        // P2-5: Enforce absolute BTC fee ceiling & fee-to-send ratio guard unless explicitly overridden.
-        val feeExceedsAbsoluteCap = effectiveFee > MAX_ABSOLUTE_BTC_FEE_SATS
-        val feeExceedsRatioCap = (effectiveFee.toDouble() / amountSats.toDouble()) > MAX_FEE_TO_AMOUNT_RATIO
-        if (!allowHighFeeOverride && (feeExceedsAbsoluteCap || feeExceedsRatioCap)) {
-            val pctStr = String.format(Locale.US, "%.1f%%", (effectiveFee.toDouble() / amountSats.toDouble()) * 100.0)
-            return Result.failure(
-                IllegalArgumentException(
-                    "Bitcoin network fee (${formatBtc(effectiveFee)} BTC / $effectiveFee sats, $pctStr of send amount) " +
-                        "exceeds safety guard (max ${formatBtc(MAX_ABSOLUTE_BTC_FEE_SATS)} BTC or ${(MAX_FEE_TO_AMOUNT_RATIO * 100).toInt()}% of send). " +
-                        "Lower the sat/vB rate or explicitly confirm high-fee override."
-                )
-            )
-        }
-        val highFeeWarning = if (feeExceedsAbsoluteCap || feeExceedsRatioCap ||
-            (effectiveFee.toDouble() / amountSats.toDouble()) > WARN_FEE_TO_AMOUNT_RATIO
-        ) {
-            val pctStr = String.format(Locale.US, "%.1f%%", (effectiveFee.toDouble() / amountSats.toDouble()) * 100.0)
-            "High Bitcoin fee: ${formatBtc(effectiveFee)} BTC ($effectiveFee sats, $pctStr of send amount)."
-        } else {
-            null
-        }
+        val highFeeWarning = enforceBtcFeeGuards(
+            feeSats = effectiveFee,
+            referenceAmountSats = amountSats,
+            allowHighFeeOverride = allowHighFeeOverride
+        ).getOrElse { return Result.failure(it) }
 
         val finalOutputs = buildList {
             add(BitcoinTxOutputSpec(cleanRecipient, amountSats))
@@ -426,7 +516,402 @@ class BitcoinWalletSyncAndTxEngine(
                 selectedInputs = selected,
                 outputs = finalOutputs,
                 accountId = accountId,
-                highFeeWarning = highFeeWarning
+                highFeeWarning = highFeeWarning,
+                isSelfTransfer = isOwnSnapshotAddress(snapshot, cleanRecipient)
+            )
+        )
+    }
+
+    fun prepareBtcSendMax(
+        snapshot: BitcoinWalletSnapshot,
+        recipientAddress: String,
+        feeRateSatPerVb: Int,
+        accountId: String = "",
+        allowHighFeeOverride: Boolean = false
+    ): Result<PreparedBitcoinSendPlan> {
+        val cleanRecipient = recipientAddress.trim()
+        if (!BitcoinCryptoEngine.isValidMainnetAddress(cleanRecipient)) {
+            return Result.failure(IllegalArgumentException("Enter a valid Bitcoin Mainnet address (bc1q..., bc1p..., 1..., or 3...)."))
+        }
+        if (feeRateSatPerVb > MAX_FEE_RATE_SAT_PER_VB) {
+            return Result.failure(IllegalArgumentException("Fee rate ($feeRateSatPerVb sat/vB) exceeds safety cap ($MAX_FEE_RATE_SAT_PER_VB sat/vB)."))
+        }
+        val cleanFeeRate = feeRateSatPerVb.coerceAtLeast(1)
+        val rawPositiveUtxos = snapshot.spendableUtxos.filter { it.valueSats in 1L..MAX_BTC_SATS }
+        if (rawPositiveUtxos.isEmpty()) {
+            return Result.failure(IllegalStateException("No spendable Bitcoin UTXOs available."))
+        }
+        val pendingFiltered = pendingSpentTracker.filterUnspentBtc(accountId, rawPositiveUtxos)
+        if (pendingFiltered.isEmpty()) {
+            return Result.failure(
+                IllegalStateException(
+                    "All available Bitcoin UTXOs are already spent in a pending mempool transaction. Wait for confirmation or change output before sending again."
+                )
+            )
+        }
+        val economicalUtxos = pendingFiltered
+            .filter { u ->
+                val minEconomicalSats = runCatching {
+                    Math.multiplyExact(inputMarginalVbytes(u.addressType), cleanFeeRate.toLong())
+                }.getOrDefault(Long.MAX_VALUE)
+                u.valueSats > minEconomicalSats
+            }
+            .sortedWith(compareByDescending<BitcoinUtxoInputSpec> { it.confirmed }.thenByDescending { it.valueSats })
+        if (economicalUtxos.isEmpty()) {
+            return Result.failure(
+                IllegalStateException(
+                    "Available Bitcoin UTXOs are uneconomical to spend at $cleanFeeRate sat/vB."
+                )
+            )
+        }
+
+        var totalInSats = 0L
+        for (u in economicalUtxos) {
+            totalInSats = try {
+                Math.addExact(totalInSats, u.valueSats)
+            } catch (ae: ArithmeticException) {
+                return Result.failure(IllegalArgumentException("Bitcoin UTXO sum overflow.", ae))
+            }
+            if (totalInSats > MAX_BTC_SATS) {
+                return Result.failure(IllegalArgumentException("Selected Bitcoin UTXO sum exceeds maximum BTC supply."))
+            }
+        }
+
+        val finalVsize = BitcoinCryptoEngine.estimateTransactionVsize(
+            economicalUtxos,
+            listOf(BitcoinTxOutputSpec(cleanRecipient, totalInSats))
+        )
+        val feeSats = try {
+            Math.multiplyExact(finalVsize, cleanFeeRate.toLong())
+        } catch (ae: ArithmeticException) {
+            return Result.failure(IllegalArgumentException("Bitcoin fee calculation overflow.", ae))
+        }
+        val sendAmountSats = totalInSats - feeSats
+        if (sendAmountSats < DUST_THRESHOLD_SATS) {
+            return Result.failure(
+                IllegalStateException(
+                    "Spendable Bitcoin balance (${formatBtc(totalInSats)} BTC) minus network fee ($feeSats sats) is below dust ($DUST_THRESHOLD_SATS sats)."
+                )
+            )
+        }
+
+        val highFeeWarning = enforceBtcFeeGuards(
+            feeSats = feeSats,
+            referenceAmountSats = sendAmountSats,
+            allowHighFeeOverride = allowHighFeeOverride
+        ).getOrElse { return Result.failure(it) }
+
+        val changeAddr = snapshot.nextUnusedSegwitChangeAddress.ifBlank { snapshot.primarySegwitAddress }.trim()
+        return Result.success(
+            PreparedBitcoinSendPlan(
+                recipientAddress = cleanRecipient,
+                amountSats = sendAmountSats,
+                feeRateSatPerVb = cleanFeeRate,
+                estimatedVsizeBytes = finalVsize,
+                feeSats = feeSats,
+                changeAddress = changeAddr,
+                changeSats = 0L,
+                selectedInputs = economicalUtxos,
+                outputs = listOf(BitcoinTxOutputSpec(cleanRecipient, sendAmountSats)),
+                accountId = accountId,
+                highFeeWarning = highFeeWarning,
+                isSelfTransfer = isOwnSnapshotAddress(snapshot, cleanRecipient)
+            )
+        )
+    }
+
+    fun prepareBtcRbfBump(
+        snapshot: BitcoinWalletSnapshot,
+        originalTx: TransactionDetailRecord,
+        newFeeRateSatPerVb: Int,
+        accountId: String = "",
+        allowHighFeeOverride: Boolean = false
+    ): Result<PreparedBitcoinSendPlan> {
+        if (!originalTx.isBitcoinTx) {
+            return Result.failure(IllegalArgumentException("RBF fee bumping is only supported for Bitcoin transactions."))
+        }
+        if (!originalTx.isPendingMempool) {
+            return Result.failure(IllegalStateException("Transaction is already confirmed and cannot be RBF fee-bumped."))
+        }
+        if (newFeeRateSatPerVb > MAX_FEE_RATE_SAT_PER_VB) {
+            return Result.failure(IllegalArgumentException("Fee rate ($newFeeRateSatPerVb sat/vB) exceeds safety cap ($MAX_FEE_RATE_SAT_PER_VB sat/vB)."))
+        }
+        val cleanNewRate = newFeeRateSatPerVb.coerceAtLeast(1)
+
+        if (originalTx.inputs.isEmpty() || originalTx.outputs.isEmpty()) {
+            return Result.failure(IllegalStateException("Transaction input/output details are incomplete; sync Bitcoin wallet first."))
+        }
+        if (originalTx.btcRbfMeta != null && !originalTx.btcRbfMeta.isRbfSignaled) {
+            return Result.failure(IllegalStateException("Original transaction did not signal BIP-125 RBF (nSequence < 0xfffffffe)."))
+        }
+        if (originalTx.inputs.none { it.sequence < 0xFFFFFFFEL }) {
+            return Result.failure(IllegalStateException("Original transaction inputs did not signal BIP-125 RBF."))
+        }
+        for (out in originalTx.outputs) {
+            val addr = out.address.trim()
+            if (addr.isEmpty() || !BitcoinCryptoEngine.isValidMainnetAddress(addr)) {
+                return Result.failure(IllegalStateException("Cannot RBF-bump transaction containing unaddressable output (e.g., OP_RETURN)."))
+            }
+            if (out.coinAtoms < BigInteger.valueOf(DUST_THRESHOLD_SATS) || out.coinAtoms > BigInteger.valueOf(MAX_BTC_SATS)) {
+                return Result.failure(IllegalStateException("Cannot RBF-bump transaction containing sub-dust or invalid output amount."))
+            }
+        }
+
+        val addrMap = snapshot.derivedAddresses.associateBy { it.address.trim().lowercase(Locale.US) }
+        val origInputs = ArrayList<BitcoinUtxoInputSpec>(originalTx.inputs.size)
+        val seenOrigOutpoints = HashSet<String>(originalTx.inputs.size)
+        var origInputSumSats = 0L
+
+        for (inp in originalTx.inputs) {
+            val cleanSourceTxId = inp.sourceTxId.trim().lowercase(Locale.US)
+            if (!HEX_64_REGEX.matches(cleanSourceTxId) || inp.sourceVout < 0) {
+                return Result.failure(IllegalStateException("Original transaction input outpoint is missing; sync Bitcoin wallet before RBF bump."))
+            }
+            val outKey = PendingOutpoint.canonicalOutpointKey(cleanSourceTxId, inp.sourceVout)
+            if (!seenOrigOutpoints.add(outKey)) {
+                return Result.failure(IllegalStateException("Duplicate input outpoint in original transaction."))
+            }
+            if (inp.coinAtoms <= BigInteger.ZERO || inp.coinAtoms > BigInteger.valueOf(MAX_BTC_SATS)) {
+                return Result.failure(IllegalStateException("Invalid input value in original transaction."))
+            }
+            val derived = addrMap[inp.address.trim().lowercase(Locale.US)]
+                ?: return Result.failure(
+                    IllegalStateException("Cannot RBF-bump transaction with external or unsynced input (${inp.address.ifBlank { "unknown" }}).")
+                )
+            val valSats = inp.coinAtoms.toLong()
+            origInputSumSats = try {
+                Math.addExact(origInputSumSats, valSats)
+            } catch (ae: ArithmeticException) {
+                return Result.failure(IllegalArgumentException("Original input sum overflow.", ae))
+            }
+            if (origInputSumSats > MAX_BTC_SATS) {
+                return Result.failure(IllegalArgumentException("Original input sum exceeds maximum BTC supply."))
+            }
+            origInputs.add(
+                BitcoinUtxoInputSpec(
+                    txid = cleanSourceTxId,
+                    vout = inp.sourceVout,
+                    valueSats = valSats,
+                    address = derived.address,
+                    addressType = derived.addressType,
+                    chainType = derived.chainType,
+                    keyIndex = derived.index,
+                    confirmed = true
+                )
+            )
+        }
+
+        val origOutputs = originalTx.outputs.map { BitcoinTxOutputSpec(it.address.trim(), it.coinAtoms.toLong()) }
+        var origOutputSumSats = 0L
+        for (out in origOutputs) {
+            origOutputSumSats = try {
+                Math.addExact(origOutputSumSats, out.amountSats)
+            } catch (ae: ArithmeticException) {
+                return Result.failure(IllegalArgumentException("Original output sum overflow.", ae))
+            }
+        }
+        if (origInputSumSats <= origOutputSumSats) {
+            return Result.failure(IllegalStateException("Original transaction has non-positive fee."))
+        }
+        val origFeeSats = Math.subtractExact(origInputSumSats, origOutputSumSats)
+        val origVsize = (originalTx.btcRbfMeta?.vsizeBytes?.takeIf { it > 0L })
+            ?: BitcoinCryptoEngine.estimateTransactionVsize(origInputs, origOutputs)
+        val origFeeRate = (originalTx.btcRbfMeta?.feeRateSatPerVb?.takeIf { it > 0.0 })
+            ?: (origFeeSats.toDouble() / origVsize.toDouble())
+
+        if (cleanNewRate.toDouble() <= origFeeRate) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Replacement fee rate ($cleanNewRate sat/vB) must exceed original fee rate (${String.format(Locale.US, "%.2f", origFeeRate)} sat/vB)."
+                )
+            )
+        }
+
+        val ownIndices = ArrayList<Int>()
+        val externalIndices = ArrayList<Int>()
+        originalTx.outputs.forEachIndexed { idx, out ->
+            val isOwn = out.isOwnDerivedAddress || addrMap.containsKey(out.address.trim().lowercase(Locale.US))
+            if (isOwn) ownIndices.add(idx) else externalIndices.add(idx)
+        }
+
+        val reducibleIdx: Int? = if (externalIndices.isNotEmpty()) {
+            ownIndices.lastOrNull { idx ->
+                addrMap[origOutputs[idx].address.lowercase(Locale.US)]?.chainType == HdChainType.CHANGE
+            } ?: ownIndices.maxByOrNull { origOutputs[it].amountSats }
+        } else {
+            ownIndices.maxByOrNull { origOutputs[it].amountSats } ?: ownIndices.lastOrNull()
+        }
+
+        val fixedIndices = origOutputs.indices.filter { it != reducibleIdx }
+        val fixedOutputsSum = fixedIndices.fold(0L) { acc, idx -> Math.addExact(acc, origOutputs[idx].amountSats) }
+
+        val fallbackChangeAddr = snapshot.nextUnusedSegwitChangeAddress.ifBlank { snapshot.primarySegwitAddress }.trim()
+        val changeOutAddr = reducibleIdx?.let { origOutputs[it].address } ?: fallbackChangeAddr
+
+        fun requiredFeeForVsize(vsize: Long): Long? {
+            val targetAtRate = runCatching { Math.multiplyExact(vsize, cleanNewRate.toLong()) }.getOrNull() ?: return null
+            val minBip125 = runCatching { Math.addExact(origFeeSats, vsize) }.getOrNull() ?: return null
+            return maxOf(targetAtRate, minBip125)
+        }
+
+        var selectedInputs = origInputs.toMutableList()
+        var currentInputSum = origInputSumSats
+        var finalOutputs: List<BitcoinTxOutputSpec>? = null
+        var finalVsize = 0L
+        var finalFeeSats = 0L
+        var finalChangeSats = 0L
+
+        fun tryFitOutputs(
+            candInputs: List<BitcoinUtxoInputSpec>,
+            candInputSum: Long,
+            allowLargerMinerBurn: Boolean = false
+        ): Boolean {
+            if (reducibleIdx != null) {
+                val candVsizeWithReducible = BitcoinCryptoEngine.estimateTransactionVsize(candInputs, origOutputs)
+                val reqFeeWithReducible = requiredFeeForVsize(candVsizeWithReducible) ?: return false
+                val neededWithReducible = runCatching {
+                    Math.addExact(Math.addExact(fixedOutputsSum, DUST_THRESHOLD_SATS), reqFeeWithReducible)
+                }.getOrNull() ?: Long.MAX_VALUE
+                if (candInputSum >= neededWithReducible) {
+                    val newReducibleAmt = Math.subtractExact(Math.subtractExact(candInputSum, fixedOutputsSum), reqFeeWithReducible)
+                    val builtOuts = origOutputs.mapIndexed { idx, out ->
+                        if (idx == reducibleIdx) out.copy(amountSats = newReducibleAmt) else out
+                    }
+                    val actualVsize = BitcoinCryptoEngine.estimateTransactionVsize(candInputs, builtOuts)
+                    val actualMinFee = requiredFeeForVsize(actualVsize) ?: return false
+                    if (reqFeeWithReducible >= actualMinFee) {
+                        finalOutputs = builtOuts
+                        finalVsize = actualVsize
+                        finalFeeSats = reqFeeWithReducible
+                        finalChangeSats = if (externalIndices.isNotEmpty()) newReducibleAmt else 0L
+                        return true
+                    }
+                }
+                if (externalIndices.isNotEmpty()) {
+                    // External outputs exist: drop change output if leftover < DUST_THRESHOLD_SATS (or as fallback if no extra UTXOs can fund change)
+                    val outputsWithoutChange = fixedIndices.map { origOutputs[it] }
+                    val vsizeNoChange = BitcoinCryptoEngine.estimateTransactionVsize(candInputs, outputsWithoutChange)
+                    val reqFeeNoChange = requiredFeeForVsize(vsizeNoChange) ?: return false
+                    val neededNoChange = runCatching { Math.addExact(fixedOutputsSum, reqFeeNoChange) }.getOrNull() ?: Long.MAX_VALUE
+                    if (candInputSum >= neededNoChange) {
+                        val leftover = Math.subtractExact(candInputSum, neededNoChange)
+                        if (leftover < DUST_THRESHOLD_SATS || allowLargerMinerBurn) {
+                            finalOutputs = outputsWithoutChange
+                            finalVsize = vsizeNoChange
+                            finalFeeSats = Math.subtractExact(candInputSum, fixedOutputsSum)
+                            finalChangeSats = 0L
+                            return true
+                        }
+                    }
+                }
+                return false
+            } else {
+                // Original tx had no own/change output (only external outputs)
+                if (candInputs.size == origInputs.size) {
+                    // Cannot satisfy BIP-125 fee bump without adding inputs
+                    return false
+                }
+                if (BitcoinCryptoEngine.isValidMainnetAddress(fallbackChangeAddr)) {
+                    val outputsWithNewChange = origOutputs + BitcoinTxOutputSpec(fallbackChangeAddr, DUST_THRESHOLD_SATS)
+                    val vsizeWithChange = BitcoinCryptoEngine.estimateTransactionVsize(candInputs, outputsWithNewChange)
+                    val reqFeeWithChange = requiredFeeForVsize(vsizeWithChange) ?: return false
+                    val neededWithChange = runCatching {
+                        Math.addExact(Math.addExact(origOutputSumSats, DUST_THRESHOLD_SATS), reqFeeWithChange)
+                    }.getOrNull() ?: Long.MAX_VALUE
+                    if (candInputSum >= neededWithChange) {
+                        val newChangeAmt = Math.subtractExact(Math.subtractExact(candInputSum, origOutputSumSats), reqFeeWithChange)
+                        val builtOuts = origOutputs + BitcoinTxOutputSpec(fallbackChangeAddr, newChangeAmt)
+                        finalOutputs = builtOuts
+                        finalVsize = BitcoinCryptoEngine.estimateTransactionVsize(candInputs, builtOuts)
+                        finalFeeSats = reqFeeWithChange
+                        finalChangeSats = newChangeAmt
+                        return true
+                    }
+                }
+                val vsizeNoChange = BitcoinCryptoEngine.estimateTransactionVsize(candInputs, origOutputs)
+                val reqFeeNoChange = requiredFeeForVsize(vsizeNoChange) ?: return false
+                val neededNoChange = runCatching { Math.addExact(origOutputSumSats, reqFeeNoChange) }.getOrNull() ?: Long.MAX_VALUE
+                if (candInputSum >= neededNoChange) {
+                    val leftover = Math.subtractExact(candInputSum, neededNoChange)
+                    if (leftover < DUST_THRESHOLD_SATS || allowLargerMinerBurn || !BitcoinCryptoEngine.isValidMainnetAddress(fallbackChangeAddr)) {
+                        finalOutputs = origOutputs
+                        finalVsize = vsizeNoChange
+                        finalFeeSats = Math.subtractExact(candInputSum, origOutputSumSats)
+                        finalChangeSats = 0L
+                        return true
+                    }
+                }
+                return false
+            }
+        }
+
+        if (!tryFitOutputs(selectedInputs, currentInputSum)) {
+            val extraPool = pendingSpentTracker.filterUnspentBtc(accountId, snapshot.spendableUtxos)
+                .filter { it.valueSats in 1L..MAX_BTC_SATS }
+                .filterNot { PendingOutpoint.canonicalOutpointKey(it.txid, it.vout) in seenOrigOutpoints }
+                .filter { u ->
+                    val minEconomical = runCatching {
+                        Math.multiplyExact(inputMarginalVbytes(u.addressType), cleanNewRate.toLong())
+                    }.getOrDefault(Long.MAX_VALUE)
+                    u.valueSats > minEconomical
+                }
+                .sortedWith(compareByDescending<BitcoinUtxoInputSpec> { it.confirmed }.thenByDescending { it.valueSats })
+
+            for (extra in extraPool) {
+                selectedInputs.add(extra)
+                currentInputSum = try {
+                    Math.addExact(currentInputSum, extra.valueSats)
+                } catch (ae: ArithmeticException) {
+                    return Result.failure(IllegalArgumentException("RBF replacement input sum overflow.", ae))
+                }
+                if (currentInputSum > MAX_BTC_SATS) {
+                    return Result.failure(IllegalArgumentException("RBF replacement input sum exceeds maximum BTC supply."))
+                }
+                if (tryFitOutputs(selectedInputs, currentInputSum)) break
+            }
+            if (finalOutputs == null && !tryFitOutputs(origInputs, origInputSumSats, allowLargerMinerBurn = true)) {
+                tryFitOutputs(selectedInputs, currentInputSum, allowLargerMinerBurn = true)
+            }
+        }
+
+        val resolvedOutputs = finalOutputs ?: return Result.failure(
+            IllegalStateException("Insufficient spendable BTC balance to RBF-bump fee to $cleanNewRate sat/vB.")
+        )
+        val isSelfTransfer = externalIndices.isEmpty()
+        val recipientAddr = if (isSelfTransfer) {
+            resolvedOutputs.first().address
+        } else {
+            origOutputs[externalIndices.first()].address
+        }
+        val sendAmountSats = if (isSelfTransfer) {
+            resolvedOutputs.sumOf { it.amountSats }
+        } else {
+            externalIndices.sumOf { origOutputs[it].amountSats }
+        }
+        val highFeeWarning = enforceBtcFeeGuards(
+            feeSats = finalFeeSats,
+            referenceAmountSats = sendAmountSats.coerceAtLeast(DUST_THRESHOLD_SATS),
+            allowHighFeeOverride = allowHighFeeOverride
+        ).getOrElse { return Result.failure(it) }
+
+        return Result.success(
+            PreparedBitcoinSendPlan(
+                recipientAddress = recipientAddr,
+                amountSats = sendAmountSats,
+                feeRateSatPerVb = cleanNewRate,
+                estimatedVsizeBytes = finalVsize,
+                feeSats = finalFeeSats,
+                changeAddress = if (finalChangeSats > 0L) changeOutAddr else "",
+                changeSats = finalChangeSats,
+                selectedInputs = selectedInputs,
+                outputs = resolvedOutputs,
+                accountId = accountId,
+                highFeeWarning = highFeeWarning,
+                isRbfReplacement = true,
+                replacedTxId = originalTx.txId.trim(),
+                originalFeeSats = origFeeSats,
+                originalFeeRateSatPerVb = origFeeRate,
+                isSelfTransfer = isSelfTransfer
             )
         )
     }
@@ -480,6 +965,70 @@ class BitcoinWalletSyncAndTxEngine(
                 mlCounterpartyTimelockBlocks = mlCounterpartyTimelockBlocks
             )
         }
+    }
+
+    private fun buildOptimisticInputs(inputs: List<BitcoinUtxoInputSpec>): List<DecodedTxInputItem> =
+        inputs.mapIndexed { idx, inp ->
+            val cleanTxid = inp.txid.trim().lowercase(Locale.US)
+            DecodedTxInputItem(
+                index = idx,
+                inputType = "BTC UTXO",
+                sourceOutpoint = if (cleanTxid.isNotBlank()) "${cleanTxid.take(10)}…:${inp.vout}" else "",
+                address = inp.address,
+                isOwnDerivedAddress = true,
+                derivedPathLabel = "${if (inp.addressType == BitcoinAddressType.NATIVE_SEGWIT_BIP84) "84'" else "49'"}/${inp.chainType.pathBranch}/${inp.keyIndex}",
+                coinAtoms = BigInteger.valueOf(inp.valueSats),
+                coinSymbol = "BTC",
+                coinDecimals = 8,
+                sourceTxId = cleanTxid,
+                sourceVout = inp.vout,
+                sequence = BitcoinCryptoEngine.RBF_SEQUENCE
+            )
+        }
+
+    private fun buildOptimisticOutputs(
+        plan: PreparedBitcoinSendPlan,
+        isSelfTransfer: Boolean
+    ): List<DecodedTxOutputItem> =
+        plan.outputs.mapIndexed { idx, out ->
+            val isOwnOut = isSelfTransfer ||
+                (plan.changeAddress.isNotBlank() && out.address.equals(plan.changeAddress, ignoreCase = true)) ||
+                plan.selectedInputs.any { it.address.equals(out.address, ignoreCase = true) }
+            val outType = when {
+                out.address.startsWith("bc1p", ignoreCase = true) -> "V1_P2TR"
+                out.address.startsWith("bc1q", ignoreCase = true) && out.address.length > 44 -> "V0_P2WSH"
+                out.address.startsWith("bc1q", ignoreCase = true) -> "V0_P2WPKH"
+                out.address.startsWith("3") -> "P2SH"
+                else -> "P2PKH"
+            }
+            DecodedTxOutputItem(
+                index = idx,
+                outputType = outType,
+                address = out.address,
+                isOwnDerivedAddress = isOwnOut,
+                coinAtoms = BigInteger.valueOf(out.amountSats),
+                coinSymbol = "BTC",
+                coinDecimals = 8
+            )
+        }
+
+    private fun buildOptimisticRbfMeta(
+        signed: SignedBitcoinTransactionResult,
+        outputs: List<BitcoinTxOutputSpec>
+    ): BtcRbfMetadata {
+        val rate = if (signed.vsizeBytes > 0L && signed.feeSats > 0L) {
+            signed.feeSats.toDouble() / signed.vsizeBytes.toDouble()
+        } else 0.0
+        val hasBadOutput = outputs.isEmpty() || outputs.any {
+            it.address.isBlank() || it.amountSats < DUST_THRESHOLD_SATS
+        }
+        return BtcRbfMetadata(
+            isRbfSignaled = true,
+            vsizeBytes = signed.vsizeBytes,
+            feeRateSatPerVb = rate,
+            allInputsOwn = true,
+            canRbfBump = signed.vsizeBytes > 0L && !hasBadOutput
+        )
     }
 
     suspend fun signAndBroadcastBtcSend(
@@ -567,15 +1116,30 @@ class BitcoinWalletSyncAndTxEngine(
             )
         }
         val isHtlc = plan.htlcContractSpec != null
+        val isSelfTransfer = !isHtlc && (
+            plan.isSelfTransfer ||
+                plan.outputs.all { out ->
+                    (plan.changeAddress.isNotBlank() && out.address.equals(plan.changeAddress, ignoreCase = true)) ||
+                        plan.selectedInputs.any { inp -> inp.address.equals(out.address, ignoreCase = true) }
+                }
+            )
+        val optimisticAction = when {
+            isHtlc -> WalletTxActionType.BTC_HTLC_SWAP
+            isSelfTransfer -> WalletTxActionType.SELF_TRANSFER
+            else -> WalletTxActionType.BTC_SENT
+        }
+        val optimisticNetSats = if (isSelfTransfer) -signed.feeSats else -(plan.amountSats + signed.feeSats)
         val optimistic = TransactionDetailRecord(
             txId = effectiveTxid,
             status = WalletTxConfirmationStatus.MEMPOOL,
             confirmations = 0L,
             timestampMs = System.currentTimeMillis(),
-            actionType = if (isHtlc) WalletTxActionType.BTC_HTLC_SWAP else WalletTxActionType.BTC_SENT,
+            actionType = optimisticAction,
             netMlDeltaAtoms = BigInteger.ZERO,
             feeAtoms = BigInteger.ZERO,
             counterpartyPrimary = plan.recipientAddress,
+            inputs = buildOptimisticInputs(plan.selectedInputs),
+            outputs = buildOptimisticOutputs(plan, isSelfTransfer),
             dexMeta = plan.htlcContractSpec?.let { spec ->
                 DecodedDexTxMeta(
                     orderId = "BTC P2WSH ${spec.secretHashHex.take(12)}…",
@@ -586,8 +1150,9 @@ class BitcoinWalletSyncAndTxEngine(
             },
             memoOrNote = "Broadcast to Bitcoin Mainnet mempool (${plan.feeRateSatPerVb} sat/vB, ${signed.vsizeBytes} vB)",
             assetSymbol = "BTC",
-            btcNetSats = -(plan.amountSats + signed.feeSats),
-            btcFeeSats = signed.feeSats
+            btcNetSats = optimisticNetSats,
+            btcFeeSats = signed.feeSats,
+            btcRbfMeta = buildOptimisticRbfMeta(signed, plan.outputs)
         )
 
         Result.success(
@@ -600,20 +1165,151 @@ class BitcoinWalletSyncAndTxEngine(
         )
     }
 
+    suspend fun signAndBroadcastBtcRbfBump(
+        vaultManager: WalletVaultManager,
+        plan: PreparedBitcoinSendPlan,
+        persistenceStore: HtlcSwapPersistenceStore? = null,
+        unlockedCipher: Cipher? = null
+    ): Result<BroadcastBitcoinOutcome> = withContext(Dispatchers.IO) {
+        val cleanReplacedTxId = plan.replacedTxId?.trim()?.lowercase(Locale.US).orEmpty()
+        if (!plan.isRbfReplacement || !HEX_64_REGEX.matches(cleanReplacedTxId)) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Expected a prepared Bitcoin RBF replacement plan with a valid replacedTxId.")
+            )
+        }
+        val signed = vaultManager.withDecryptedSecret(
+            expectedAccountId = plan.accountId.takeIf { it.isNotBlank() },
+            unlockedCipher = unlockedCipher
+        ) { mnemonic, passphrase ->
+            BitcoinCryptoEngine.buildAndSignTransaction(
+                mnemonic = mnemonic,
+                passphrase = passphrase,
+                inputs = plan.selectedInputs,
+                outputs = plan.outputs
+            )
+        }.getOrElse { err ->
+            return@withContext Result.failure(err)
+        }
+
+        val broadcastTxid = esplora.broadcastRawTx(signed.rawTxHex).getOrElse { err ->
+            return@withContext Result.failure(err)
+        }
+        val effectiveTxid = broadcastTxid.ifBlank { signed.txid }
+
+        pendingSpentTracker.markBtcSpent(
+            accountId = plan.accountId,
+            inputs = plan.selectedInputs,
+            spendingTxId = effectiveTxid
+        )
+
+        var matchedHtlcRecord: PersistedHtlcSwapRecord? = null
+        if (persistenceStore != null) {
+            val matchingHtlcRecords = persistenceStore.listActive()
+                .filter { rec ->
+                    rec.chainLeg == HtlcSwapChainLeg.BITCOIN &&
+                        rec.fundingTxId.equals(cleanReplacedTxId, ignoreCase = true)
+                }
+            for (rec in matchingHtlcRecords) {
+                val newFundingVout = plan.outputs.indexOfFirst { out ->
+                    rec.p2wshAddress.isNotBlank() && out.address.equals(rec.p2wshAddress, ignoreCase = true)
+                }
+                if (newFundingVout >= 0) {
+                    persistenceStore.updateStatus(
+                        swapId = rec.swapId,
+                        status = HtlcSwapLifecycleStatus.BROADCAST_MEMPOOL,
+                        fundingTxId = effectiveTxid,
+                        fundingVout = newFundingVout
+                    )
+                    matchedHtlcRecord = rec.copy(fundingTxId = effectiveTxid, fundingVout = newFundingVout)
+                }
+            }
+        }
+
+        val isHtlc = matchedHtlcRecord != null || plan.htlcContractSpec != null
+        val isSelfTransfer = !isHtlc && (
+            plan.isSelfTransfer ||
+                plan.outputs.all { out ->
+                    (plan.changeAddress.isNotBlank() && out.address.equals(plan.changeAddress, ignoreCase = true)) ||
+                        plan.selectedInputs.any { inp -> inp.address.equals(out.address, ignoreCase = true) }
+                }
+            )
+        val optimisticAction = when {
+            isHtlc -> WalletTxActionType.BTC_HTLC_SWAP
+            isSelfTransfer -> WalletTxActionType.SELF_TRANSFER
+            else -> WalletTxActionType.BTC_SENT
+        }
+        val optimisticNetSats = if (isSelfTransfer) -signed.feeSats else -(plan.amountSats + signed.feeSats)
+        val optimistic = TransactionDetailRecord(
+            txId = effectiveTxid,
+            status = WalletTxConfirmationStatus.MEMPOOL,
+            confirmations = 0L,
+            timestampMs = System.currentTimeMillis(),
+            actionType = optimisticAction,
+            netMlDeltaAtoms = BigInteger.ZERO,
+            feeAtoms = BigInteger.ZERO,
+            counterpartyPrimary = plan.recipientAddress,
+            inputs = buildOptimisticInputs(plan.selectedInputs),
+            outputs = buildOptimisticOutputs(plan, isSelfTransfer),
+            dexMeta = matchedHtlcRecord?.let { rec ->
+                DecodedDexTxMeta(
+                    orderId = "BTC P2WSH ${rec.secretHashHex.take(12)}…",
+                    actionSummary = "RBF-Bumped Bitcoin HTLC Funding (${rec.refundCsvBlocks} BTC blocks CSV)",
+                    giveAssetLabel = rec.amountDisplay.ifBlank { "${formatBtc(plan.amountSats)} BTC" },
+                    askAssetLabel = "Mintlayer ML Atomic Swap"
+                )
+            },
+            memoOrNote = "RBF Replacement (${plan.feeRateSatPerVb} sat/vB, ${signed.vsizeBytes} vB; replaced ${cleanReplacedTxId.take(12)}…)",
+            assetSymbol = "BTC",
+            btcNetSats = optimisticNetSats,
+            btcFeeSats = signed.feeSats,
+            btcRbfMeta = buildOptimisticRbfMeta(signed, plan.outputs)
+        )
+
+        Result.success(
+            BroadcastBitcoinOutcome(
+                txid = effectiveTxid,
+                rawTxHex = signed.rawTxHex,
+                optimisticRecord = optimistic,
+                htlcContractSpec = plan.htlcContractSpec,
+                replacedTxId = cleanReplacedTxId
+            )
+        )
+    }
+
+    private data class VerifiedHtlcOutpoint(
+        val parsedHtlc: ParsedBtcHtlcScript,
+        val fundingTxJson: JSONObject
+    )
+
     /**
      * P1-3: Cross-verifies `htlcTxid:htlcVout` against live Esplora transaction data BEFORE signing
      * a Bitcoin P2WSH HTLC Claim or Refund:
      *  1. Parses [witnessScriptHex] strictly (fails closed on malformed/unsupported scripts).
      *  2. Derives expected P2WSH `scriptpubkey` (`0020<sha256(witnessScript)>`) and `bc1q...` address.
-     *  3. Fetches `/address/{p2wsh}/txs` via [esplora] and confirms `htlcTxid:htlcVout` exists,
-     *     is not already spent, has `scriptpubkey == P2WSH(witnessScript)`, and `value == htlcAmountSats`.
+     *  3. Fetches `/tx/{txid}` and `/tx/{txid}/outspend/{vout}` via [esplora] (falling back to
+     *     `/address/{p2wsh}/txs` when a port does not implement those endpoints) and confirms
+     *     `htlcTxid:htlcVout` exists, is not already spent, has `scriptpubkey == P2WSH(witnessScript)`,
+     *     and `value == htlcAmountSats`.
      */
     internal suspend fun verifyBtcHtlcOutpointViaEsplora(
         htlcTxid: String,
         htlcVout: Int,
         htlcAmountSats: Long,
         witnessScriptHex: String
-    ): Result<ParsedBtcHtlcScript> {
+    ): Result<ParsedBtcHtlcScript> =
+        verifyBtcHtlcOutpointDetailedViaEsplora(
+            htlcTxid = htlcTxid,
+            htlcVout = htlcVout,
+            htlcAmountSats = htlcAmountSats,
+            witnessScriptHex = witnessScriptHex
+        ).map { it.parsedHtlc }
+
+    private suspend fun verifyBtcHtlcOutpointDetailedViaEsplora(
+        htlcTxid: String,
+        htlcVout: Int,
+        htlcAmountSats: Long,
+        witnessScriptHex: String
+    ): Result<VerifiedHtlcOutpoint> {
         val cleanTxid = htlcTxid.trim().removePrefix("0x").removePrefix("0X").lowercase(Locale.US)
         val cleanScript = witnessScriptHex.trim().removePrefix("0x").removePrefix("0X")
         val parsedHtlc = BitcoinCryptoEngine.parseHtlcWitnessScript(cleanScript)
@@ -628,31 +1324,83 @@ class BitcoinWalletSyncAndTxEngine(
         val expectedP2wshAddress = runCatching { BitcoinCryptoEngine.p2wshAddressFromWitnessScript(cleanScript) }
             .getOrElse { err -> return Result.failure(err) }
 
-        val txs = esplora.fetchAddressTxsResult(expectedP2wshAddress).getOrElse { err ->
-            return Result.failure(
-                IOException(
-                    "Unable to verify Bitcoin HTLC outpoint ($cleanTxid:$htlcVout) via Esplora before signing: ${err.message}",
-                    err
-                )
-            )
-        }
-
         var fundingTx: JSONObject? = null
         var alreadySpentByTxid: String? = null
-        for (i in 0 until txs.length()) {
-            val txObj = txs.optJSONObject(i) ?: continue
-            val txid = txObj.optString("txid", "").trim().lowercase(Locale.US)
-            if (txid == cleanTxid) {
-                fundingTx = txObj
+
+        val directTxRes = esplora.fetchTxJsonResult(cleanTxid)
+        if (directTxRes.isSuccess) {
+            fundingTx = directTxRes.getOrThrow()
+            val outspendRes = esplora.fetchTxOutspendResult(cleanTxid, htlcVout)
+            if (outspendRes.isSuccess) {
+                if (outspendRes.getOrThrow()) {
+                    alreadySpentByTxid = "on-chain spend"
+                }
+            } else {
+                val outspendErr = outspendRes.exceptionOrNull()
+                if (outspendErr is UnsupportedOperationException) {
+                    val txs = esplora.fetchAddressTxsResult(expectedP2wshAddress).getOrElse { err ->
+                        return Result.failure(
+                            IOException(
+                                "Unable to verify Bitcoin HTLC spend status ($cleanTxid:$htlcVout) via Esplora: ${err.message}",
+                                err
+                            )
+                        )
+                    }
+                    for (i in 0 until txs.length()) {
+                        val txObj = txs.optJSONObject(i) ?: continue
+                        val txid = txObj.optString("txid", "").trim().lowercase(Locale.US)
+                        val vinArr = txObj.optJSONArray("vin") ?: continue
+                        for (j in 0 until vinArr.length()) {
+                            val vin = vinArr.optJSONObject(j) ?: continue
+                            val prevTxid = vin.optString("txid", "").trim().lowercase(Locale.US)
+                            val prevVout = vin.optInt("vout", -1)
+                            if (prevTxid == cleanTxid && prevVout == htlcVout) {
+                                alreadySpentByTxid = txid.ifBlank { "unknown" }
+                            }
+                        }
+                    }
+                } else {
+                    return Result.failure(
+                        IOException(
+                            "Unable to verify Bitcoin HTLC outspend status ($cleanTxid:$htlcVout) via Esplora: ${outspendErr?.message}",
+                            outspendErr
+                        )
+                    )
+                }
             }
-            val vinArr = txObj.optJSONArray("vin")
-            if (vinArr != null) {
-                for (j in 0 until vinArr.length()) {
-                    val vin = vinArr.optJSONObject(j) ?: continue
-                    val prevTxid = vin.optString("txid", "").trim().lowercase(Locale.US)
-                    val prevVout = vin.optInt("vout", -1)
-                    if (prevTxid == cleanTxid && prevVout == htlcVout) {
-                        alreadySpentByTxid = txid.ifBlank { "unknown" }
+        } else {
+            val directErr = directTxRes.exceptionOrNull()
+            if (directErr !is UnsupportedOperationException) {
+                return Result.failure(
+                    IOException(
+                        "Unable to verify Bitcoin HTLC outpoint ($cleanTxid:$htlcVout) via Esplora before signing: ${directErr?.message}",
+                        directErr
+                    )
+                )
+            }
+            val txs = esplora.fetchAddressTxsResult(expectedP2wshAddress).getOrElse { err ->
+                return Result.failure(
+                    IOException(
+                        "Unable to verify Bitcoin HTLC outpoint ($cleanTxid:$htlcVout) via Esplora before signing: ${err.message}",
+                        err
+                    )
+                )
+            }
+            for (i in 0 until txs.length()) {
+                val txObj = txs.optJSONObject(i) ?: continue
+                val txid = txObj.optString("txid", "").trim().lowercase(Locale.US)
+                if (txid == cleanTxid) {
+                    fundingTx = txObj
+                }
+                val vinArr = txObj.optJSONArray("vin")
+                if (vinArr != null) {
+                    for (j in 0 until vinArr.length()) {
+                        val vin = vinArr.optJSONObject(j) ?: continue
+                        val prevTxid = vin.optString("txid", "").trim().lowercase(Locale.US)
+                        val prevVout = vin.optInt("vout", -1)
+                        if (prevTxid == cleanTxid && prevVout == htlcVout) {
+                            alreadySpentByTxid = txid.ifBlank { "unknown" }
+                        }
                     }
                 }
             }
@@ -666,7 +1414,7 @@ class BitcoinWalletSyncAndTxEngine(
         if (alreadySpentByTxid != null) {
             return Result.failure(
                 IllegalStateException(
-                    "Bitcoin HTLC outpoint $cleanTxid:$htlcVout is already spent by transaction $alreadySpentByTxid."
+                    "Bitcoin HTLC outpoint $cleanTxid:$htlcVout is already spent ($alreadySpentByTxid)."
                 )
             )
         }
@@ -697,7 +1445,7 @@ class BitcoinWalletSyncAndTxEngine(
                 )
             )
         }
-        return Result.success(parsedHtlc)
+        return Result.success(VerifiedHtlcOutpoint(parsedHtlc, resolvedFundingTx))
     }
 
     suspend fun signAndBroadcastBtcHtlcClaim(
@@ -885,7 +1633,7 @@ class BitcoinWalletSyncAndTxEngine(
         }
         // P1-3: Fail closed on witness script parsing AND Esplora outpoint scriptPubKey/value cross-check
         // BEFORE decrypting vault or signing/broadcasting refund.
-        val verifiedHtlc = verifyBtcHtlcOutpointViaEsplora(
+        val verified = verifyBtcHtlcOutpointDetailedViaEsplora(
             htlcTxid = cleanTxid,
             htlcVout = htlcVout,
             htlcAmountSats = htlcAmountSats,
@@ -893,12 +1641,47 @@ class BitcoinWalletSyncAndTxEngine(
         ).getOrElse { err ->
             return@withContext Result.failure(err)
         }
+        val verifiedHtlc = verified.parsedHtlc
         if (refundCsvBlocks < verifiedHtlc.refundCsvBlocks) {
             return@withContext Result.failure(
                 IllegalArgumentException(
                     "Refund nSequence ($refundCsvBlocks blocks) is smaller than the HTLC script CSV timelock (${verifiedHtlc.refundCsvBlocks} blocks)."
                 )
             )
+        }
+
+        // F5.1: Enforce on-chain CSV block maturity check when Esplora status metadata is present
+        // BEFORE decrypting vault or broadcasting (fail closed on unconfirmed / immature / missing tip).
+        val statusObj = verified.fundingTxJson.optJSONObject("status")
+        if (statusObj != null) {
+            val confirmed = statusObj.optBoolean("confirmed", false)
+            if (!confirmed) {
+                return@withContext Result.failure(
+                    IllegalStateException(
+                        "Bitcoin HTLC funding transaction is still unconfirmed in mempool; CSV refund timelock (${verifiedHtlc.refundCsvBlocks} blocks) has not started."
+                    )
+                )
+            }
+            val blockHeight = statusObj.optLong("block_height", -1L)
+            if (blockHeight > 0L) {
+                val tipHeight = esplora.fetchChainTipHeight()
+                if (tipHeight == null || tipHeight <= 0L) {
+                    return@withContext Result.failure(
+                        IOException(
+                            "Unable to verify Bitcoin chain tip height for CSV refund maturity (${verifiedHtlc.refundCsvBlocks} blocks required)."
+                        )
+                    )
+                }
+                val confirmations = (tipHeight - blockHeight + 1L).coerceAtLeast(0L)
+                if (confirmations < verifiedHtlc.refundCsvBlocks.toLong()) {
+                    val remaining = verifiedHtlc.refundCsvBlocks.toLong() - confirmations
+                    return@withContext Result.failure(
+                        IllegalStateException(
+                            "Bitcoin HTLC CSV refund timelock not yet matured ($confirmations/${verifiedHtlc.refundCsvBlocks} confirmations; $remaining block(s) remaining)."
+                        )
+                    )
+                }
+            }
         }
 
         val signed = vaultManager.withDecryptedSecret(
@@ -1059,7 +1842,11 @@ class BitcoinWalletSyncAndTxEngine(
         for (i in 0 until vinArr.length()) {
             val vin = vinArr.optJSONObject(i) ?: continue
             val prevout = vin.optJSONObject("prevout")
-            val addr = prevout?.optString("scriptpubkey_address", "").orEmpty().trim()
+            val addr = if (prevout == null || prevout.isNull("scriptpubkey_address")) {
+                ""
+            } else {
+                prevout.optString("scriptpubkey_address", "").trim()
+            }
             val rawSats = prevout?.optLong("value", 0L) ?: 0L
             val sats = if (rawSats in 0L..MAX_BTC_SATS) rawSats else 0L
             val ownState = ownMap[addr.lowercase(Locale.US)]
@@ -1067,17 +1854,29 @@ class BitcoinWalletSyncAndTxEngine(
                 ownInSats = runCatching { Math.addExact(ownInSats, sats) }.getOrDefault(MAX_BTC_SATS)
             } else if (firstExternalInputAddr.isBlank() && addr.isNotBlank()) firstExternalInputAddr = addr
 
+            val rawVinTxid = vin.optString("txid", "").trim()
+            val sourceTxId = rawVinTxid.lowercase(Locale.US)
+            val sourceVout = vin.optInt("vout", -1)
+            val rawSeq = if (vin.has("sequence") && !vin.isNull("sequence")) {
+                vin.optLong("sequence", 0xFFFFFFFFL)
+            } else {
+                0xFFFFFFFFL
+            }
+            val sequence = rawSeq and 0xFFFFFFFFL
             decodedInputs.add(
                 DecodedTxInputItem(
                     index = i,
                     inputType = "BTC UTXO",
-                    sourceOutpoint = "${vin.optString("txid", "").take(10)}…:${vin.optInt("vout", 0)}",
+                    sourceOutpoint = "${rawVinTxid.take(10)}…:${sourceVout.coerceAtLeast(0)}",
                     address = addr,
                     isOwnDerivedAddress = ownState != null,
                     derivedPathLabel = ownState?.shortPath,
                     coinAtoms = BigInteger.valueOf(sats),
                     coinSymbol = "BTC",
-                    coinDecimals = 8
+                    coinDecimals = 8,
+                    sourceTxId = sourceTxId,
+                    sourceVout = sourceVout,
+                    sequence = sequence
                 )
             )
         }
@@ -1088,7 +1887,11 @@ class BitcoinWalletSyncAndTxEngine(
         val voutArr = txObj.optJSONArray("vout") ?: JSONArray()
         for (i in 0 until voutArr.length()) {
             val vout = voutArr.optJSONObject(i) ?: continue
-            val addr = vout.optString("scriptpubkey_address", "").trim()
+            val addr = if (vout.isNull("scriptpubkey_address")) {
+                ""
+            } else {
+                vout.optString("scriptpubkey_address", "").trim()
+            }
             val spkType = vout.optString("scriptpubkey_type", "p2wpkh")
             val rawSats = vout.optLong("value", 0L)
             val sats = if (rawSats in 0L..MAX_BTC_SATS) rawSats else 0L
@@ -1113,7 +1916,10 @@ class BitcoinWalletSyncAndTxEngine(
 
         val netSats = ownOutSats - ownInSats
         val isBtcSelfTransfer = ownInSats > 0L && ownOutSats > 0L &&
-            decodedOutputs.isNotEmpty() && decodedOutputs.all { it.isOwnDerivedAddress }
+            decodedOutputs.isNotEmpty() &&
+            decodedOutputs.all {
+                it.isOwnDerivedAddress || (it.address.isBlank() && it.coinAtoms == BigInteger.ZERO)
+            }
         val actionType = when {
             isBtcSelfTransfer -> WalletTxActionType.SELF_TRANSFER
             netSats >= 0L -> WalletTxActionType.BTC_RECEIVED
@@ -1121,10 +1927,34 @@ class BitcoinWalletSyncAndTxEngine(
         }
         val userFeeSats = if (ownInSats > 0L) feeSats else 0L
         val counterparty = when {
-            isBtcSelfTransfer -> decodedOutputs.firstOrNull()?.address.orEmpty()
+            isBtcSelfTransfer -> decodedOutputs.firstOrNull { it.isOwnDerivedAddress }?.address
+                ?: decodedOutputs.firstOrNull()?.address.orEmpty()
             netSats < 0L -> firstExternalOutputAddr.ifBlank { firstExternalInputAddr }
             else -> firstExternalInputAddr.ifBlank { firstExternalOutputAddr }
         }
+
+        val weight = txObj.optLong("weight", 0L).coerceAtLeast(0L)
+        val vsizeBytes = if (weight > 0L) (weight + 3L) / 4L else 0L
+        val feeRateSatPerVb = if (vsizeBytes > 0L && feeSats > 0L) {
+            feeSats.toDouble() / vsizeBytes.toDouble()
+        } else {
+            0.0
+        }
+        val isRbfSignaled = decodedInputs.isNotEmpty() && decodedInputs.any { it.sequence < 0xFFFFFFFEL }
+        val allInputsOwn = decodedInputs.isNotEmpty() && decodedInputs.all {
+            it.isOwnDerivedAddress &&
+                HEX_64_REGEX.matches(it.sourceTxId) &&
+                it.sourceVout >= 0 &&
+                it.coinAtoms > BigInteger.ZERO
+        }
+        val hasUnaddressableOrSubDustOutput = decodedOutputs.isEmpty() || decodedOutputs.any {
+            it.address.isBlank() || it.coinAtoms < BigInteger.valueOf(DUST_THRESHOLD_SATS)
+        }
+        val canRbfBump = !confirmed &&
+            isRbfSignaled &&
+            allInputsOwn &&
+            vsizeBytes > 0L &&
+            !hasUnaddressableOrSubDustOutput
 
         return TransactionDetailRecord(
             txId = txid,
@@ -1141,7 +1971,14 @@ class BitcoinWalletSyncAndTxEngine(
             outputs = decodedOutputs,
             assetSymbol = "BTC",
             btcNetSats = netSats,
-            btcFeeSats = userFeeSats
+            btcFeeSats = userFeeSats,
+            btcRbfMeta = BtcRbfMetadata(
+                isRbfSignaled = isRbfSignaled,
+                vsizeBytes = vsizeBytes,
+                feeRateSatPerVb = feeRateSatPerVb,
+                allInputsOwn = allInputsOwn,
+                canRbfBump = canRbfBump
+            )
         )
     }
 
@@ -1175,7 +2012,10 @@ class BitcoinWalletSyncAndTxEngine(
             estimateHtlcSpendFeeSats(isRefund = isRefund, feeRateSatPerVb = feeRateSatPerVb.toDouble())
 
         fun formatBtc(sats: Long): String =
-            String.format(Locale.US, "%.8f", sats / 100_000_000.0)
+            BigDecimal.valueOf(sats)
+                .movePointLeft(8)
+                .setScale(8)
+                .toPlainString()
                 .trimEnd('0')
                 .let { if (it.endsWith(".")) "${it}00" else it }
     }

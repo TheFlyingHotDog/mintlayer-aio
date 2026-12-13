@@ -51,6 +51,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -148,6 +149,8 @@ fun NonCustodialWalletCard(
     onToggleHideBalances: () -> Unit = {},
     appLockEnabled: Boolean = false,
     onToggleAppLock: () -> Unit = {},
+    onActivateBitcoinWallet: (() -> Unit)? = null,
+    isActivatingBitcoinWallet: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val spacing = currentCardSpacing()
@@ -339,7 +342,8 @@ fun NonCustodialWalletCard(
                     }
                 }
 
-                // First-Class Native Bitcoin (BTC) Asset Card (Mojito Dual-Chain Parity: BIP-84 bc1q + BIP-86 bc1p)
+                // First-Class Native Bitcoin (BTC) Asset Card (Mojito Dual-Chain Parity: BIP-84 bc1q + BIP-49 3...)
+                val needsBtcActivation = profile.btcSegwitZpub.isBlank() || profile.btcNestedSegwitYpub.isBlank()
                 val btcTotalSats = btcSnapshot?.totalSats ?: 0L
                 val btcUnconfSats = btcSnapshot?.unconfirmedDeltaSats ?: 0L
                 val btcUsdVal = btcSnapshot?.totalUsd ?: 0.0
@@ -412,7 +416,35 @@ fun NonCustodialWalletCard(
                         }
                     }
 
-                    if (btcPrimarySegwit.isNotBlank()) {
+                    if (needsBtcActivation) {
+                        Text(
+                            text = "Bitcoin HD keys are not activated on this vault yet. Authorize to derive Native SegWit (bc1q) & Nested SegWit (3...) accounts.",
+                            color = WhaleGold,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontSize = 11.5.sp,
+                            modifier = Modifier.testTag("btc_activation_required_notice")
+                        )
+                        if (onActivateBitcoinWallet != null) {
+                            Button(
+                                enabled = !isActivatingBitcoinWallet,
+                                onClick = onActivateBitcoinWallet,
+                                colors = ButtonDefaults.buttonColors(containerColor = BitcoinCardOrange, contentColor = ObsidianBackground),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 46.dp)
+                                    .testTag("btc_activate_wallet_btn")
+                            ) {
+                                Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (isActivatingBitcoinWallet) "ACTIVATING BITCOIN WALLET…" else "ACTIVATE BITCOIN (BTC) WALLET",
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    } else if (btcPrimarySegwit.isNotBlank()) {
                         Text(
                             text = "SegWit: ${formatBech32mIdentifier(btcPrimarySegwit, bech32mMode)}",
                             color = TextSecondary,
@@ -423,7 +455,7 @@ fun NonCustodialWalletCard(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
-                            enabled = btcSnapshot != null,
+                            enabled = !needsBtcActivation && btcSnapshot != null,
                             onClick = onOpenBtcSend,
                             colors = ButtonDefaults.buttonColors(containerColor = BitcoinCardOrange, contentColor = ObsidianBackground),
                             modifier = Modifier
@@ -436,16 +468,17 @@ fun NonCustodialWalletCard(
                             Text("SEND BTC", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 12.sp)
                         }
                         OutlinedButton(
+                            enabled = !needsBtcActivation,
                             onClick = onOpenBtcReceive,
-                            border = BorderStroke(1.dp, BitcoinCardOrange),
+                            border = BorderStroke(1.dp, if (needsBtcActivation) BorderSubtle else BitcoinCardOrange),
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 44.dp)
                                 .testTag("btc_receive_btn")
                         ) {
-                            Icon(Icons.Default.QrCode2, contentDescription = null, tint = BitcoinCardOrange, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.QrCode2, contentDescription = null, tint = if (needsBtcActivation) TextMuted else BitcoinCardOrange, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("RECEIVE BTC", color = BitcoinCardOrange, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text("RECEIVE BTC", color = if (needsBtcActivation) TextMuted else BitcoinCardOrange, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
                 }
@@ -1047,10 +1080,46 @@ fun NonCustodialWalletHost(
     var showBtcReceiveSheet by remember { mutableStateOf(false) }
     var showBtcSendSheet by remember { mutableStateOf(false) }
     var showSecuritySheet by remember { mutableStateOf(false) }
+    var isActivatingBitcoinWallet by remember { mutableStateOf(false) }
 
-    // P1-22: Track open local ML/BTC send sheets so foreground/block-tip auto-sync never races mid-signing.
-    val anyLocalSendOpen = showSendSheet || showBtcSendSheet
-    androidx.compose.runtime.DisposableEffect(anyLocalSendOpen) {
+    val needsBtcActivation = profile != null &&
+        (profile!!.btcSegwitZpub.isBlank() || profile!!.btcNestedSegwitYpub.isBlank())
+
+    fun activateBitcoinWalletWithAuth() {
+        val activeProf = profile ?: return
+        if (isActivatingBitcoinWallet) return
+        isActivatingBitcoinWallet = true
+        InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
+            context = hostContext,
+            title = "Activate Bitcoin (BTC) Wallet",
+            subtitle = "Authorize to derive BIP-84 (bc1q) & BIP-49 (3...) Bitcoin accounts",
+            requiresHardwareCryptoObject = viewModel.requiresVaultCryptoObjectUnlock(activeProf.accountId),
+            prepareDecryptCipher = { viewModel.prepareVaultDecryptCipher(activeProf.accountId) },
+            onSuccess = { unlockedCipher ->
+                viewModel.deriveBitcoinAccountsWithAuthorization(
+                    targetAccountId = activeProf.accountId,
+                    unlockedCipher = unlockedCipher
+                ) { res ->
+                    isActivatingBitcoinWallet = false
+                    res.onSuccess {
+                        Toast.makeText(hostContext, "Bitcoin (BTC) wallet activated", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        Toast.makeText(hostContext, err.message ?: "Bitcoin activation failed.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            },
+            onError = { err ->
+                isActivatingBitcoinWallet = false
+                Toast.makeText(hostContext, err, Toast.LENGTH_LONG).show()
+            }
+        )
+    }
+
+    // P1-22: Track open local ML/BTC send sheets (or RBF detail sheet when local) so foreground/block-tip auto-sync never races mid-signing.
+    val localRbfDetailOpen = !LocalGlobalModalsMounted.current &&
+        inspectedTx?.let { it.isBitcoinTx && it.isPendingMempool && it.btcRbfMeta?.canRbfBump == true } == true
+    val anyLocalSendOpen = showSendSheet || showBtcSendSheet || localRbfDetailOpen
+    DisposableEffect(anyLocalSendOpen) {
         if (anyLocalSendOpen) {
             viewModel.beginLocalSendSheet()
         }
@@ -1076,8 +1145,14 @@ fun NonCustodialWalletHost(
         onOpenSecurity = { showSecuritySheet = true },
         onSelectTransaction = { viewModel.inspectTransactionDetail(it) },
         btcSnapshot = btcSnapshot,
-        onOpenBtcSend = { showBtcSendSheet = true },
-        onOpenBtcReceive = { showBtcReceiveSheet = true },
+        onOpenBtcSend = {
+            if (needsBtcActivation) activateBitcoinWalletWithAuth() else showBtcSendSheet = true
+        },
+        onOpenBtcReceive = {
+            if (needsBtcActivation) activateBitcoinWalletWithAuth() else showBtcReceiveSheet = true
+        },
+        onActivateBitcoinWallet = { activateBitcoinWalletWithAuth() },
+        isActivatingBitcoinWallet = isActivatingBitcoinWallet,
         accountCount = accounts.size.coerceAtLeast(if (profile != null) 1 else 0),
         onOpenAccountSwitcher = { showAccountSwitcher = true },
         onOpenPortfolioSummary = {
@@ -1301,7 +1376,7 @@ fun NonCustodialWalletHost(
         )
     }
 
-    if (showBtcReceiveSheet && profile != null) {
+    if (showBtcReceiveSheet && profile != null && !needsBtcActivation) {
         val segwitAddr = btcSnapshot?.nextUnusedSegwitReceiveAddress?.ifBlank { profile!!.primaryBtcSegwitAddress }
             ?: profile!!.primaryBtcSegwitAddress
         val segwitIdx = btcSnapshot?.nextUnusedSegwitReceiveIndex ?: 0
@@ -1317,7 +1392,7 @@ fun NonCustodialWalletHost(
         )
     }
 
-    if (showBtcSendSheet && btcSnapshot != null) {
+    if (showBtcSendSheet && btcSnapshot != null && !needsBtcActivation) {
         BitcoinSendBottomSheet(
             snapshot = btcSnapshot!!,
             hideBalances = hideBalances,
@@ -1340,6 +1415,23 @@ fun NonCustodialWalletHost(
                     onResult = cb,
                     unlockedCipher = unlockedCipher
                 )
+            },
+            onPrepareSendWithOverride = { recipient, sats, feeRate, allowOverride, cb ->
+                viewModel.prepareBitcoinSend(
+                    recipientAddress = recipient,
+                    amountSats = sats,
+                    feeRateSatPerVb = feeRate,
+                    allowHighFeeOverride = allowOverride,
+                    onResult = cb
+                )
+            },
+            onPrepareSendMax = { recipient, feeRate, allowOverride, cb ->
+                viewModel.prepareBitcoinSendMax(
+                    recipientAddress = recipient,
+                    feeRateSatPerVb = feeRate,
+                    allowHighFeeOverride = allowOverride,
+                    onResult = cb
+                )
             }
         )
     }
@@ -1354,6 +1446,22 @@ fun NonCustodialWalletHost(
                 onInspectAddress = { addr ->
                     viewModel.dismissInspectedTransactionDetail()
                     viewModel.openWalletInLiveTracker(addr)
+                },
+                btcRecommendedFees = btcSnapshot?.recommendedFees,
+                requiresHardwareCryptoObject = viewModel.requiresVaultCryptoObjectUnlock(profile?.accountId),
+                onPrepareDecryptCipher = { viewModel.prepareVaultDecryptCipher(profile?.accountId) },
+                onPrepareRbfBump = { origTx, newRate, allowOverride, cb ->
+                    viewModel.prepareBitcoinRbfBump(origTx, newRate, allowOverride, cb)
+                },
+                onSignAndBroadcastRbfBump = { plan, unlockedCipher, cb ->
+                    viewModel.signAndBroadcastBitcoinRbfBump(
+                        plan = plan,
+                        unlockedCipher = unlockedCipher,
+                        onOutcome = cb
+                    )
+                },
+                onInspectReplacementTx = { replacement ->
+                    viewModel.inspectTransactionDetail(replacement)
                 }
             )
         }
