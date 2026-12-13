@@ -377,11 +377,11 @@ internal object MintlayerWidgetCardBuilder {
             views.setInt(R.id.widget_node_pill_secondary, "setBackgroundResource", rpcPillBg)
 
             val effectiveSyncPct = when {
-                snap.syncProgressPct > 0.0 -> snap.syncProgressPct.coerceIn(0.0, 100.0)
+                snap.syncProgressPct.isFinite() && snap.syncProgressPct > 0.0 -> snap.syncProgressPct.coerceIn(0.0, 100.0)
                 snap.nodeDaemonReachable && snap.poolOpsStatus.equals("HEALTHY", ignoreCase = true) -> 100.0
                 else -> 0.0
             }
-            val syncInt = effectiveSyncPct.roundToInt().coerceIn(0, 100)
+            val syncInt = if (effectiveSyncPct.isFinite()) effectiveSyncPct.roundToInt().coerceIn(0, 100) else 0
             val warnSync = !snap.nodeDaemonReachable || snap.isInitialBlockDownload || syncInt < 99
             if (warnSync) {
                 views.setViewVisibility(R.id.widget_sync_progress_bar, View.GONE)
@@ -725,7 +725,7 @@ internal object MintlayerWidgetCardBuilder {
                 if (nearCap) R.drawable.widget_pill_amber else R.drawable.widget_pill_emerald
             )
 
-            val ramPctInt = snap.pcSafetyRamUsedPct.roundToInt().coerceIn(0, 100)
+            val ramPctInt = if (snap.pcSafetyRamUsedPct.isFinite()) snap.pcSafetyRamUsedPct.roundToInt().coerceIn(0, 100) else 0
             when {
                 isCritical -> {
                     views.setViewVisibility(R.id.widget_ram_progress, View.GONE)

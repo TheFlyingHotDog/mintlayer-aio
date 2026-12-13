@@ -91,10 +91,33 @@ class MainActivity : FragmentActivity() {
             }
         }
     }
+    private val screenOffReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                setAwaitingCameraCapture(false)
+                purgeTempQrCaptureFiles(applicationContext)
+                InAppAuthPromptGuard.forceCancelOnDeviceLock()
+                if (viewModel.appLockEnabled.value) {
+                    viewModel.lockAppIfEnabled()
+                }
+            }
+        }
+    }
+    private var screenOffReceiverRegistered = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         InAppAuthPromptGuard.setDeferredLockListener(deferredLockCallback)
+        runCatching {
+            val filter = android.content.IntentFilter(Intent.ACTION_SCREEN_OFF)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenOffReceiver, filter, android.content.Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(screenOffReceiver, filter)
+            }
+            screenOffReceiverRegistered = true
+        }
         purgeTempQrCaptureFiles(applicationContext)
         AppStabilityMonitor.install(applicationContext)
         BackgroundAlertScheduler.syncSchedule(applicationContext)
@@ -182,6 +205,15 @@ class MainActivity : FragmentActivity() {
         super.onResume()
         AppStabilityMonitor.setForegroundActive(true)
         SensitiveClipboardGuard.clearExpiredIfNeeded(applicationContext)
+        // P2-1: ActivityResult callbacks run before onResume(). If awaitingCameraCapture is still
+        // set when resuming (e.g., user returned via Home/Recents/launcher or grace window expired),
+        // clear the stale flag, purge temp QR captures, and enforce App Lock immediately.
+        if (consumeStaleCameraCaptureOnResume()) {
+            purgeTempQrCaptureFiles(applicationContext)
+            if (viewModel.appLockEnabled.value) {
+                viewModel.lockAppIfEnabled()
+            }
+        }
         if (viewModel.appLockEnabled.value && InAppAuthPromptGuard.consumePendingLockAfterPrompt()) {
             viewModel.lockAppIfEnabled()
         }
@@ -213,6 +245,10 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
+        if (screenOffReceiverRegistered) {
+            runCatching { unregisterReceiver(screenOffReceiver) }
+            screenOffReceiverRegistered = false
+        }
         InAppAuthPromptGuard.clearDeferredLockListenerIfSame(deferredLockCallback)
         super.onDestroy()
     }
@@ -277,19 +313,47 @@ class MainActivity : FragmentActivity() {
     }
 
     companion object {
+        internal const val CAMERA_CAPTURE_LOCK_GRACE_MS = 120_000L
         private val awaitingCameraCapture = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val cameraCaptureStartedAtMs = java.util.concurrent.atomic.AtomicLong(0L)
 
         /**
          * Coordinates in-app OS Camera QR capture intents with [MainActivity.onStop] so launching
          * the camera while App Lock is enabled does not purge the active temp capture file or
-         * prematurely trigger App Lock, while genuine background exits and device locks still purge
-         * all temporary QR files immediately.
+         * prematurely trigger App Lock, while bounding the grace window with a monotonic TTL (P2-1).
          */
-        fun setAwaitingCameraCapture(awaiting: Boolean) {
-            awaitingCameraCapture.set(awaiting)
+        fun setAwaitingCameraCapture(awaiting: Boolean, nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime()) {
+            if (awaiting) {
+                cameraCaptureStartedAtMs.set(nowElapsedMs)
+                awaitingCameraCapture.set(true)
+            } else {
+                awaitingCameraCapture.set(false)
+                cameraCaptureStartedAtMs.set(0L)
+            }
         }
 
-        fun isAwaitingCameraCapture(): Boolean = awaitingCameraCapture.get()
+        fun isAwaitingCameraCapture(nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime()): Boolean {
+            if (!awaitingCameraCapture.get()) return false
+            val started = cameraCaptureStartedAtMs.get()
+            val age = nowElapsedMs - started
+            if (started <= 0L || age < 0L || age > CAMERA_CAPTURE_LOCK_GRACE_MS) {
+                awaitingCameraCapture.set(false)
+                cameraCaptureStartedAtMs.set(0L)
+                return false
+            }
+            return true
+        }
+
+        /**
+         * Called in `onResume()` after ActivityResult delivery: if `awaitingCameraCapture` is still
+         * set (user returned via launcher/recents without completing the camera result or TTL elapsed),
+         * atomically clears it and returns `true` so App Lock & temp file cleanup run immediately.
+         */
+        internal fun consumeStaleCameraCaptureOnResume(): Boolean {
+            val wasSet = awaitingCameraCapture.getAndSet(false)
+            cameraCaptureStartedAtMs.set(0L)
+            return wasSet
+        }
     }
 }
 

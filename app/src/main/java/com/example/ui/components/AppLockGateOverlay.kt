@@ -46,7 +46,7 @@ import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
-import com.example.ui.theme.OnAccentPrimary
+import com.example.ui.theme.OnAccentSecondary
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.TextPrimary
@@ -144,7 +144,7 @@ fun AppLockGateOverlay(
                     onClick = { promptBiometricUnlock() },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MintlayerGreen,
-                        contentColor = OnAccentPrimary
+                        contentColor = OnAccentSecondary
                     ),
                     modifier = Modifier
                         .fillMaxWidth()

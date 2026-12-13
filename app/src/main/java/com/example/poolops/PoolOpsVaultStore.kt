@@ -78,8 +78,9 @@ class PoolOpsVaultStore internal constructor(
                 baseUrl = normalized.baseUrl,
                 certFp = normalized.certFingerprintSha256
             )
+            val activeAlias = if (keyProvider != null) keyStoreAlias else backgroundKeyAlias
             val (iv, ct) = try {
-                encrypt(plainBytes, aad)
+                encrypt(plainBytes, aad, alias = activeAlias)
             } finally {
                 plainBytes.fill(0)
                 aad.fill(0)
@@ -94,6 +95,7 @@ class PoolOpsVaultStore internal constructor(
                 .putString(KEY_TOKEN_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
                 .putString(KEY_TOKEN_CT, Base64.encodeToString(ct, Base64.NO_WRAP))
                 .putInt(KEY_TOKEN_AAD_V, CURRENT_AAD_VERSION)
+                .putString(KEY_TOKEN_KEY_ALIAS, activeAlias)
                 .commit()
             normalized
         }
@@ -103,6 +105,7 @@ class PoolOpsVaultStore internal constructor(
         val ivB64 = prefs.getString(KEY_TOKEN_IV, null) ?: return null
         val ctB64 = prefs.getString(KEY_TOKEN_CT, null) ?: return null
         val aadVersion = prefs.getInt(KEY_TOKEN_AAD_V, 1)
+        val storedAlias = prefs.getString(KEY_TOKEN_KEY_ALIAS, null)?.takeIf { it.isNotBlank() } ?: keyStoreAlias
         val nodeId = prefs.getString(KEY_NODE_ID, null)?.trim().orEmpty()
         val baseUrl = prefs.getString(KEY_BASE_URL, null)?.trim().orEmpty()
         val certFp = prefs.getString(KEY_CERT_FP, null)?.trim().orEmpty()
@@ -120,16 +123,39 @@ class PoolOpsVaultStore internal constructor(
                 decrypt(
                     Base64.decode(ivB64, Base64.NO_WRAP),
                     Base64.decode(ctB64, Base64.NO_WRAP),
-                    aad
+                    aad,
+                    alias = storedAlias
                 )
             } finally {
                 aad?.fill(0)
             }
-            try {
+            val tokenStr = try {
                 String(plain, Charsets.UTF_8)
             } finally {
                 plain.fill(0)
             }
+            // P1-11: Silently migrate legacy unlocked-device-only companion tokens to the
+            // background-readable alias (read:telemetry scope only) while the device is unlocked
+            // so lock-screen widgets and background health alerts remain operational.
+            if (keyProvider == null && storedAlias != backgroundKeyAlias && tokenStr.isNotBlank() && nodeId.isNotEmpty() && baseUrl.isNotEmpty()) {
+                runCatching {
+                    val rePlain = tokenStr.toByteArray(Charsets.UTF_8)
+                    val reAad = buildTokenAadV3(nodeId = nodeId, baseUrl = baseUrl, certFp = certFp)
+                    val (newIv, newCt) = try {
+                        encrypt(rePlain, reAad, alias = backgroundKeyAlias)
+                    } finally {
+                        rePlain.fill(0)
+                        reAad.fill(0)
+                    }
+                    prefs.edit()
+                        .putString(KEY_TOKEN_IV, Base64.encodeToString(newIv, Base64.NO_WRAP))
+                        .putString(KEY_TOKEN_CT, Base64.encodeToString(newCt, Base64.NO_WRAP))
+                        .putInt(KEY_TOKEN_AAD_V, CURRENT_AAD_VERSION)
+                        .putString(KEY_TOKEN_KEY_ALIAS, backgroundKeyAlias)
+                        .commit()
+                }
+            }
+            tokenStr
         }.getOrNull()
     }
 
@@ -144,6 +170,7 @@ class PoolOpsVaultStore internal constructor(
             .remove(KEY_TOKEN_IV)
             .remove(KEY_TOKEN_CT)
             .remove(KEY_TOKEN_AAD_V)
+            .remove(KEY_TOKEN_KEY_ALIAS)
             .remove(KEY_LAST_SSE_EVENT_ID)
             .remove(KEY_LAST_BG_STATUS)
             .remove(KEY_SEEN_DEDUPE_JSON)
@@ -151,12 +178,16 @@ class PoolOpsVaultStore internal constructor(
         val injected = keyProvider
         if (injected != null) {
             runCatching { injected.deleteKey(keyStoreAlias) }
+            runCatching { injected.deleteKey(backgroundKeyAlias) }
             return
         }
         runCatching {
             val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
             if (ks.containsAlias(keyStoreAlias)) {
                 ks.deleteEntry(keyStoreAlias)
+            }
+            if (ks.containsAlias(backgroundKeyAlias)) {
+                ks.deleteEntry(backgroundKeyAlias)
             }
         }
     }
@@ -215,13 +246,17 @@ class PoolOpsVaultStore internal constructor(
             .toByteArray(Charsets.UTF_8)
     }
 
+    private val backgroundKeyAlias: String
+        get() = "${keyStoreAlias}_bg_v2"
+
     private fun generateKeystoreAesKey(
+        alias: String,
         preferStrongBox: Boolean,
-        requireUnlockedDevice: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+        requireUnlockedDevice: Boolean = false
     ): SecretKey {
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         val builder = KeyGenParameterSpec.Builder(
-            keyStoreAlias,
+            alias,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
         )
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -240,21 +275,22 @@ class PoolOpsVaultStore internal constructor(
         return gen.generateKey()
     }
 
-    private fun getOrCreateKey(): SecretKey {
+    private fun getOrCreateKey(alias: String = backgroundKeyAlias): SecretKey {
         keyProvider?.let { injected ->
-            return injected.getOrCreateKey(keyStoreAlias)
+            return injected.getOrCreateKey(alias)
         }
         val ksResult = runCatching {
             val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-            val existing = ks.getKey(keyStoreAlias, null) as? SecretKey
+            val existing = ks.getKey(alias, null) as? SecretKey
             if (existing != null) return existing
 
+            // Read-only companion monitoring token must remain decryptable by WorkManager
+            // and Home-Screen widgets while the device is locked (P1-11).
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                runCatching { generateKeystoreAesKey(preferStrongBox = true, requireUnlockedDevice = true) }
-                    .recoverCatching { generateKeystoreAesKey(preferStrongBox = false, requireUnlockedDevice = true) }
-                    .getOrElse { generateKeystoreAesKey(preferStrongBox = false, requireUnlockedDevice = false) }
+                runCatching { generateKeystoreAesKey(alias = alias, preferStrongBox = true, requireUnlockedDevice = false) }
+                    .getOrElse { generateKeystoreAesKey(alias = alias, preferStrongBox = false, requireUnlockedDevice = false) }
             } else {
-                generateKeystoreAesKey(preferStrongBox = false, requireUnlockedDevice = false)
+                generateKeystoreAesKey(alias = alias, preferStrongBox = false, requireUnlockedDevice = false)
             }
         }
         return ksResult.getOrNull() ?: throw SecurityException(
@@ -263,25 +299,34 @@ class PoolOpsVaultStore internal constructor(
         )
     }
 
-    private fun getExistingKeyOrNull(): SecretKey? {
+    private fun getExistingKeyOrNull(alias: String): SecretKey? {
         keyProvider?.let { injected ->
-            return injected.getExistingKeyOrNull(keyStoreAlias)
+            return injected.getExistingKeyOrNull(alias)
         }
         return runCatching {
             val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-            ks.getKey(keyStoreAlias, null) as? SecretKey
+            ks.getKey(alias, null) as? SecretKey
         }.getOrNull()
     }
 
-    private fun encrypt(plaintext: ByteArray, aad: ByteArray? = null): Pair<ByteArray, ByteArray> {
+    private fun encrypt(
+        plaintext: ByteArray,
+        aad: ByteArray? = null,
+        alias: String = backgroundKeyAlias
+    ): Pair<ByteArray, ByteArray> {
         val cipher = Cipher.getInstance(AES_GCM)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey(alias))
         if (aad != null) cipher.updateAAD(aad)
         return cipher.iv to cipher.doFinal(plaintext)
     }
 
-    private fun decrypt(iv: ByteArray, ct: ByteArray, aad: ByteArray? = null): ByteArray {
-        val key = getExistingKeyOrNull()
+    private fun decrypt(
+        iv: ByteArray,
+        ct: ByteArray,
+        aad: ByteArray? = null,
+        alias: String = keyStoreAlias
+    ): ByteArray {
+        val key = getExistingKeyOrNull(alias)
             ?: throw SecurityException("Companion Keystore key not found; refusing to regenerate during decrypt.")
         val cipher = Cipher.getInstance(AES_GCM)
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
@@ -304,6 +349,7 @@ class PoolOpsVaultStore internal constructor(
         private const val KEY_TOKEN_IV = "token_iv"
         private const val KEY_TOKEN_CT = "token_ct"
         private const val KEY_TOKEN_AAD_V = "token_aad_v"
+        private const val KEY_TOKEN_KEY_ALIAS = "token_key_alias"
         private const val KEY_LAST_SSE_EVENT_ID = "last_sse_event_id"
         private const val KEY_LAST_BG_STATUS = "last_bg_status"
         private const val KEY_SEEN_DEDUPE_JSON = "seen_dedupe_keys_json"

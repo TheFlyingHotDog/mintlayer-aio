@@ -134,7 +134,7 @@ fun WalletDetailBottomSheet(
         wallet.computeStakingStatusStats(currentPriceUsd)
     }
 
-    var isEditing by remember { mutableStateOf(!wallet.isSaved) }
+    var isEditing by remember(wallet.address) { mutableStateOf(!wallet.isSaved) }
     var nickname by remember(wallet.address) { mutableStateOf(wallet.nickname ?: "") }
     var selectedLabelType by remember(wallet.address) { mutableStateOf(wallet.walletLabel) }
     var notes by remember(wallet.address) { mutableStateOf(wallet.notes) }
@@ -950,7 +950,7 @@ fun WalletDetailBottomSheet(
                         value = notes,
                         onValueChange = { notes = it },
                         label = { Text("Notes & Surveillance Intel") },
-                        placeholder = { Text("e.g. Track withdrawal destination when exiting MEXC") },
+                        placeholder = { Text("e.g. Track staking payouts, DEX fills, or cold storage address") },
                         maxLines = 3,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = NeonCyan,

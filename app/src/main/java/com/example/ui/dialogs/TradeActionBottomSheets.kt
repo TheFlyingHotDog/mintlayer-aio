@@ -86,6 +86,9 @@ import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
+import com.example.ui.theme.OnAccentPrimary
+import com.example.ui.theme.OnAccentSecondary
+import com.example.ui.theme.OnAccentWarning
 import com.example.ui.theme.PurpleAccent
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
@@ -313,7 +316,7 @@ fun TradeActionBottomSheet(
             }
         }
     }
-    var giveAssetIndex by remember(request) { mutableStateOf(0) }
+    var giveAssetKey by remember(request) { mutableStateOf("ML") }
     var giveAmountInput by remember(request) { mutableStateOf("") }
     var askSymbolInput by remember(request) { mutableStateOf("GOLD") }
     var askTokenIdInput by remember(request) { mutableStateOf("") }
@@ -340,10 +343,11 @@ fun TradeActionBottomSheet(
     var bridgeDirection by remember(request) {
         mutableStateOf((request as? ActiveTradeSheetRequest.BridgeTransfer)?.initialDirection ?: BridgeDirection.MINTLAYER_TO_EVM)
     }
-    var selectedBridgeAssetIdx by remember(request, effectiveFees) {
-        val initSym = (request as? ActiveTradeSheetRequest.BridgeTransfer)?.initialAssetSymbol ?: "ML"
-        val idx = effectiveFees.indexOfFirst { it.assetSymbol.equals(initSym, ignoreCase = true) }.coerceAtLeast(0)
-        mutableStateOf(idx)
+    var selectedBridgeAssetSymbol by remember(request) {
+        val initSym = ((request as? ActiveTradeSheetRequest.BridgeTransfer)?.initialAssetSymbol ?: "ML")
+            .trim()
+            .uppercase(Locale.US)
+        mutableStateOf(initSym)
     }
     var bridgeAmountInput by remember(request) { mutableStateOf("") }
     var bridgeReceiverInput by remember(request, bridgeDirection) {
@@ -386,17 +390,19 @@ fun TradeActionBottomSheet(
     SecureScreenEffect(enabled = true)
     ClearSecretsOnBackgroundEffect {
         val prevGenerated = generatedPair
-        if (prevGenerated != null && !isWorking && !InAppAuthPromptGuard.isPromptActive()) {
-            // P0-11: Never leave an orphaned secret hash populated after wiping its generated preimage!
-            if (htlcSecretHashInput.trim().equals(prevGenerated.sha256HashHex, ignoreCase = true)) {
-                htlcSecretHashInput = ""
+        if (!isWorking && !InAppAuthPromptGuard.isPromptActive()) {
+            if (prevGenerated != null) {
+                // P0-11: Never leave an orphaned secret hash populated after wiping its generated preimage!
+                if (htlcSecretHashInput.trim().equals(prevGenerated.sha256HashHex, ignoreCase = true)) {
+                    htlcSecretHashInput = ""
+                }
+                generatedPair = null
+                htlcSecretClearedOnBackground = true
             }
-            generatedPair = null
-            htlcSecretClearedOnBackground = true
-        }
-        htlcPreimageInput = ""
-        if (!isWorking && !InAppAuthPromptGuard.isPromptActive() && prepared is PreparedTradeUnion.Htlc) {
-            prepared = null
+            htlcPreimageInput = ""
+            if (prepared is PreparedTradeUnion.Htlc) {
+                prepared = null
+            }
         }
     }
     DisposableEffect(Unit) {
@@ -512,7 +518,7 @@ fun TradeActionBottomSheet(
                             )
                             Button(
                                 onClick = { onInspectBroadcastTx(rec) },
-                                colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = ObsidianBackground),
+                                colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentSecondary),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 48.dp)
@@ -745,7 +751,11 @@ fun TradeActionBottomSheet(
                         armed = isSignArmed,
                         isBusy = isWorking,
                         containerColor = accentColor,
-                        contentColor = ObsidianBackground,
+                        contentColor = when (accentColor) {
+                            MintlayerGreen -> OnAccentSecondary
+                            WhaleGold -> OnAccentWarning
+                            else -> OnAccentPrimary
+                        },
                         leadingIcon = Icons.Default.Fingerprint,
                         modifier = Modifier.weight(1.7f).testTag("trade_confirm_sign_btn"),
                         onConfirmed = {
@@ -831,18 +841,23 @@ fun TradeActionBottomSheet(
             else {
                 when (request) {
                     is ActiveTradeSheetRequest.CreateDexOrder -> {
-                        val giveAsset = selectableDexAssets.getOrElse(giveAssetIndex) { selectableDexAssets.first() }
+                        val giveAsset = selectableDexAssets.firstOrNull { (it.tokenId ?: "ML") == giveAssetKey }
+                        val isGiveAssetMissing = giveAsset == null
                         Text("Select asset to lock (Give) and target currency (Ask):", color = TextSecondary, fontSize = 13.sp)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            selectableDexAssets.forEachIndexed { idx, asset ->
-                                val selected = idx == giveAssetIndex
+                            selectableDexAssets.forEach { asset ->
+                                val assetKey = asset.tokenId ?: "ML"
+                                val selected = assetKey == giveAssetKey
                                 Surface(
                                     color = if (selected) MintlayerGreen.copy(alpha = 0.22f) else SurfaceElevated,
                                     shape = RoundedCornerShape(8.dp),
                                     border = BorderStroke(1.dp, if (selected) MintlayerGreen else BorderSubtle),
                                     modifier = Modifier
                                         .defaultMinSize(minHeight = 40.dp)
-                                        .clickable(enabled = !isWorking) { giveAssetIndex = idx }
+                                        .clickable(enabled = !isWorking) {
+                                            giveAssetKey = assetKey
+                                            errorMsg = null
+                                        }
                                 ) {
                                     Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
                                         Text(
@@ -857,14 +872,33 @@ fun TradeActionBottomSheet(
                             }
                         }
 
+                        if (isGiveAssetMissing) {
+                            Surface(
+                                color = FieryRed.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, FieryRed),
+                                modifier = Modifier.fillMaxWidth().testTag("dex_give_asset_missing_warning")
+                            ) {
+                                Text(
+                                    text = "Selected Give token ($giveAssetKey) is no longer available in the latest wallet sync. Re-select an asset above before creating an order.",
+                                    color = FieryRed,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 15.sp,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+
                         TradeTextField(
                             value = giveAmountInput,
                             onValueChange = { giveAmountInput = it },
-                            label = "Give Amount (${giveAsset.symbol})",
+                            label = "Give Amount (${giveAsset?.symbol ?: "Unavailable"})",
                             tag = "dex_create_give_amount_input",
-                            enabled = !isWorking
+                            enabled = !isWorking && !isGiveAssetMissing
                         )
-                        if (!giveAsset.tokenId.isNullOrBlank()) {
+                        if (giveAsset != null && !giveAsset.tokenId.isNullOrBlank()) {
                             Text(
                                 text = "Give Token ID: ${giveAsset.tokenId}",
                                 color = NeonCyan,
@@ -936,16 +970,34 @@ fun TradeActionBottomSheet(
 
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             val askFillScale = if (ord.askTokenId.isBlank()) 11 else ord.askTokenDecimals.coerceIn(0, 18)
-                            listOf("25%" to 0.25, "50%" to 0.50, "100%" to 1.0).forEach { (lbl, frac) ->
+                            listOf(
+                                Triple("25%", 1L, 4L),
+                                Triple("50%", 1L, 2L),
+                                Triple("100%", 1L, 1L)
+                            ).forEach { (lbl, num, den) ->
                                 OutlinedButton(
                                     enabled = !isWorking,
                                     onClick = {
-                                        if (maxAsk > 0.0) {
-                                            fillAskInput = BigDecimal.valueOf(maxAsk)
-                                                .multiply(BigDecimal.valueOf(frac))
-                                                .setScale(askFillScale, RoundingMode.DOWN)
+                                        val exactAskAtoms = ord.askBalanceAtoms?.takeIf { it > BigInteger.ZERO }
+                                        if (exactAskAtoms != null) {
+                                            val fillAtoms = exactAskAtoms
+                                                .multiply(BigInteger.valueOf(num))
+                                                .divide(BigInteger.valueOf(den))
+                                            fillAskInput = BigDecimal(fillAtoms)
+                                                .movePointLeft(askFillScale)
                                                 .stripTrailingZeros()
                                                 .toPlainString()
+                                        } else if (maxAsk > 0.0 && maxAsk.isFinite()) {
+                                            val safeMaxAsk = if (num == den) {
+                                                // Avoid IEEE-754 upward rounding overshoot when exact atoms aren't cached
+                                                val down = Math.nextDown(maxAsk).coerceAtLeast(0.0)
+                                                BigDecimal.valueOf(down).setScale(askFillScale, RoundingMode.DOWN)
+                                            } else {
+                                                BigDecimal.valueOf(maxAsk)
+                                                    .multiply(BigDecimal.valueOf(num))
+                                                    .divide(BigDecimal.valueOf(den), askFillScale, RoundingMode.DOWN)
+                                            }
+                                            fillAskInput = safeMaxAsk.stripTrailingZeros().toPlainString()
                                         }
                                     },
                                     modifier = Modifier.defaultMinSize(minHeight = 40.dp)
@@ -1028,7 +1080,7 @@ fun TradeActionBottomSheet(
                         ) {
                             Icon(Icons.Default.Key, contentDescription = null, tint = WhaleGold, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("GENERATE 32-BYTE SECRET & SHA-256 HASH", fontFamily = RobotoMonoFontFamily, color = WhaleGold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text("GENERATE 32-BYTE SECRET & HASH160", fontFamily = RobotoMonoFontFamily, color = WhaleGold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
 
                         if (htlcSecretClearedOnBackground) {
@@ -1098,7 +1150,7 @@ fun TradeActionBottomSheet(
                                 htlcSecretHashInput = it
                                 htlcSecretClearedOnBackground = false
                             },
-                            label = "SHA-256 Secret Hash (64 hex chars)",
+                            label = "HASH160 Secret Hash (40 hex chars)",
                             tag = "htlc_secret_hash_input",
                             enabled = !isWorking
                         )
@@ -1247,7 +1299,10 @@ fun TradeActionBottomSheet(
                     }
 
                     is ActiveTradeSheetRequest.BridgeTransfer -> {
-                        val selectedAsset = effectiveFees.getOrElse(selectedBridgeAssetIdx) { effectiveFees.first() }
+                        val selectedAsset = effectiveFees.firstOrNull {
+                            it.assetSymbol.equals(selectedBridgeAssetSymbol, ignoreCase = true)
+                        }
+                        val isBridgeAssetMissing = selectedAsset == null
                         // Direction Selector
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             BridgeDirection.entries.forEach { dir ->
@@ -1280,15 +1335,18 @@ fun TradeActionBottomSheet(
 
                         // Asset chips
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            effectiveFees.forEachIndexed { idx, fee ->
-                                val active = idx == selectedBridgeAssetIdx
+                            effectiveFees.forEach { fee ->
+                                val active = fee.assetSymbol.equals(selectedBridgeAssetSymbol, ignoreCase = true)
                                 Surface(
                                     color = if (active) PurpleAccent.copy(alpha = 0.24f) else SurfaceElevated,
                                     shape = RoundedCornerShape(8.dp),
                                     border = BorderStroke(1.dp, if (active) PurpleAccent else BorderSubtle),
                                     modifier = Modifier
                                         .defaultMinSize(minHeight = 40.dp)
-                                        .clickable(enabled = !isWorking) { selectedBridgeAssetIdx = idx }
+                                        .clickable(enabled = !isWorking) {
+                                            selectedBridgeAssetSymbol = fee.assetSymbol.trim().uppercase(Locale.US)
+                                            errorMsg = null
+                                        }
                                 ) {
                                     Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
                                         Text(
@@ -1303,50 +1361,71 @@ fun TradeActionBottomSheet(
                             }
                         }
 
+                        if (isBridgeAssetMissing) {
+                            Surface(
+                                color = FieryRed.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, FieryRed),
+                                modifier = Modifier.fillMaxWidth().testTag("bridge_asset_missing_warning")
+                            ) {
+                                Text(
+                                    text = "Selected bridge asset ($selectedBridgeAssetSymbol) is unavailable in the refreshed schedule. Re-select an asset above before submitting.",
+                                    color = FieryRed,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 15.sp,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+
                         // Live exact BigDecimal fee & minimum summary (no Double truncation)
+                        val displayAsset = selectedAsset ?: effectiveFees.first()
+                        val isLiveForDir = selectedAsset?.isLiveForDirection(bridgeDirection) == true
                         val amtBd = MintlayerTransactionBuilder.parseStrictDecimalInput(
                             raw = bridgeAmountInput,
-                            maxDecimals = selectedAsset.decimals
+                            maxDecimals = displayAsset.decimals
                         ).getOrNull()?.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ZERO
-                        val estFeeBd = selectedAsset.computeBridgeFeeDecimal(bridgeDirection, amtBd)
-                        val estNetBd = selectedAsset.computeNetReceivedDecimal(bridgeDirection, amtBd)
+                        val estFeeBd = displayAsset.computeBridgeFeeDecimal(bridgeDirection, amtBd)
+                        val estNetBd = displayAsset.computeNetReceivedDecimal(bridgeDirection, amtBd)
                         Surface(
                             color = ObsidianBackground,
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, if (selectedAsset.isLiveFromBridgeApi) BorderSubtle else WhaleGold),
+                            border = BorderStroke(1.dp, if (isLiveForDir) BorderSubtle else WhaleGold),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(
-                                    text = if (selectedAsset.isLiveFromBridgeApi) {
+                                    text = if (isLiveForDir) {
                                         "LIVE BRIDGE API SCHEDULE ✓"
                                     } else {
                                         "OFFLINE FALLBACK SCHEDULE — TAP REFRESH IN BRIDGE TAB BEFORE SUBMITTING"
                                     },
-                                    color = if (selectedAsset.isLiveFromBridgeApi) MintlayerGreen else FieryRed,
+                                    color = if (isLiveForDir) MintlayerGreen else FieryRed,
                                     fontFamily = RobotoMonoFontFamily,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 10.5.sp,
                                     modifier = Modifier.testTag("bridge_schedule_status_banner")
                                 )
-                                val bridgeMaxDec = selectedAsset.decimals.coerceIn(0, 11)
+                                val bridgeMaxDec = displayAsset.decimals.coerceIn(0, 11)
                                 Text(
-                                    text = "Min: ${formatExactBridgeDecimal(selectedAsset.minBridgeAmountDecimal, bridgeMaxDec)} ${selectedAsset.assetSymbol} • Est. Bridge Fee: ${formatExactBridgeDecimal(estFeeBd, bridgeMaxDec)} ${selectedAsset.assetSymbol}",
+                                    text = "Min: ${formatExactBridgeDecimal(displayAsset.minBridgeAmountDecimal, bridgeMaxDec)} ${displayAsset.assetSymbol} • Est. Bridge Fee: ${formatExactBridgeDecimal(estFeeBd, bridgeMaxDec)} ${displayAsset.assetSymbol}",
                                     color = WhaleGold,
                                     fontFamily = RobotoMonoFontFamily,
                                     fontSize = 12.sp
                                 )
                                 Text(
-                                    text = "Est. Net Received: ${formatExactBridgeDecimal(estNetBd, bridgeMaxDec)} ${selectedAsset.assetSymbol}",
+                                    text = "Est. Net Received: ${formatExactBridgeDecimal(estNetBd, bridgeMaxDec)} ${displayAsset.assetSymbol}",
                                     color = MintlayerGreen,
                                     fontFamily = RobotoMonoFontFamily,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp
                                 )
                                 val officialDepositAddr = if (bridgeDirection == BridgeDirection.MINTLAYER_TO_EVM) {
-                                    selectedAsset.mintlayerDepositAddress
+                                    displayAsset.mintlayerDepositAddress
                                 } else {
-                                    selectedAsset.evmDepositAddress
+                                    displayAsset.evmDepositAddress
                                 }
                                 Text(
                                     text = if (officialDepositAddr.isNotBlank()) {
@@ -1359,9 +1438,9 @@ fun TradeActionBottomSheet(
                                     fontSize = 11.sp,
                                     modifier = Modifier.testTag("bridge_official_deposit_addr_text")
                                 )
-                                if (selectedAsset.evmTokenContract.isNotBlank()) {
+                                if (displayAsset.evmTokenContract.isNotBlank()) {
                                     Text(
-                                        text = "ERC-20 Contract: ${selectedAsset.evmTokenContract}",
+                                        text = "ERC-20 Contract: ${displayAsset.evmTokenContract}",
                                         color = TextMuted,
                                         fontFamily = RobotoMonoFontFamily,
                                         fontSize = 11.sp
@@ -1373,9 +1452,9 @@ fun TradeActionBottomSheet(
                         TradeTextField(
                             value = bridgeAmountInput,
                             onValueChange = { bridgeAmountInput = it },
-                            label = "Amount (${selectedAsset.assetSymbol})",
+                            label = "Amount (${selectedAsset?.assetSymbol ?: selectedBridgeAssetSymbol})",
                             tag = "bridge_amount_input",
-                            enabled = !isWorking
+                            enabled = !isWorking && !isBridgeAssetMissing
                         )
                         TradeTextField(
                             value = bridgeReceiverInput,
@@ -1459,9 +1538,17 @@ fun TradeActionBottomSheet(
                     else -> false
                 }
 
+                val selectedAssetUnavailable = when (request) {
+                    is ActiveTradeSheetRequest.CreateDexOrder ->
+                        selectableDexAssets.none { (it.tokenId ?: "ML") == giveAssetKey }
+                    is ActiveTradeSheetRequest.BridgeTransfer ->
+                        effectiveFees.none { it.assetSymbol.equals(selectedBridgeAssetSymbol, ignoreCase = true) }
+                    else -> false
+                }
+
                 val prepareDebounceGate = rememberTapDebounceGate()
                 Button(
-                    enabled = !isWorking && !htlcInputLockMissing,
+                    enabled = !isWorking && !htlcInputLockMissing && !selectedAssetUnavailable,
                     onClick = {
                         if (isWorking) return@Button
                         if (htlcInputLockMissing) {
@@ -1471,7 +1558,11 @@ fun TradeActionBottomSheet(
                         errorMsg = null
                         when (request) {
                             is ActiveTradeSheetRequest.CreateDexOrder -> {
-                                val giveAsset = selectableDexAssets.getOrElse(giveAssetIndex) { selectableDexAssets.first() }
+                                val giveAsset = selectableDexAssets.firstOrNull { (it.tokenId ?: "ML") == giveAssetKey }
+                                if (giveAsset == null) {
+                                    errorMsg = "Selected Give token ($giveAssetKey) is no longer available in the latest wallet sync. Re-select an asset."
+                                    return@Button
+                                }
                                 val giveAtoms = MintlayerTransactionBuilder.parseStrictTokenToAtoms(
                                     raw = giveAmountInput,
                                     decimals = giveAsset.decimals
@@ -1651,9 +1742,15 @@ fun TradeActionBottomSheet(
                             }
 
                             is ActiveTradeSheetRequest.BridgeTransfer -> {
-                                val selectedAsset = effectiveFees.getOrElse(selectedBridgeAssetIdx) { effectiveFees.first() }
-                                if (!selectedAsset.isLiveFromBridgeApi) {
-                                    errorMsg = "Live Bridge API fees have not been synced. Tap Refresh in the Bridge tab before submitting."
+                                val selectedAsset = effectiveFees.firstOrNull {
+                                    it.assetSymbol.equals(selectedBridgeAssetSymbol, ignoreCase = true)
+                                }
+                                if (selectedAsset == null) {
+                                    errorMsg = "Selected bridge asset ($selectedBridgeAssetSymbol) is unavailable in the refreshed schedule. Re-select an asset."
+                                    return@Button
+                                }
+                                if (!selectedAsset.isLiveForDirection(bridgeDirection)) {
+                                    errorMsg = "Live Bridge API fees for ${bridgeDirection.shortBadge} have not been synced. Tap Refresh in the Bridge tab before submitting."
                                     return@Button
                                 }
                                 if (bridgeDirection == BridgeDirection.MINTLAYER_TO_EVM) {
@@ -1718,14 +1815,29 @@ fun TradeActionBottomSheet(
                             }
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = ObsidianBackground),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = accentColor,
+                        contentColor = when (accentColor) {
+                            MintlayerGreen -> OnAccentSecondary
+                            WhaleGold -> OnAccentWarning
+                            else -> OnAccentPrimary
+                        }
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 48.dp)
                         .testTag("trade_prepare_btn")
                 ) {
                     if (isWorking) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = ObsidianBackground, strokeWidth = 2.dp)
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = when (accentColor) {
+                                MintlayerGreen -> OnAccentSecondary
+                                WhaleGold -> OnAccentWarning
+                                else -> OnAccentPrimary
+                            },
+                            strokeWidth = 2.dp
+                        )
                     } else {
                         Text("REVIEW & CONFIRM", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 14.sp)
                     }
@@ -1740,7 +1852,7 @@ fun TradeActionBottomSheet(
             body = "You already generated a 32-byte HTLC secret and SHA-256 hash. Generating a new one will permanently overwrite the current un-broadcast secret — if you already shared its hash with a counterparty, they will not match.",
             confirmLabel = "Replace Secret",
             accentColor = WhaleGold,
-            confirmContentColor = ObsidianBackground,
+            confirmContentColor = OnAccentWarning,
             secureWindow = true,
             confirmTestTag = "htlc_confirm_regenerate_secret_btn",
             onConfirm = {

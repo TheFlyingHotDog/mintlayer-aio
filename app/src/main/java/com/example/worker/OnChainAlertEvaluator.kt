@@ -187,10 +187,10 @@ object OnChainAlertEvaluator {
                     )
                     matchingRules.forEachIndexed { idx, matchingRule ->
                         val statusStr = if (tx.confirmed) "Confirmed" else "Pending"
-                        val amtStr = if (tx.amountBtc > 0.0) {
-                            String.format(Locale.US, "%.6f BTC", tx.amountBtc)
-                        } else {
-                            "BTC"
+                        val amtStr = when {
+                            tx.amountBtc > 0.0 -> String.format(Locale.US, "+%.6f BTC received", tx.amountBtc)
+                            tx.amountBtc < 0.0 -> String.format(Locale.US, "-%.6f BTC sent", kotlin.math.abs(tx.amountBtc))
+                            else -> "BTC"
                         }
                         val recordId = if (idx == 0) "bg_btc_${tx.txId}" else "bg_btc_${tx.txId}_${matchingRule.id}"
                         emitOnce(

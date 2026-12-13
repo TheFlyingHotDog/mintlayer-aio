@@ -1,11 +1,21 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
+import androidx.core.app.ActivityCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.util.Locale
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -63,6 +73,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import com.example.ui.components.DropdownMenu
 import com.example.ui.components.DropdownMenuItem
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -150,7 +161,34 @@ internal val NATIVE_ONCHAIN_ALERT_FILTER_TYPES: List<AlertTransactionType> =
 internal fun isNativeOnChainAlertVisible(alert: SurveillanceAlert): Boolean {
     if (alert.transactionType == AlertTransactionType.SENDING_TO_EXCHANGE) return false
     val ex = alert.exchange
-    return ex == null || ex == ExchangeType.MINTLAYER_DEX
+    return ex == null || ex == ExchangeType.MINTLAYER_DEX || ex == ExchangeType.DYNAMIC_LISTING
+}
+
+private fun Context.findHostActivity(): Activity? {
+    var cur = this
+    while (cur is ContextWrapper) {
+        if (cur is Activity) return cur
+        cur = cur.baseContext
+    }
+    return null
+}
+
+private fun openAppNotificationSettings(context: Context) {
+    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        }
+    } else {
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", context.packageName, null)
+        }
+    }
+    runCatching { context.startActivity(intent) }.onFailure {
+        val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", context.packageName, null)
+        }
+        runCatching { context.startActivity(fallback) }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -208,11 +246,25 @@ fun AlertsScreen(
     var hasOsPermission by remember {
         mutableStateOf(MintlayerNotificationHelper.hasNotificationPermission(context))
     }
+    var hasRequestedNotificationPermissionOnce by remember { mutableStateOf(false) }
     var pendingTestType by remember { mutableStateOf<AlertTransactionType?>(null) }
+
+    // P2-14: Refresh OS notification permission immediately when returning from Android Settings.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasOsPermission = MintlayerNotificationHelper.hasNotificationPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
+        hasRequestedNotificationPermissionOnce = true
         hasOsPermission = isGranted
         if (isGranted) {
             viewModel.setPhoneNotificationsEnabled(true)
@@ -225,11 +277,44 @@ fun AlertsScreen(
                 Toast.LENGTH_SHORT
             ).show()
         } else {
-            Toast.makeText(
-                context,
-                "Notification permission denied in Android settings.",
-                Toast.LENGTH_SHORT
-            ).show()
+            val activity = context.findHostActivity()
+            val permanentlyDenied = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                activity != null &&
+                !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.POST_NOTIFICATIONS)
+            if (permanentlyDenied) {
+                Toast.makeText(
+                    context,
+                    "Notifications are blocked in Android Settings — opening app notification settings…",
+                    Toast.LENGTH_LONG
+                ).show()
+                openAppNotificationSettings(context)
+            } else {
+                Toast.makeText(
+                    context,
+                    "Notification permission denied in Android settings.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    fun requestNotificationPermissionOrOpenSettings() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            hasOsPermission = MintlayerNotificationHelper.hasNotificationPermission(context)
+            if (!hasOsPermission) {
+                openAppNotificationSettings(context)
+            }
+            return
+        }
+        val activity = context.findHostActivity()
+        val permanentlyDenied = hasRequestedNotificationPermissionOnce &&
+            activity != null &&
+            !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.POST_NOTIFICATIONS)
+        if (permanentlyDenied) {
+            openAppNotificationSettings(context)
+        } else {
+            hasRequestedNotificationPermissionOnce = true
+            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
@@ -327,10 +412,10 @@ fun AlertsScreen(
                 Triple(AlertsHubViewMode.PUSH_SETTINGS, "SETTINGS", "alerts_view_mode_push_rules")
             ).forEach { (mode, label, tag) ->
                 val isSelected = selectedViewMode == mode
-                val accent = when (mode) {
-                    AlertsHubViewMode.ALERT_RULES -> MintlayerGreen
-                    AlertsHubViewMode.LIVE_STREAM -> NeonCyan
-                    AlertsHubViewMode.PUSH_SETTINGS -> WhaleGold
+                val (accent, onAccent) = when (mode) {
+                    AlertsHubViewMode.ALERT_RULES -> MintlayerGreen to OnAccentSecondary
+                    AlertsHubViewMode.LIVE_STREAM -> NeonCyan to OnAccentPrimary
+                    AlertsHubViewMode.PUSH_SETTINGS -> WhaleGold to OnAccentWarning
                 }
                 Box(
                     contentAlignment = Alignment.Center,
@@ -346,7 +431,7 @@ fun AlertsScreen(
                 ) {
                     Text(
                         text = label,
-                        color = if (isSelected) OnAccentPrimary else TextSecondary,
+                        color = if (isSelected) onAccent else TextSecondary,
                         fontFamily = RobotoMonoFontFamily,
                         fontWeight = FontWeight.Black,
                         fontSize = 11.5.sp,
@@ -368,8 +453,8 @@ fun AlertsScreen(
                         hasOsPermission = hasOsPermission,
                         phoneNotificationsEnabled = notificationPrefs.phoneNotificationsEnabled,
                         onRequestPermissionOrEnable = {
-                            if (!hasOsPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            if (!hasOsPermission) {
+                                requestNotificationPermissionOrOpenSettings()
                             } else {
                                 viewModel.setPhoneNotificationsEnabled(true)
                             }
@@ -671,8 +756,7 @@ fun AlertsScreen(
                                                     ).show()
                                                 }
                                             } else null,
-                                            onInspectWallet = { viewModel.inspectWallet(alert.walletAddress) },
-                                            onOpenInLiveTracker = { viewModel.openWalletInLiveTracker(alert.walletAddress) }
+                                            onInspectWallet = { viewModel.inspectWallet(alert.walletAddress) }
                                         )
                                     }
                                 }
@@ -747,18 +831,14 @@ fun AlertsScreen(
                         sentCount = phoneNotificationsSentCount,
                         trackedWallets = trackedWallets,
                         onToggleMasterPhoneNotifications = { enabled ->
-                            if (enabled && !hasOsPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            if (enabled && !hasOsPermission) {
+                                requestNotificationPermissionOrOpenSettings()
                             } else {
                                 viewModel.setPhoneNotificationsEnabled(enabled)
                             }
                         },
                         onRequestOsPermission = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                hasOsPermission = true
-                            }
+                            requestNotificationPermissionOrOpenSettings()
                         },
                         onManageMonitoredWallets = {
                             viewModel.setWalletsHubSubTab(1)
@@ -766,9 +846,9 @@ fun AlertsScreen(
                         },
                         onToggleSoundVibrate = { viewModel.setNotificationSoundAndVibrate(it) },
                         onTestNotification = { txType ->
-                            if (!hasOsPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            if (!hasOsPermission) {
                                 pendingTestType = txType
-                                permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                requestNotificationPermissionOrOpenSettings()
                             } else {
                                 val posted = viewModel.triggerTestPhoneNotification(txType)
                                 Toast.makeText(
@@ -1258,8 +1338,7 @@ fun AlertCard(
     alert: SurveillanceAlert,
     isSavedWalletAlertOn: Boolean = true,
     onToggleWalletAlert: (() -> Unit)? = null,
-    onInspectWallet: () -> Unit,
-    onOpenInLiveTracker: () -> Unit = {}
+    onInspectWallet: () -> Unit
 ) {
     val context = LocalContext.current
     val bech32mMode = LocalBech32mDisplayMode.current
@@ -1353,7 +1432,9 @@ fun AlertCard(
                         }
                     }
 
-                    val nativeVenue = alert.exchange?.takeIf { it == ExchangeType.MINTLAYER_DEX }
+                    val nativeVenue = alert.exchange?.takeIf {
+                        it == ExchangeType.MINTLAYER_DEX || it == ExchangeType.DYNAMIC_LISTING
+                    }
                     if (nativeVenue != null) {
                         ExchangeBadge(exchange = nativeVenue)
                     }
@@ -1397,7 +1478,7 @@ fun AlertCard(
                 }
 
                 Text(
-                    text = "${String.format("%,.0f", alert.amountMl)} ML",
+                    text = "${String.format(Locale.US, "%,.0f", alert.amountMl)} ML",
                     style = MaterialTheme.typography.titleMedium,
                     color = txColor,
                     fontFamily = RobotoMonoFontFamily,
@@ -1453,9 +1534,9 @@ fun AlertCard(
                                 val report = buildString {
                                     appendLine("=== ON-CHAIN ALERT ===")
                                     appendLine("[${alert.transactionType.shortTag}] ${alert.title}")
-                                    appendLine("Volume: ${String.format("%,.2f", alert.amountMl)} ML")
+                                    appendLine("Volume: ${String.format(Locale.US, "%,.2f", alert.amountMl)} ML")
                                     val venueLabel = alert.exchange
-                                        ?.takeIf { it == ExchangeType.MINTLAYER_DEX }
+                                        ?.takeIf { it == ExchangeType.MINTLAYER_DEX || it == ExchangeType.DYNAMIC_LISTING }
                                         ?.displayName
                                         ?: "Mintlayer Mainnet"
                                     appendLine("Venue: $venueLabel")

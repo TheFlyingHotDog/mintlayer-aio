@@ -111,6 +111,8 @@ import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.OnAccentPrimary
+import com.example.ui.theme.OnAccentSecondary
+import com.example.ui.theme.OnAccentWarning
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
@@ -398,7 +400,7 @@ fun PoolOperatorHubScreen(
             body = "This will authenticate with biometrics/PIN and move your legacy isolated Pool Payouts recovery phrase (${payoutsDestState.legacyIsolatedPayoutsAddress.orEmpty()}) into a dedicated hardware-backed Main Wallet sub-account. Make sure you have an offline backup of its seed phrase before continuing.",
             confirmLabel = "Authenticate & Import",
             accentColor = WhaleGold,
-            confirmContentColor = OnAccentPrimary,
+            confirmContentColor = OnAccentWarning,
             secureWindow = true,
             confirmTestTag = "pool_operator_confirm_migrate_legacy_btn",
             onConfirm = {
@@ -426,15 +428,30 @@ fun PoolOperatorHubScreen(
                     InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
                         context = context,
                         title = "Import Legacy Pool Payouts Wallet",
-                        subtitle = "Authenticate to move your legacy Pool Payouts phrase into Main Wallet",
+                        subtitle = "Authenticate to unlock your legacy Pool Payouts phrase",
                         requiresHardwareCryptoObject = true,
                         prepareDecryptCipher = {
                             viewModel.preparePoolOperatorDecryptCipher(PoolOperatorWalletRole.PAYOUTS)
                         },
                         onSuccess = { unlockedDecryptCipher ->
-                            viewModel.migrateLegacyIsolatedPayoutsVaultToMainWallet(
-                                unlockedCipher = unlockedDecryptCipher,
-                                onResult = handleMigrateResult
+                            InAppAuthPromptGuard.authenticateForVaultEncryptGuarded(
+                                context = context,
+                                title = "Protect Imported Pool Payouts Wallet",
+                                subtitle = "Authenticate to preserve hardware-bound encryption in Main Wallet",
+                                prepareEncryptCipher = { viewModel.prepareVaultEncryptCipher() },
+                                allowUnauthenticatedFallbackWhenNoDeviceLock = false,
+                                onSuccess = { unlockedEncryptCipher, hardwareAuthEnabled ->
+                                    viewModel.migrateLegacyIsolatedPayoutsVaultToMainWallet(
+                                        unlockedCipher = unlockedDecryptCipher,
+                                        requireHardwareUserAuth = hardwareAuthEnabled,
+                                        unlockedEncryptCipher = unlockedEncryptCipher,
+                                        onResult = handleMigrateResult
+                                    )
+                                },
+                                onError = { err ->
+                                    isMigratingLegacyVault = false
+                                    Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                }
                             )
                         },
                         onError = { err ->
@@ -806,7 +823,7 @@ private fun StreamlinedPoolPayoutsMainWalletCard(
                         onClick = onMigrateLegacyVault,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = WhaleGold,
-                            contentColor = OnAccentPrimary
+                            contentColor = OnAccentWarning
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -815,7 +832,7 @@ private fun StreamlinedPoolPayoutsMainWalletCard(
                     ) {
                         if (isMigratingLegacyVault) {
                             CircularProgressIndicator(
-                                color = OnAccentPrimary,
+                                color = OnAccentWarning,
                                 strokeWidth = 2.dp,
                                 modifier = Modifier.size(16.dp)
                             )
@@ -1428,7 +1445,7 @@ private fun PoolOperatorRoleWalletCard(
                         onClick = onOpenColdSign,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = WhaleGold,
-                            contentColor = OnAccentPrimary
+                            contentColor = OnAccentWarning
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1767,7 +1784,7 @@ private fun CreatePoolOperatorWalletDialog(
                         enabled = !isSaving,
                         colors = CheckboxDefaults.colors(
                             checkedColor = MintlayerGreen,
-                            checkmarkColor = OnAccentPrimary
+                            checkmarkColor = OnAccentSecondary
                         ),
                         modifier = Modifier.testTag("create_pool_operator_ack_checkbox")
                     )
@@ -1789,7 +1806,7 @@ private fun CreatePoolOperatorWalletDialog(
                 enabled = !isSaving && acknowledgedOffline && spotCheckPassed && words.size >= 12,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MintlayerGreen,
-                    contentColor = OnAccentPrimary
+                    contentColor = OnAccentSecondary
                 ),
                 modifier = Modifier.testTag("create_pool_operator_save_btn")
             ) {
@@ -1809,7 +1826,7 @@ private fun CreatePoolOperatorWalletDialog(
             body = "Switching to $nextCount words will generate a brand-new ${role.title} recovery phrase and permanently discard the current $wordCount words.",
             confirmLabel = "Switch & Regenerate",
             accentColor = WhaleGold,
-            confirmContentColor = OnAccentPrimary,
+            confirmContentColor = OnAccentWarning,
             secureWindow = true,
             confirmTestTag = "create_pool_operator_confirm_switch_words_btn",
             onConfirm = {
@@ -1986,7 +2003,7 @@ private fun ImportPoolOperatorWalletDialog(
                 enabled = !isImporting && validation?.isValid == true,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MintlayerGreen,
-                    contentColor = OnAccentPrimary
+                    contentColor = OnAccentSecondary
                 ),
                 modifier = Modifier.testTag("import_pool_operator_confirm_btn")
             ) {
@@ -2722,7 +2739,7 @@ private fun PoolOperatorSweepSendDialog(
                         armed = isSweepSignArmed,
                         isBusy = busy,
                         containerColor = MintlayerGreen,
-                        contentColor = OnAccentPrimary,
+                        contentColor = OnAccentSecondary,
                         leadingIcon = Icons.Default.Fingerprint,
                         modifier = Modifier
                             .fillMaxWidth()

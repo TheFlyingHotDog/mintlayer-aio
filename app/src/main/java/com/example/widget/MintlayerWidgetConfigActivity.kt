@@ -634,7 +634,9 @@ private fun LiveWidgetMiniPreview(
 
         // Mini Preview Cards for Enabled Sections
         if (config.showNodeSyncHealth) {
-            val syncPct = if (snapshot.syncProgressPct > 0.0) snapshot.syncProgressPct.roundToInt().coerceIn(0, 100) else 100
+            val syncPct = if (snapshot.syncProgressPct.isFinite() && snapshot.syncProgressPct > 0.0) {
+                snapshot.syncProgressPct.roundToInt().coerceIn(0, 100)
+            } else 100
             MiniPreviewCard(accent = Color(0xFF34D399)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -729,7 +731,9 @@ private fun LiveWidgetMiniPreview(
         }
 
         if (config.showPcSafety) {
-            val ram = if (snapshot.pcSafetyRamUsedPct > 0.0) snapshot.pcSafetyRamUsedPct.roundToInt().coerceIn(0, 100) else 54
+            val ram = if (snapshot.pcSafetyRamUsedPct.isFinite() && snapshot.pcSafetyRamUsedPct > 0.0) {
+                snapshot.pcSafetyRamUsedPct.roundToInt().coerceIn(0, 100)
+            } else 54
             val tier = if (snapshot.pcSafetyTier.isNotBlank()) MintlayerAioWidgetProvider.formatTierBadge(snapshot.pcSafetyTier) else "BALANCED"
             MiniPreviewCard(accent = Color(0xFF38BDF8)) {
                 Row(

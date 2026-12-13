@@ -702,8 +702,13 @@ fun AddWalletDialog(
                         }
                     }
                 } else if (address.isNotBlank() && !isMainnetValid) {
+                    val errorLabel = if (bech32mResult.isValidMainnet) {
+                        "Only wallet (mtc1 / mpkc1 / mshc1), pool (mpool1), or delegation (mdelg1) addresses can be saved to Watchlist."
+                    } else {
+                        bech32mResult.diagnosticMessage
+                    }
                     Text(
-                        text = bech32mResult.diagnosticMessage,
+                        text = errorLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = FieryRed
                     )
@@ -789,8 +794,17 @@ fun AddWalletDialog(
                     if (isMainnetValid) {
                         val cleanAddr = address.trim()
                         val isPool = cleanAddr.startsWith("mpool1", ignoreCase = true)
-                        val autoCategory = if (isPool) "Staking Pool" else "Personal"
-                        val defaultName = if (isPool) "Pool ${cleanAddr.take(10)}" else "Wallet ${cleanAddr.take(10)}"
+                        val isDelegation = cleanAddr.startsWith("mdelg1", ignoreCase = true)
+                        val autoCategory = when {
+                            isPool -> "Staking Pool"
+                            isDelegation -> "Staking"
+                            else -> "Personal"
+                        }
+                        val defaultName = when {
+                            isPool -> "Pool ${cleanAddr.take(10)}"
+                            isDelegation -> "Delegation ${cleanAddr.take(12)}"
+                            else -> "Wallet ${cleanAddr.take(10)}"
+                        }
                         onAdd(
                             cleanAddr,
                             nickname.trim().ifBlank { defaultName },

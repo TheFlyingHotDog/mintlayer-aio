@@ -351,9 +351,16 @@ object MintlayerNotificationHelper {
             }
         }
 
-        // 1b. Autonomous New CEX / DEX Listing Rule (Global market event — not restricted to a single saved wallet):
+        // 1b. Autonomous New On-Chain DEX Listing Rule (Global market event — not restricted to a single saved wallet):
         if (alert.transactionType == AlertTransactionType.NEW_EXCHANGE_LISTING &&
             AlertTransactionType.NEW_EXCHANGE_LISTING in prefs.enabledTransactionTypes
+        ) {
+            return true
+        }
+
+        // 1c. ML/USD Price Target Rule (Global market price alert — bypasses watchlist, minAmountMlThreshold & BUY/SELL toggles, P1-12):
+        if (alert.transactionType == AlertTransactionType.PRICE_TARGET &&
+            prefs.priceAlertEnabled
         ) {
             return true
         }
@@ -734,6 +741,13 @@ object MintlayerNotificationHelper {
             AlertTransactionType.NEW_EXCHANGE_LISTING -> Quintuple(
                 "New On-Chain DEX Market: Mintlayer DEX (ML/BTC)",
                 "Auto-discovered verified Mintlayer DEX (mordr1) pair @ $${String.format("%.5f", currentPrice)} ($${String.format("%,.0f", usd)} 24h liquidity). Added to Radar, Intel & Charts.",
+                ExchangeType.MINTLAYER_DEX,
+                false,
+                null
+            )
+            AlertTransactionType.PRICE_TARGET -> Quintuple(
+                "Diagnostic Test: ML/USD Price Target Reached ($${String.format(java.util.Locale.US, "%.4f", currentPrice)})",
+                "Mintlayer spot price crossed your configured ML/USD alert target.",
                 ExchangeType.MINTLAYER_DEX,
                 false,
                 null

@@ -387,17 +387,17 @@ class BitcoinWalletAuditFixTest {
             assertEquals(acctB.primarySegwitPubKeyHex.lowercase(), parsed.refundPubKeyHex.lowercase())
         }
 
-        // Template parts around CSV push: [0..71] prefix (72 bytes), <csv>, [tail] (38 bytes starting with b2 75 21 ...)
+        // Template parts around CSV push: [0..59] prefix (60 bytes for 20-byte OP_HASH160), <csv>, [tail] (38 bytes starting with b2 75 21 ...)
         val base144Hex = BitcoinCryptoEngine.buildBtcHtlcContract(
             secretHashHex = pair.sha256HashHex,
             spendPubKeyHex = acctA.primarySegwitPubKeyHex,
             refundPubKeyHex = acctB.primarySegwitPubKeyHex,
             refundCsvBlocks = 144
         ).witnessScriptHex
-        // For csv=144, bytes[72..74] = "029000" (3 bytes = 6 hex chars)
-        val prefixHex = base144Hex.substring(0, 72 * 2)
-        val suffixHex = base144Hex.substring(72 * 2 + 6)
-        assertEquals("029000", base144Hex.substring(72 * 2, 72 * 2 + 6))
+        // For csv=144 with 20-byte HASH160, bytes[60..62] = "029000" (3 bytes = 6 hex chars)
+        val prefixHex = base144Hex.substring(0, 60 * 2)
+        val suffixHex = base144Hex.substring(60 * 2 + 6)
+        assertEquals("029000", base144Hex.substring(60 * 2, 60 * 2 + 6))
 
         // Valid OP_1 (0x51)
         assertEquals(1, BitcoinCryptoEngine.parseHtlcWitnessScript(prefixHex + "51" + suffixHex)?.refundCsvBlocks)

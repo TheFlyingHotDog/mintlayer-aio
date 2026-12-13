@@ -1833,7 +1833,7 @@ class WalletHdSyncEngine(
             txHeightCache = txHeightCache
         )
         val resolvedSpend = htlcUtxo.htlcSpendKey.ifBlank { htlcUtxo.destination.ifBlank { fallbackAddress } }
-        val resolvedRefund = htlcUtxo.htlcRefundKey.ifBlank { fallbackAddress }
+        val resolvedRefund = htlcUtxo.htlcRefundKey.trim()
         // P2-15: Preserve nullable lockValue verbatim (NEVER fabricate `?: 720L` when missing!).
         val lockVal: Long? = htlcUtxo.lockValue
 
@@ -1891,7 +1891,7 @@ class WalletHdSyncEngine(
         MintlayerLockType.FOR_SECONDS -> SpendableLockEncodingKind.FOR_SECONDS
         MintlayerLockType.UNTIL_HEIGHT -> SpendableLockEncodingKind.UNTIL_HEIGHT
         MintlayerLockType.UNTIL_TIME -> SpendableLockEncodingKind.UNTIL_TIME
-        else -> SpendableLockEncodingKind.FOR_BLOCK_COUNT
+        else -> SpendableLockEncodingKind.NONE
     }
 
     private fun computeRemainingBlocksFromKnownHeight(
@@ -2050,13 +2050,14 @@ class WalletHdSyncEngine(
             ?: obj.optCleanString("nonce").toLongOrNull()
             ?: obj.optLong("nonce", fallbackOrder?.nextNonce ?: 0L)
 
-        // When live order explicitly reports zero remaining balances on both sides, order is concluded/empty.
-        if (remGiveAtoms == BigInteger.ZERO && remAskAtoms == BigInteger.ZERO &&
-            (obj.has("give_balance") || obj.has("ask_balance"))
-        ) {
+        // Only drop an order when explicitly concluded or when both remaining balances AND claimable filled ask are zero.
+        val explicitlyConcluded = obj.optBoolean("concluded", false) || obj.optBoolean("is_concluded", false)
+        if (explicitlyConcluded) {
             return null
         }
-        if (remGiveAtoms == BigInteger.ZERO && filledAskAtoms == BigInteger.ZERO && remAskAtoms == BigInteger.ZERO) {
+        if (remGiveAtoms == BigInteger.ZERO && remAskAtoms == BigInteger.ZERO && filledAskAtoms == BigInteger.ZERO &&
+            (obj.has("give_balance") || obj.has("ask_balance"))
+        ) {
             return null
         }
 

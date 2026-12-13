@@ -40,6 +40,11 @@ enum class BridgeDirection(
     EVM_TO_MINTLAYER("Ethereum", "Mintlayer", "Ethereum (EVM) → Mintlayer", "EVM → ML")
 }
 
+class BridgeHttpRejectedException(
+    val httpCode: Int,
+    message: String
+) : IllegalStateException(message)
+
 enum class BridgeSettlementStage(val label: String, val stepIndex: Int) {
     PENDING_DEPOSIT("Pending Deposit", 0),
     CONFIRMING("Confirming", 1),
@@ -51,7 +56,7 @@ enum class BridgeSettlementStage(val label: String, val stepIndex: Int) {
             val upper = raw.trim().uppercase(Locale.US)
             return when {
                 upper.contains("COMPLET") || upper.contains("RELEASED") || upper.contains("SETTLED") || upper.contains("DONE") || upper.contains("SUCCESS") -> COMPLETED
-                upper == "MANUAL" || upper.contains("MANUAL") || upper.contains("FAIL") || upper.contains("REJECT") || upper.contains("ERROR") || upper.contains("EXPIRED") || upper.contains("CANCEL") || upper.contains("REVERT") -> FAILED
+                upper == "MANUAL" || upper.contains("MANUAL") || upper.contains("AMBIGUOUS") || upper.contains("FAIL") || upper.contains("REJECT") || upper.contains("ERROR") || upper.contains("EXPIRED") || upper.contains("CANCEL") || upper.contains("REVERT") -> FAILED
                 upper.contains("CONFIRM") || upper.contains("DETECT") || upper.contains("BROADCAST") || upper.contains("SUBMIT") || upper.contains("PROCESS") || upper.contains("SIGN") -> CONFIRMING
                 else -> PENDING_DEPOSIT
             }
@@ -84,8 +89,14 @@ data class BridgeAssetFeeSchedule(
     val toEthPercentFeeDecimal: BigDecimal = BigDecimal.valueOf(toEthPercentFee),
     val toMlFixedFeeDecimal: BigDecimal = BigDecimal.valueOf(toMlFixedFee),
     val toMlPercentFeeDecimal: BigDecimal = BigDecimal.valueOf(toMlPercentFee),
-    val minBridgeAmountDecimal: BigDecimal = BigDecimal.valueOf(minBridgeAmount)
+    val minBridgeAmountDecimal: BigDecimal = BigDecimal.valueOf(minBridgeAmount),
+    val isLiveToEthFromBridgeApi: Boolean? = null,
+    val isLiveToMlFromBridgeApi: Boolean? = null
 ) {
+    fun isLiveForDirection(direction: BridgeDirection): Boolean = when (direction) {
+        BridgeDirection.MINTLAYER_TO_EVM -> isLiveToEthFromBridgeApi ?: isLiveFromBridgeApi
+        BridgeDirection.EVM_TO_MINTLAYER -> isLiveToMlFromBridgeApi ?: isLiveFromBridgeApi
+    }
     /**
      * Exact Mintlayer Bridge API v1 sequential net-received calculation in [BigDecimal]:
      * `net = max(0, (amount - fixed_fee) * (1 - percentage_fee / 100))`, floored to [decimals].
@@ -304,7 +315,11 @@ class MintlayerBridgeApiClient(
                 val respBody = resp.body.readBoundedUtf8(maxBytes = 512 * 1024)?.trim().orEmpty()
                 if (!resp.isSuccessful) {
                     val err = runCatching { JSONObject(respBody).optCleanString("error", respBody) }.getOrDefault(respBody)
-                    throw IOException("Bridge request rejected (HTTP ${resp.code}): ${err.ifBlank { "unknown error" }}")
+                    val msg = "Bridge request rejected (HTTP ${resp.code}): ${err.ifBlank { "unknown error" }}"
+                    if (resp.code in 400..499) {
+                        throw BridgeHttpRejectedException(resp.code, msg)
+                    }
+                    throw IOException(msg)
                 }
                 val obj = JSONObject(respBody)
                 val fallbackAmtBd = runCatching { BigDecimal(amountDecimalStr.trim()) }.getOrDefault(BigDecimal.ZERO)
@@ -492,7 +507,9 @@ class MintlayerBridgeApiClient(
                         toEthPercentFeeDecimal = effToEthPct,
                         toMlFixedFeeDecimal = effToMlFixed,
                         toMlPercentFeeDecimal = effToMlPct,
-                        minBridgeAmountDecimal = effMinAmt
+                        minBridgeAmountDecimal = effMinAmt,
+                        isLiveToEthFromBridgeApi = hasLiveToEth,
+                        isLiveToMlFromBridgeApi = hasLiveToMl
                     )
                 )
             }
@@ -679,25 +696,32 @@ class MintlayerBridgeOrchestrator(
         accountId: String = "",
         requireLiveSchedule: Boolean = false
     ): Result<PreparedBridgeTransferPlan> = withContext(Dispatchers.IO) {
-        if (requireLiveSchedule && !asset.isLiveFromBridgeApi) {
+        if (requireLiveSchedule && !asset.isLiveForDirection(direction)) {
             return@withContext Result.failure(
                 IllegalStateException(
-                    "Live Bridge API fee schedules are not synced yet. Refresh bridge fees to obtain official fees and vault addresses before bridging."
+                    "Live Bridge API fee schedules for ${direction.shortBadge} are not synced yet. Refresh bridge fees to obtain official fees and vault addresses before bridging."
                 )
             )
         }
         if (amountDecimal <= BigDecimal.ZERO) {
             return@withContext Result.failure(IllegalArgumentException("Enter a bridge amount greater than 0."))
         }
-        if (amountDecimal < asset.minBridgeAmountDecimal) {
+        val scaleDigits = asset.decimals.coerceIn(0, 18)
+        val scale = BigDecimal.TEN.pow(scaleDigits)
+        val amountAtoms = amountDecimal.multiply(scale).setScale(0, RoundingMode.DOWN).toBigInteger()
+        if (amountAtoms <= BigInteger.ZERO) {
+            return@withContext Result.failure(IllegalArgumentException("Bridge amount is smaller than 1 base unit of ${asset.assetSymbol}."))
+        }
+        val canonicalAmountBd = BigDecimal(amountAtoms).movePointLeft(scaleDigits)
+        if (canonicalAmountBd < asset.minBridgeAmountDecimal) {
             return@withContext Result.failure(
                 IllegalArgumentException(
                     "Amount is below the minimum bridge transfer (${asset.minBridgeAmountDecimal.stripTrailingZeros().toPlainString()} ${asset.assetSymbol})."
                 )
             )
         }
-        val bridgeFeeBd = asset.computeBridgeFeeDecimal(direction, amountDecimal)
-        val netReceivedBd = asset.computeNetReceivedDecimal(direction, amountDecimal)
+        val bridgeFeeBd = asset.computeBridgeFeeDecimal(direction, canonicalAmountBd)
+        val netReceivedBd = asset.computeNetReceivedDecimal(direction, canonicalAmountBd)
         if (netReceivedBd <= BigDecimal.ZERO) {
             return@withContext Result.failure(
                 IllegalArgumentException(
@@ -743,12 +767,6 @@ class MintlayerBridgeOrchestrator(
                     )
                 }
 
-                val scale = BigDecimal.TEN.pow(asset.decimals.coerceIn(0, 18))
-                val scaledAmount = amountDecimal.multiply(scale)
-                val amountAtoms = scaledAmount.setScale(0, RoundingMode.DOWN).toBigInteger()
-                if (amountAtoms <= BigInteger.ZERO) {
-                    return@withContext Result.failure(IllegalArgumentException("Bridge amount is smaller than 1 base unit of ${asset.assetSymbol}."))
-                }
                 val feeRate = feeRateOverrideAtomsPerKb
                     ?: apiV2Client?.fetchFeeRateAtomsPerKb(1)
                     ?: BigInteger("100000000000")
@@ -826,6 +844,24 @@ class MintlayerBridgeOrchestrator(
                     if (coinSum >= mlForDeposit + netFeeAtoms) break
                 }
 
+                var omitMlChange = false
+                if (coinSum < mlForDeposit + netFeeAtoms && coinSum > mlForDeposit) {
+                    val inputs = selectedTokens + selectedCoins
+                    val noMlChangeOuts = buildList {
+                        if (isNativeMl) add(TransferOutputSpec.CoinTransfer(depositAddr, amountAtoms))
+                        else add(TransferOutputSpec.TokenTransfer(depositAddr, cleanTokenId, amountAtoms))
+                        if (tokenChange > BigInteger.ZERO && !isNativeMl) add(TransferOutputSpec.TokenTransfer(changeAddr, cleanTokenId, tokenChange))
+                    }
+                    val noChangeBytes = runCatching { cryptoEngine.estimateTransferSizeBytes(inputs, noMlChangeOuts) }
+                        .getOrDefault(260L + inputs.size * 110L + noMlChangeOuts.size * 48L)
+                    val noChangeFee = MintlayerTransactionBuilder.computeFeeAtoms(noChangeBytes, feeRate)
+                    if (coinSum >= mlForDeposit + noChangeFee) {
+                        estBytes = noChangeBytes
+                        netFeeAtoms = coinSum - mlForDeposit
+                        omitMlChange = true
+                    }
+                }
+
                 if (coinSum < mlForDeposit + netFeeAtoms) {
                     return@withContext Result.failure(
                         IllegalStateException(
@@ -837,7 +873,7 @@ class MintlayerBridgeOrchestrator(
                 }
 
                 val finalInputs = selectedTokens + selectedCoins
-                val mlChange = (coinSum - mlForDeposit - netFeeAtoms).max(BigInteger.ZERO)
+                val mlChange = if (omitMlChange) BigInteger.ZERO else (coinSum - mlForDeposit - netFeeAtoms).max(BigInteger.ZERO)
                 val finalOutputs = buildList {
                     if (isNativeMl) add(TransferOutputSpec.CoinTransfer(depositAddr, amountAtoms))
                     else add(TransferOutputSpec.TokenTransfer(depositAddr, cleanTokenId, amountAtoms))
@@ -849,7 +885,7 @@ class MintlayerBridgeOrchestrator(
                     PreparedBridgeTransferPlan(
                         direction = direction,
                         asset = asset,
-                        amountDecimal = amountDecimal.toDouble(),
+                        amountDecimal = canonicalAmountBd.toDouble(),
                         amountAtoms = amountAtoms,
                         bridgeFeeDecimal = bridgeFeeBd.toDouble(),
                         netReceivedDecimal = netReceivedBd.toDouble(),
@@ -864,7 +900,7 @@ class MintlayerBridgeOrchestrator(
                         selectedInputs = finalInputs,
                         outputs = finalOutputs,
                         accountId = accountId,
-                        amountBigDecimal = amountDecimal,
+                        amountBigDecimal = canonicalAmountBd,
                         bridgeFeeBigDecimal = bridgeFeeBd,
                         netReceivedBigDecimal = netReceivedBd
                     )
@@ -886,17 +922,31 @@ class MintlayerBridgeOrchestrator(
                     )
                 }
                 val depositAddr = officialEvmDeposit
+                if (requireLiveSchedule && depositAddr.isBlank()) {
+                    return@withContext Result.failure(
+                        IllegalArgumentException("Official EVM Bridge deposit address is missing. Refresh live bridge fee schedules first.")
+                    )
+                }
+                if (depositAddr.isNotBlank()) {
+                    val depositEvmStatus = evaluateEvmAddress(depositAddr)
+                    if (depositEvmStatus == EvmAddressChecksumStatus.INVALID_FORMAT ||
+                        depositEvmStatus == EvmAddressChecksumStatus.INVALID_CHECKSUM ||
+                        depositAddr.equals(ZERO_EVM_ADDRESS, ignoreCase = true)
+                    ) {
+                        return@withContext Result.failure(
+                            IllegalArgumentException("Official EVM Bridge deposit address is invalid or burned. Refresh live bridge fee schedules before sending.")
+                        )
+                    }
+                }
                 val cleanHash = evmTxHash.trim()
                 if (cleanHash.isNotEmpty() && !isValidEvmTxHash(cleanHash)) {
                     return@withContext Result.failure(IllegalArgumentException("Ethereum deposit tx hash must be 0x followed by 64 hex characters."))
                 }
-                val scale = BigDecimal.TEN.pow(asset.decimals.coerceIn(0, 18))
-                val amountAtoms = amountDecimal.multiply(scale).setScale(0, RoundingMode.DOWN).toBigInteger()
                 Result.success(
                     PreparedBridgeTransferPlan(
                         direction = direction,
                         asset = asset,
-                        amountDecimal = amountDecimal.toDouble(),
+                        amountDecimal = canonicalAmountBd.toDouble(),
                         amountAtoms = amountAtoms,
                         bridgeFeeDecimal = bridgeFeeBd.toDouble(),
                         netReceivedDecimal = netReceivedBd.toDouble(),
@@ -910,7 +960,7 @@ class MintlayerBridgeOrchestrator(
                         inclusionBlockHeight = 0L,
                         evmTxHash = cleanHash,
                         accountId = accountId,
-                        amountBigDecimal = amountDecimal,
+                        amountBigDecimal = canonicalAmountBd,
                         bridgeFeeBigDecimal = bridgeFeeBd,
                         netReceivedBigDecimal = netReceivedBd
                     )
@@ -998,7 +1048,15 @@ class MintlayerBridgeOrchestrator(
                     signedIntentHex = signedDeposit.signedIntentHex
                 )
                 val parsedTracked = bridgeRes.getOrElse { err ->
-                    // Preserve pre-submit record on ambiguous I/O failure for recovery; mark rejected on clear non-I/O errors
+                    // Preserve pre-submit record on ambiguous I/O failure for recovery AND lock spent UTXOs
+                    // so immediate retries cannot accidentally double-spend a server-accepted deposit.
+                    if (err is IOException) {
+                        pendingSpentTracker?.markMlSpent(
+                            accountId = plan.accountId,
+                            inputs = plan.selectedInputs,
+                            spendingTxId = signedDeposit.txId
+                        )
+                    }
                     if (persistenceStore != null) {
                         val failedState = if (err is IOException) "SubmitStatusAmbiguous" else "SubmitRejected"
                         persistenceStore.upsert(
@@ -1084,6 +1142,17 @@ class MintlayerBridgeOrchestrator(
             }
 
             BridgeDirection.EVM_TO_MINTLAYER -> {
+                // Fail closed before submission if durable encrypted bridge storage cannot be unlocked
+                if (persistenceStore != null) {
+                    persistenceStore.listAllResult().getOrElse { persistErr ->
+                        return@withContext Result.failure(
+                            IllegalStateException(
+                                "Refused to submit EVM → Mintlayer bridge request because encrypted bridge storage is locked or unreadable: ${persistErr.message}",
+                                persistErr
+                            )
+                        )
+                    }
+                }
                 val tracked = bridgeApiClient.submitBridgeRequest(
                     direction = plan.direction,
                     assetSymbol = plan.asset.assetSymbol,
@@ -1094,8 +1163,16 @@ class MintlayerBridgeOrchestrator(
                     return@withContext Result.failure(err)
                 }
                 if (persistenceStore != null) {
-                    persistenceStore.upsert(tracked).onFailure {
-                        persistenceStore.upsert(tracked)
+                    val saved = persistenceStore.upsert(tracked).recoverCatching {
+                        persistenceStore.upsert(tracked).getOrThrow()
+                    }
+                    saved.onFailure { persistErr ->
+                        return@withContext Result.failure(
+                            IllegalStateException(
+                                "Bridge request ${tracked.requestUuid} was created on the server, but local recovery storage failed: ${persistErr.message}. Save UUID ${tracked.requestUuid} before continuing.",
+                                persistErr
+                            )
+                        )
                     }
                 }
                 Result.success(BridgeSubmissionOutcome(transfer = tracked, optimisticWalletRecord = null))

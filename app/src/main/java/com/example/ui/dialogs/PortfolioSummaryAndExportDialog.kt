@@ -64,6 +64,7 @@ import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.OnAccentPrimary
+import com.example.ui.theme.OnAccentSecondary
 import com.example.ui.theme.PurpleAccent
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
@@ -484,7 +485,7 @@ fun PortfolioSummaryAndExportDialog(
                         enabled = exportRecords.isNotEmpty(),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MintlayerGreen,
-                            contentColor = OnAccentPrimary,
+                            contentColor = OnAccentSecondary,
                             disabledContainerColor = SurfaceElevated,
                             disabledContentColor = TextMuted
                         ),

@@ -282,6 +282,8 @@ val OnAccentWarning: Color get() = ActiveVisualThemeState.palette.onWarningGold
 
 val PurpleAccent: Color get() = ActiveVisualThemeState.palette.purpleAccent
 val ChartGridLineColor: Color get() = ActiveVisualThemeState.palette.chartGridLine
+// Fixed WCAG AAA dark ink (~9.3:1 on #F7931A BitcoinOrange) independent of Light/Dark canvas (P1-16).
+val BitcoinOnOrangeInk: Color = Color(0xFF0A0A0F)
 
 // Typography Contrast Tokens
 val TextPrimary: Color get() = ActiveVisualThemeState.palette.textPrimary

@@ -104,6 +104,8 @@ import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.OnAccentPrimary
+import com.example.ui.theme.OnAccentSecondary
+import com.example.ui.theme.OnAccentWarning
 import com.example.ui.theme.PurpleAccent
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
@@ -820,7 +822,7 @@ fun PoolOpsMonitorHost(
                         }
                     },
                     enabled = jsonInput.trim().isNotEmpty(),
-                    colors = ButtonDefaults.buttonColors(containerColor = WhaleGold, contentColor = OnAccentPrimary)
+                    colors = ButtonDefaults.buttonColors(containerColor = WhaleGold, contentColor = OnAccentWarning)
                 ) {
                     Text("Import", fontWeight = FontWeight.Bold)
                 }
@@ -1746,7 +1748,7 @@ internal fun ColdDecommissionReturnDialog(
                             colors = CheckboxDefaults.colors(
                                 checkedColor = WhaleGold,
                                 uncheckedColor = TextSecondary,
-                                checkmarkColor = OnAccentPrimary
+                                checkmarkColor = OnAccentWarning
                             ),
                             modifier = Modifier.testTag("cold_decomm_permanent_ack_checkbox")
                         )
@@ -1798,7 +1800,7 @@ internal fun ColdDecommissionReturnDialog(
                         armed = isDecodeArmed,
                         isBusy = isSubmitting,
                         containerColor = WhaleGold,
-                        contentColor = OnAccentPrimary,
+                        contentColor = OnAccentWarning,
                         leadingIcon = Icons.Default.Lock,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1933,7 +1935,7 @@ internal fun ColdDecommissionReturnDialog(
                             armed = isDecodeArmed,
                             isBusy = isSubmitting,
                             containerColor = MintlayerGreen,
-                            contentColor = OnAccentPrimary,
+                            contentColor = OnAccentSecondary,
                             leadingIcon = Icons.Default.Lock,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2716,7 +2718,7 @@ internal fun PoolOpsPairingDialog(
                     }
                 },
                 enabled = canPair,
-                colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentPrimary),
+                colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentSecondary),
                 modifier = Modifier.testTag("poolops_confirm_pair_btn")
             ) {
                 Text(

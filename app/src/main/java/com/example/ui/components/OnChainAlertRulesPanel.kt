@@ -66,7 +66,8 @@ import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
-import com.example.ui.theme.OnAccentPrimary
+import com.example.ui.theme.OnAccentSecondary
+import com.example.ui.theme.OnAccentWarning
 import com.example.ui.theme.OnAccentSecondary
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
@@ -173,7 +174,7 @@ fun OnChainAlertRulesPanel(
                                     onClick = onRequestPermissionOrEnable,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = WhaleGold,
-                                        contentColor = OnAccentPrimary
+                                        contentColor = OnAccentWarning
                                     ),
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -199,7 +200,7 @@ fun OnChainAlertRulesPanel(
                             onClick = { isCreatingNew = true },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MintlayerGreen,
-                                contentColor = ObsidianBackground
+                                contentColor = OnAccentSecondary
                             ),
                             modifier = Modifier
                                 .weight(1.4f)
@@ -626,7 +627,7 @@ private fun OnChainAlertRuleEditorDialog(
                     }
                     onSave(saved)
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = ObsidianBackground),
+                colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentSecondary),
                 modifier = Modifier.testTag("alert_editor_save_btn")
             ) {
                 Text("SAVE", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)

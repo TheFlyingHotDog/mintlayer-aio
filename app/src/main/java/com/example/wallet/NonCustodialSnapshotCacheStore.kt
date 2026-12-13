@@ -635,6 +635,96 @@ object NonCustodialSnapshotCacheStore {
                     put("sym", r.assetSymbol)
                     put("bs", r.btcNetSats)
                     put("bf", r.btcFeeSats)
+                    // P2-3: Preserve structured metadata across cold restarts so pending BTC RBF
+                    // controls, input-overlap pruning, token deltas, staking, and DEX labels survive.
+                    if (r.tokenDeltas.isNotEmpty()) {
+                        put("td", JSONArray().apply {
+                            r.tokenDeltas.forEach { d ->
+                                put(JSONObject().apply {
+                                    put("tid", d.tokenId)
+                                    put("sym", d.symbol)
+                                    put("dec", d.decimals)
+                                    put("net", d.netAtoms.toString())
+                                })
+                            }
+                        })
+                    }
+                    if (r.inputs.isNotEmpty()) {
+                        put("ins", JSONArray().apply {
+                            r.inputs.forEach { inp ->
+                                put(JSONObject().apply {
+                                    put("i", inp.index)
+                                    put("t", inp.inputType)
+                                    put("op", inp.sourceOutpoint)
+                                    put("a", inp.address)
+                                    put("own", inp.isOwnDerivedAddress)
+                                    inp.derivedPathLabel?.let { put("p", it) }
+                                    put("c", inp.coinAtoms.toString())
+                                    inp.tokenId?.let { put("tid", it) }
+                                    inp.tokenSymbol?.let { put("tsym", it) }
+                                    if (inp.tokenAtoms != BigInteger.ZERO) put("ta", inp.tokenAtoms.toString())
+                                    inp.delegationId?.let { put("did", it) }
+                                    inp.orderId?.let { put("oid", it) }
+                                    put("csym", inp.coinSymbol)
+                                    put("cdec", inp.coinDecimals)
+                                    put("stx", inp.sourceTxId)
+                                    put("sv", inp.sourceVout)
+                                    put("seq", inp.sequence)
+                                })
+                            }
+                        })
+                    }
+                    if (r.outputs.isNotEmpty()) {
+                        put("outs", JSONArray().apply {
+                            r.outputs.forEach { out ->
+                                put(JSONObject().apply {
+                                    put("i", out.index)
+                                    put("t", out.outputType)
+                                    put("a", out.address)
+                                    put("own", out.isOwnDerivedAddress)
+                                    out.derivedPathLabel?.let { put("p", it) }
+                                    put("c", out.coinAtoms.toString())
+                                    out.tokenId?.let { put("tid", it) }
+                                    out.tokenSymbol?.let { put("tsym", it) }
+                                    if (out.tokenAtoms != BigInteger.ZERO) put("ta", out.tokenAtoms.toString())
+                                    out.poolId?.let { put("pid", it) }
+                                    out.delegationId?.let { put("did", it) }
+                                    out.orderId?.let { put("oid", it) }
+                                    out.lockSummary?.let { put("lk", it) }
+                                    put("csym", out.coinSymbol)
+                                    put("cdec", out.coinDecimals)
+                                    put("stx", out.sourceTxId)
+                                    put("sv", out.sourceVout)
+                                    put("seq", out.sequence)
+                                })
+                            }
+                        })
+                    }
+                    r.stakingMeta?.let { sm ->
+                        put("sm", JSONObject().apply {
+                            put("pid", sm.poolId)
+                            put("did", sm.delegationId)
+                            put("act", sm.actionSummary)
+                            put("mat", sm.maturityLockNote)
+                        })
+                    }
+                    r.dexMeta?.let { dm ->
+                        put("dm", JSONObject().apply {
+                            put("oid", dm.orderId)
+                            put("act", dm.actionSummary)
+                            put("give", dm.giveAssetLabel)
+                            put("ask", dm.askAssetLabel)
+                        })
+                    }
+                    r.btcRbfMeta?.let { rbf ->
+                        put("rbf", JSONObject().apply {
+                            put("sig", rbf.isRbfSignaled)
+                            put("vs", rbf.vsizeBytes)
+                            put("fr", if (rbf.feeRateSatPerVb.isFinite()) rbf.feeRateSatPerVb else 0.0)
+                            put("own", rbf.allInputsOwn)
+                            put("can", rbf.canRbfBump)
+                        })
+                    }
                 })
             }
             prefs(context).edit()
@@ -657,6 +747,106 @@ object NonCustodialSnapshotCacheStore {
                         .getOrDefault(WalletTxConfirmationStatus.CONFIRMED)
                     val act = runCatching { WalletTxActionType.valueOf(o.optString("act", "ON_CHAIN_CONTRACT")) }
                         .getOrDefault(WalletTxActionType.ON_CHAIN_CONTRACT)
+                    val tokenDeltas = buildList {
+                        val tdArr = o.optJSONArray("td")
+                        if (tdArr != null) {
+                            for (j in 0 until tdArr.length()) {
+                                val d = tdArr.optJSONObject(j) ?: continue
+                                add(
+                                    WalletTxTokenDelta(
+                                        tokenId = d.optString("tid", ""),
+                                        symbol = d.optString("sym", ""),
+                                        decimals = d.optInt("dec", 11),
+                                        netAtoms = d.optString("net", "0").toBigIntegerOrNull() ?: BigInteger.ZERO
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    val inputs = buildList {
+                        val insArr = o.optJSONArray("ins")
+                        if (insArr != null) {
+                            for (j in 0 until insArr.length()) {
+                                val inp = insArr.optJSONObject(j) ?: continue
+                                add(
+                                    DecodedTxInputItem(
+                                        index = inp.optInt("i", j),
+                                        inputType = inp.optString("t", ""),
+                                        sourceOutpoint = inp.optString("op", ""),
+                                        address = inp.optString("a", ""),
+                                        isOwnDerivedAddress = inp.optBoolean("own", false),
+                                        derivedPathLabel = inp.optString("p", "").takeIf { it.isNotBlank() },
+                                        coinAtoms = inp.optString("c", "0").toBigIntegerOrNull() ?: BigInteger.ZERO,
+                                        tokenId = inp.optString("tid", "").takeIf { it.isNotBlank() },
+                                        tokenSymbol = inp.optString("tsym", "").takeIf { it.isNotBlank() },
+                                        tokenAtoms = inp.optString("ta", "0").toBigIntegerOrNull() ?: BigInteger.ZERO,
+                                        delegationId = inp.optString("did", "").takeIf { it.isNotBlank() },
+                                        orderId = inp.optString("oid", "").takeIf { it.isNotBlank() },
+                                        coinSymbol = inp.optString("csym", "ML"),
+                                        coinDecimals = inp.optInt("cdec", 11),
+                                        sourceTxId = inp.optString("stx", ""),
+                                        sourceVout = inp.optInt("sv", -1),
+                                        sequence = inp.optLong("seq", 0xFFFFFFFFL)
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    val outputs = buildList {
+                        val outsArr = o.optJSONArray("outs")
+                        if (outsArr != null) {
+                            for (j in 0 until outsArr.length()) {
+                                val out = outsArr.optJSONObject(j) ?: continue
+                                add(
+                                    DecodedTxOutputItem(
+                                        index = out.optInt("i", j),
+                                        outputType = out.optString("t", ""),
+                                        address = out.optString("a", ""),
+                                        isOwnDerivedAddress = out.optBoolean("own", false),
+                                        derivedPathLabel = out.optString("p", "").takeIf { it.isNotBlank() },
+                                        coinAtoms = out.optString("c", "0").toBigIntegerOrNull() ?: BigInteger.ZERO,
+                                        tokenId = out.optString("tid", "").takeIf { it.isNotBlank() },
+                                        tokenSymbol = out.optString("tsym", "").takeIf { it.isNotBlank() },
+                                        tokenAtoms = out.optString("ta", "0").toBigIntegerOrNull() ?: BigInteger.ZERO,
+                                        poolId = out.optString("pid", "").takeIf { it.isNotBlank() },
+                                        delegationId = out.optString("did", "").takeIf { it.isNotBlank() },
+                                        orderId = out.optString("oid", "").takeIf { it.isNotBlank() },
+                                        lockSummary = out.optString("lk", "").takeIf { it.isNotBlank() },
+                                        coinSymbol = out.optString("csym", "ML"),
+                                        coinDecimals = out.optInt("cdec", 11),
+                                        sourceTxId = out.optString("stx", ""),
+                                        sourceVout = out.optInt("sv", -1),
+                                        sequence = out.optLong("seq", 0xFFFFFFFFL)
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    val stakingMeta = o.optJSONObject("sm")?.let { sm ->
+                        DecodedStakingTxMeta(
+                            poolId = sm.optString("pid", ""),
+                            delegationId = sm.optString("did", ""),
+                            actionSummary = sm.optString("act", ""),
+                            maturityLockNote = sm.optString("mat", "")
+                        )
+                    }
+                    val dexMeta = o.optJSONObject("dm")?.let { dm ->
+                        DecodedDexTxMeta(
+                            orderId = dm.optString("oid", ""),
+                            actionSummary = dm.optString("act", ""),
+                            giveAssetLabel = dm.optString("give", ""),
+                            askAssetLabel = dm.optString("ask", "")
+                        )
+                    }
+                    val btcRbfMeta = o.optJSONObject("rbf")?.let { rbf ->
+                        BtcRbfMetadata(
+                            isRbfSignaled = rbf.optBoolean("sig", false),
+                            vsizeBytes = rbf.optLong("vs", 0L),
+                            feeRateSatPerVb = rbf.optDouble("fr", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                            allInputsOwn = rbf.optBoolean("own", false),
+                            canRbfBump = rbf.optBoolean("can", false)
+                        )
+                    }
                     add(
                         TransactionDetailRecord(
                             txId = txId,
@@ -669,10 +859,16 @@ object NonCustodialSnapshotCacheStore {
                             netMlDeltaAtoms = o.optString("ml", "0").toBigIntegerOrNull() ?: BigInteger.ZERO,
                             feeAtoms = o.optString("fee", "0").toBigIntegerOrNull() ?: BigInteger.ZERO,
                             counterpartyPrimary = o.optString("cp", ""),
+                            tokenDeltas = tokenDeltas,
+                            inputs = inputs,
+                            outputs = outputs,
+                            stakingMeta = stakingMeta,
+                            dexMeta = dexMeta,
                             memoOrNote = o.optString("memo", ""),
                             assetSymbol = o.optString("sym", "ML"),
                             btcNetSats = o.optLong("bs", 0L),
-                            btcFeeSats = o.optLong("bf", 0L)
+                            btcFeeSats = o.optLong("bf", 0L),
+                            btcRbfMeta = btcRbfMeta
                         )
                     )
                 }

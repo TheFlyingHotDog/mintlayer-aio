@@ -1159,6 +1159,10 @@ private fun CoreNodeReleaseTrackerCard(
                         currentUrl = inlineRepoUrl,
                         releaseInfo = releaseInfo,
                         onSelectQuickUrl = { inlineRepoUrl = it },
+                        onOpenItemInApp = { itemTitle, itemUrl ->
+                            inlineRepoUrl = itemUrl
+                            onOpenInAppUrl(itemTitle, itemUrl)
+                        },
                         onExpandFullScreen = {
                             onOpenInAppUrl(
                                 "MINTLAYER-CORE GITHUB REPOSITORY",
@@ -1844,6 +1848,7 @@ private fun InlineGithubRepoWebViewSection(
     currentUrl: String,
     releaseInfo: CoreNodeReleaseInfo,
     onSelectQuickUrl: (String) -> Unit,
+    onOpenItemInApp: (String, String) -> Unit,
     onExpandFullScreen: () -> Unit
 ) {
     val isReleases = currentUrl.contains("/releases")
@@ -1931,7 +1936,9 @@ private fun InlineGithubRepoWebViewSection(
                     releaseInfo.releaseHistory.forEach { rel ->
                         CoreReleaseHistoryCard(
                             item = rel,
-                            onInspectReleaseInApp = { onSelectQuickUrl(rel.releaseUrl) }
+                            onInspectReleaseInApp = {
+                                onOpenItemInApp("RELEASE ${rel.tag} CHANGELOG", rel.releaseUrl)
+                            }
                         )
                     }
                 }
@@ -1939,7 +1946,9 @@ private fun InlineGithubRepoWebViewSection(
                     releaseInfo.activeDevelopments.forEach { dev ->
                         CoreActiveDevelopmentCard(
                             item = dev,
-                            onInspectDevInApp = { onSelectQuickUrl(dev.url) }
+                            onInspectDevInApp = {
+                                onOpenItemInApp("${dev.prNumber} • ${dev.subsystemTag}", dev.url)
+                            }
                         )
                     }
                 }
@@ -1947,7 +1956,9 @@ private fun InlineGithubRepoWebViewSection(
                     releaseInfo.recentCommits.forEach { commit ->
                         CoreCommitRowCard(
                             commit = commit,
-                            onInspectCommitInApp = { onSelectQuickUrl(commit.commitUrl) }
+                            onInspectCommitInApp = {
+                                onOpenItemInApp("COMMIT ${commit.sha} • ${commit.authorName}", commit.commitUrl)
+                            }
                         )
                     }
                 }
@@ -2675,6 +2686,88 @@ private fun InAppNativeLiveContentInspector(
                 }
             }
 
+            // P2-22: Highlight the exact commit, release, or PR matching the clicked URL
+            val matchedCommit = coreReleaseInfo.recentCommits.firstOrNull {
+                it.commitUrl.equals(url, ignoreCase = true) ||
+                    (it.sha.isNotBlank() && url.contains(it.sha, ignoreCase = true))
+            }
+            val matchedRelease = coreReleaseInfo.releaseHistory.firstOrNull {
+                it.releaseUrl.equals(url, ignoreCase = true) ||
+                    (it.tag.isNotBlank() && url.contains("/tag/${it.tag}", ignoreCase = true))
+            }
+            val matchedDev = coreReleaseInfo.activeDevelopments.firstOrNull {
+                it.url.equals(url, ignoreCase = true) ||
+                    (it.prNumber.isNotBlank() && url.contains("/pull/${it.prNumber.removePrefix("#")}", ignoreCase = true))
+            }
+            if (matchedCommit != null || matchedRelease != null || matchedDev != null) {
+                item(key = "native_gh_selected_focus_card") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SurfaceDark)
+                            .border(1.5.dp, WhaleGold, RoundedCornerShape(10.dp))
+                            .padding(12.dp)
+                            .testTag("github_selected_item_detail_card"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = when {
+                                matchedCommit != null -> "SELECTED COMMIT (${matchedCommit.sha})"
+                                matchedRelease != null -> "SELECTED RELEASE (${matchedRelease.tag})"
+                                else -> "SELECTED PULL REQUEST (${matchedDev!!.prNumber})"
+                            },
+                            color = WhaleGold,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = when {
+                                matchedCommit != null -> matchedCommit.message
+                                matchedRelease != null -> matchedRelease.title.ifBlank { matchedRelease.tag }
+                                else -> matchedDev!!.title
+                            },
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            lineHeight = 19.sp
+                        )
+                        Text(
+                            text = when {
+                                matchedCommit != null -> "Author: ${matchedCommit.authorName} • ${matchedCommit.dateLabel}"
+                                matchedRelease != null -> buildString {
+                                    append("Published: ${matchedRelease.dateLabel}")
+                                    if (matchedRelease.changelogPoints.isNotEmpty()) {
+                                        append("\n• ")
+                                        append(matchedRelease.changelogPoints.take(3).joinToString("\n• "))
+                                    }
+                                }
+                                else -> "Subsystem: ${matchedDev!!.subsystemTag} • Status: ${matchedDev.statusTag} • Updated ${matchedDev.updatedLabel}"
+                            },
+                            color = TextSecondary,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp
+                        )
+                        if (isSafeExternalHttpsUrl(url)) {
+                            Text(
+                                text = "OPEN SELECTED ITEM ON GITHUB ↗",
+                                color = NeonCyan,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(NeonCyan.copy(alpha = 0.14f))
+                                    .border(1.dp, NeonCyan.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                                    .clickable { onOpenExternalUrl(url) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             item(key = "native_gh_commits_title") {
                 Text(
                     text = "RECENT MASTER COMMITS (${coreReleaseInfo.recentCommits.size})",
@@ -2727,7 +2820,13 @@ private fun InAppNativeLiveContentInspector(
                 CoreMilestoneProgressAndPipelineBanner(
                     releaseInfo = coreReleaseInfo,
                     isExpandedInPrTab = true,
-                    onClickInspectDevelopments = {}
+                    onClickInspectDevelopments = {
+                        onSelectUrl(
+                            "ACTIVE ENGINEERING PULL REQUESTS",
+                            "https://github.com/mintlayer/mintlayer-core/pulls",
+                            false
+                        )
+                    }
                 )
             }
 

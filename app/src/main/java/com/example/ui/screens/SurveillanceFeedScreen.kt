@@ -37,6 +37,7 @@ import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.OnAccentPrimary
+import com.example.ui.theme.OnAccentWarning
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
@@ -50,15 +51,8 @@ fun SurveillanceFeedScreen(
     modifier: Modifier = Modifier
 ) {
     val intelHubSubTab by viewModel.intelHubSubTab.collectAsStateWithLifecycle()
-    var explorerMode by rememberSaveable { mutableIntStateOf(0) } // 0: Built-In Block Explorer, 2: Core Releases
+    val explorerMode = if (intelHubSubTab == 2) 2 else 0 // 0: Built-In Block Explorer, 2: Core Releases
     var explorerRbbSection by rememberSaveable { mutableIntStateOf(0) } // 0: Live GitHub & Progress, 2: Protocol Deliverables
-
-    LaunchedEffect(intelHubSubTab) {
-        if (intelHubSubTab == 2) {
-            explorerMode = 2
-            viewModel.setIntelHubSubTab(0)
-        }
-    }
 
     LaunchedEffect(explorerMode) {
         if (explorerMode == 2) {
@@ -86,7 +80,7 @@ fun SurveillanceFeedScreen(
                 Triple(2, "CORE RELEASES", "feed_rbb_github_mode_btn")
             ).forEach { (idx, label, tag) ->
                 val selected = explorerMode == idx
-                val accent = if (idx == 2) WhaleGold else NeonCyan
+                val (accent, onAccent) = if (idx == 2) WhaleGold to OnAccentWarning else NeonCyan to OnAccentPrimary
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -99,13 +93,13 @@ fun SurveillanceFeedScreen(
                             color = if (selected) accent else BorderSubtle,
                             shape = RoundedCornerShape(8.dp)
                         )
-                        .clickable { explorerMode = idx }
+                        .clickable { viewModel.setIntelHubSubTab(idx) }
                         .padding(horizontal = 8.dp, vertical = 8.dp)
                         .testTag(tag)
                 ) {
                     Text(
                         text = label,
-                        color = if (selected) OnAccentPrimary else TextSecondary,
+                        color = if (selected) onAccent else TextSecondary,
                         fontFamily = RobotoMonoFontFamily,
                         fontWeight = FontWeight.Black,
                         fontSize = 12.sp,

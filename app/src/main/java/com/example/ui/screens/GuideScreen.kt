@@ -81,6 +81,7 @@ import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.OnAccentPrimary
+import com.example.ui.theme.OnAccentSecondary
 import com.example.ui.theme.PurpleAccent
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
@@ -225,6 +226,7 @@ private val USER_GUIDE_ENTRIES: List<GuideEntry> = listOf(
         ),
         keyNote = "Save your swap secret safely until the swap finishes, and double-check the lock windows before confirming.",
         targetNavIndex = 1,
+        targetSubTabIndex = 1,
         jumpButtonLabel = "OPEN SWAPS"
     ),
     GuideEntry(
@@ -241,6 +243,7 @@ private val USER_GUIDE_ENTRIES: List<GuideEntry> = listOf(
         ),
         keyNote = "Bridge transfers must meet the listed minimum amount and account for bridge fees plus network fees.",
         targetNavIndex = 1,
+        targetSubTabIndex = 2,
         jumpButtonLabel = "OPEN BRIDGE"
     ),
 
@@ -261,6 +264,7 @@ private val USER_GUIDE_ENTRIES: List<GuideEntry> = listOf(
         ),
         keyNote = "Delegating never transfers ownership of your coins to the pool operator—only your wallet can withdraw your stake.",
         targetNavIndex = 2,
+        targetSubTabIndex = 0,
         jumpButtonLabel = "BROWSE POOLS"
     ),
     GuideEntry(
@@ -278,6 +282,7 @@ private val USER_GUIDE_ENTRIES: List<GuideEntry> = listOf(
         ),
         keyNote = "Plan ahead before unbonding: staking withdrawals stay locked for 7,200 blocks (about 10 days) and unlock automatically once that block height is reached.",
         targetNavIndex = 2,
+        targetSubTabIndex = 0,
         jumpButtonLabel = "OPEN STAKE"
     ),
     GuideEntry(
@@ -295,6 +300,7 @@ private val USER_GUIDE_ENTRIES: List<GuideEntry> = listOf(
         ),
         keyNote = "Strictly read-only by default: your scoped Bearer token is encrypted inside Android Keystore and never transmits wallet seeds or private keys. Standalone users who do not run ML-PoolOps can ignore this card.",
         targetNavIndex = 2,
+        targetSubTabIndex = 1,
         jumpButtonLabel = "OPEN POOLOPS MONITOR"
     ),
     GuideEntry(
@@ -311,7 +317,8 @@ private val USER_GUIDE_ENTRIES: List<GuideEntry> = listOf(
         ),
         keyNote = "Cold Decommission permanently retires a staking pool and starts the 7,200-block (~10-day) consensus lock period before the pledge unlocks to your destination address.",
         targetNavIndex = 2,
-        jumpButtonLabel = "OPEN STAKE"
+        targetSubTabIndex = 1,
+        jumpButtonLabel = "OPEN POOL OPERATOR"
     ),
 
     // =========================================================================
@@ -331,6 +338,7 @@ private val USER_GUIDE_ENTRIES: List<GuideEntry> = listOf(
         ),
         keyNote = "Tapping any transaction ID opens the same clear Transaction Detail sheet used in your Wallet Activity.",
         targetNavIndex = 3,
+        targetSubTabIndex = 0,
         jumpButtonLabel = "OPEN EXPLORER"
     ),
     GuideEntry(
@@ -347,6 +355,7 @@ private val USER_GUIDE_ENTRIES: List<GuideEntry> = listOf(
         ),
         keyNote = "Tap the refresh icon in the Explorer header anytime to pull the latest tip block and supply metrics immediately.",
         targetNavIndex = 3,
+        targetSubTabIndex = 0,
         jumpButtonLabel = "OPEN EXPLORER"
     ),
 
@@ -440,6 +449,7 @@ private data class AppRoadmapItem(
     val highlights: List<String>,
     val status: AppRoadmapStatus,
     val targetNavIndex: Int? = null,
+    val targetSubTabIndex: Int? = null,
     val actionLabel: String? = null
 )
 
@@ -468,7 +478,8 @@ private val APP_ROADMAP_ITEMS: List<AppRoadmapItem> = listOf(
         ),
         status = AppRoadmapStatus.SHIPPED,
         targetNavIndex = 2,
-        actionLabel = "OPEN STAKE"
+        targetSubTabIndex = 1,
+        actionLabel = "OPEN POOLOPS"
     ),
     AppRoadmapItem(
         id = "rm_trade_swap_bridge",
@@ -542,7 +553,8 @@ private val APP_ROADMAP_ITEMS: List<AppRoadmapItem> = listOf(
         ),
         status = AppRoadmapStatus.SHIPPED,
         targetNavIndex = 2,
-        actionLabel = "OPEN STAKE"
+        targetSubTabIndex = 1,
+        actionLabel = "OPEN POOLOPS"
     ),
     AppRoadmapItem(
         id = "rm_release_polish",
@@ -614,9 +626,9 @@ fun GuideScreen(
         ) {
             GuideScreenMode.entries.forEach { mode ->
                 val active = selectedMode == mode
-                val accent = when (mode) {
-                    GuideScreenMode.GUIDE -> NeonCyan
-                    GuideScreenMode.ROADMAP -> MintlayerGreen
+                val (accent, onAccent) = when (mode) {
+                    GuideScreenMode.GUIDE -> NeonCyan to OnAccentPrimary
+                    GuideScreenMode.ROADMAP -> MintlayerGreen to OnAccentSecondary
                 }
                 Box(
                     contentAlignment = Alignment.Center,
@@ -639,7 +651,7 @@ fun GuideScreen(
                 ) {
                     Text(
                         text = mode.label,
-                        color = if (active) OnAccentPrimary else TextSecondary,
+                        color = if (active) onAccent else TextSecondary,
                         fontFamily = RobotoMonoFontFamily,
                         fontWeight = FontWeight.Black,
                         fontSize = 12.sp,
@@ -915,29 +927,31 @@ fun GuideScreen(
                                         fontSize = 15.sp
                                     )
                                 }
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(ObsidianBackground)
-                                        .border(1.dp, WhaleGold.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                                        .padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Text(
-                                        text = "UPCOMING",
-                                        color = TextSecondary,
-                                        fontFamily = RobotoMonoFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 11.sp
-                                    )
-                                    Text(
-                                        text = "${upcomingRoadmapItems.size} Planned Updates",
-                                        color = WhaleGold,
-                                        fontFamily = RobotoMonoFontFamily,
-                                        fontWeight = FontWeight.Black,
-                                        fontSize = 15.sp
-                                    )
+                                if (upcomingRoadmapItems.isNotEmpty()) {
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(ObsidianBackground)
+                                            .border(1.dp, WhaleGold.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                            .padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "UPCOMING",
+                                            color = TextSecondary,
+                                            fontFamily = RobotoMonoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.sp
+                                        )
+                                        Text(
+                                            text = "${upcomingRoadmapItems.size} Planned Updates",
+                                            color = WhaleGold,
+                                            fontFamily = RobotoMonoFontFamily,
+                                            fontWeight = FontWeight.Black,
+                                            fontSize = 15.sp
+                                        )
+                                    }
                                 }
                             }
 
@@ -976,29 +990,31 @@ fun GuideScreen(
                     AppRoadmapMilestoneCard(
                         item = item,
                         onOpenTarget = if (item.targetNavIndex != null && onNavigateToFeature != null) {
-                            { onNavigateToFeature(item.targetNavIndex, null, null) }
+                            { onNavigateToFeature(item.targetNavIndex, item.targetSubTabIndex, null) }
                         } else null
                     )
                 }
 
-                item(key = "roadmap_section_upcoming_label") {
-                    Text(
-                        text = "IN PROGRESS & UPCOMING",
-                        color = WhaleGold,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 2.dp)
-                    )
-                }
+                if (upcomingRoadmapItems.isNotEmpty()) {
+                    item(key = "roadmap_section_upcoming_label") {
+                        Text(
+                            text = "IN PROGRESS & UPCOMING",
+                            color = WhaleGold,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 2.dp)
+                        )
+                    }
 
-                items(upcomingRoadmapItems, key = { it.id }) { item ->
-                    AppRoadmapMilestoneCard(
-                        item = item,
-                        onOpenTarget = if (item.targetNavIndex != null && onNavigateToFeature != null) {
-                            { onNavigateToFeature(item.targetNavIndex, null, null) }
-                        } else null
-                    )
+                    items(upcomingRoadmapItems, key = { it.id }) { item ->
+                        AppRoadmapMilestoneCard(
+                            item = item,
+                            onOpenTarget = if (item.targetNavIndex != null && onNavigateToFeature != null) {
+                                { onNavigateToFeature(item.targetNavIndex, item.targetSubTabIndex, null) }
+                            } else null
+                        )
+                    }
                 }
             }
 

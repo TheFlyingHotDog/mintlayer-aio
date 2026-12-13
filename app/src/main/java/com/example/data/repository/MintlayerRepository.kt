@@ -124,6 +124,7 @@ class MintlayerRepository(
     private val lastVenueDiscoverySyncMs = java.util.concurrent.atomic.AtomicLong(0L)
     private val lastBridgedPoolsSyncMs = java.util.concurrent.atomic.AtomicLong(0L)
     private val lastMainnetHistoryBackfillSyncMs = java.util.concurrent.atomic.AtomicLong(0L)
+    private val historyBackfillInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     private val lastCoinStatsSyncedBlockHeight = java.util.concurrent.atomic.AtomicLong(0L)
     private val lastTxListSyncedBlockHeight = java.util.concurrent.atomic.AtomicLong(0L)
     private val lastTxListSyncedMs = java.util.concurrent.atomic.AtomicLong(0L)
@@ -424,6 +425,12 @@ class MintlayerRepository(
     private var lastRollingVolumeAlertTimeMs: Long = 0L
 
     @Volatile
+    private var rolling5mThresholdBreached: Boolean = false
+
+    @Volatile
+    private var cumulative24hThresholdBreached: Boolean = false
+
+    @Volatile
     private var smartRefreshEnabled: Boolean = true
 
     @Volatile
@@ -538,8 +545,10 @@ class MintlayerRepository(
         this.volumeThresholdEnabled = enabled
         this.volumeThresholdMl = thresholdMl
         this.volumeThresholdMode = mode
-        if (thresholdChanged) {
+        if (thresholdChanged || !enabled) {
             lastRollingVolumeAlertTimeMs = 0L
+            rolling5mThresholdBreached = false
+            cumulative24hThresholdBreached = false
         }
         if (triggerImmediateCheck && enabled && thresholdMl > 0.0) {
             val latestTrade = _allTrades.value.firstOrNull()
@@ -1351,8 +1360,8 @@ class MintlayerRepository(
                 return WalletClassificationInfo(
                     labelType = WalletLabelType.EXCHANGE_WALLET,
                     confidence = 100,
-                    subTag = "Live CEX Spot Fill",
-                    reason = "100% Live centralized exchange orderbook fill fetched directly from public REST market endpoints."
+                    subTag = "Live DEX Orderbook Fill",
+                    reason = "Live orderbook fill fetched directly from public market endpoints."
                 )
             }
 
@@ -1697,11 +1706,17 @@ class MintlayerRepository(
             scope.launch(Dispatchers.IO) {
                 runCatching {
                     discoveredVenueDao.observeAllDiscoveredVenues().collect { persisted ->
-                        inMemoryDiscoveredVenues.clear()
-                        persisted.forEach { entity ->
-                            inMemoryDiscoveredVenues[entity.venueId] = entity
+                        venueDiscoveryMutex.withLock {
+                            // Re-read authoritative DB snapshot under mutex so a stale pre-scan
+                            // Flow emission waiting on venueDiscoveryMutex can never wipe venues
+                            // freshly persisted by scanForNewVenueListings.
+                            val authoritative = runCatching { discoveredVenueDao.getAllSnapshot() }.getOrElse { persisted }
+                            inMemoryDiscoveredVenues.clear()
+                            authoritative.forEach { entity ->
+                                inMemoryDiscoveredVenues[entity.venueId] = entity
+                            }
+                            rebuildVenueDiscoveryState()
                         }
-                        rebuildVenueDiscoveryState()
                     }
                 }
             }
@@ -2016,41 +2031,51 @@ class MintlayerRepository(
             currentFlows.map { flow ->
                 val srcAttr = resolveCounterpartyVenueAttribution(flow.sourceAddress)
                 val dstAttr = resolveCounterpartyVenueAttribution(flow.destinationAddress)
-                val resolvedVenue = srcAttr?.exchange ?: dstAttr?.exchange ?: flow.exchange
+                val isNativeProtocolVenue = flow.dexOrBridgeVenue != null ||
+                    flow.exchange == ExchangeType.MINTLAYER_DEX ||
+                    flow.exchange == ExchangeType.DYNAMIC_LISTING
                 val resolvedDexVenue = flow.dexOrBridgeVenue ?: srcAttr?.dexOrBridgeVenue ?: dstAttr?.dexOrBridgeVenue
-                val resolvedSrcLabel = when {
-                    srcAttr?.counterpartyLabel == WalletLabelType.EXCHANGE_WALLET -> WalletLabelType.EXCHANGE_WALLET
-                    flow.sourceWalletLabel == WalletLabelType.EXCHANGE_WALLET &&
-                        !userLabeledRetailOverrides.contains(flow.sourceAddress.trim().lowercase()) -> WalletLabelType.EXCHANGE_WALLET
-                    else -> classifyAddressHeuristically(flow.sourceAddress).labelType
+                // P2-15: When a user removes an exchange wallet or relabels it to RETAIL, clear stale
+                // user-attributed exchange/venue fields while preserving verified on-chain DEX/bridge attribution.
+                val resolvedVenue = srcAttr?.exchange
+                    ?: dstAttr?.exchange
+                    ?: if (isNativeProtocolVenue) flow.exchange else null
+                val resolvedSrcLabel = if (srcAttr?.counterpartyLabel == WalletLabelType.EXCHANGE_WALLET) {
+                    WalletLabelType.EXCHANGE_WALLET
+                } else {
+                    classifyAddressHeuristically(flow.sourceAddress).labelType
                 }
-                val resolvedDstLabel = when {
-                    dstAttr?.counterpartyLabel == WalletLabelType.EXCHANGE_WALLET -> WalletLabelType.EXCHANGE_WALLET
-                    flow.destinationWalletLabel == WalletLabelType.EXCHANGE_WALLET &&
-                        !userLabeledRetailOverrides.contains(flow.destinationAddress.trim().lowercase()) -> WalletLabelType.EXCHANGE_WALLET
-                    else -> classifyAddressHeuristically(flow.destinationAddress).labelType
+                val resolvedDstLabel = if (dstAttr?.counterpartyLabel == WalletLabelType.EXCHANGE_WALLET) {
+                    WalletLabelType.EXCHANGE_WALLET
+                } else {
+                    classifyAddressHeuristically(flow.destinationAddress).labelType
                 }
                 val resolvedFlowType = when {
                     resolvedDstLabel == WalletLabelType.EXCHANGE_WALLET &&
                         resolvedSrcLabel != WalletLabelType.EXCHANGE_WALLET -> FlowType.DEPOSIT
                     resolvedSrcLabel == WalletLabelType.EXCHANGE_WALLET &&
                         resolvedDstLabel != WalletLabelType.EXCHANGE_WALLET -> FlowType.WITHDRAWAL
+                    resolvedDstLabel != WalletLabelType.EXCHANGE_WALLET &&
+                        resolvedSrcLabel != WalletLabelType.EXCHANGE_WALLET &&
+                        resolvedDexVenue == null &&
+                        flow.flowType == FlowType.DEPOSIT -> FlowType.WITHDRAWAL
                     else -> flow.flowType
                 }
                 val resolvedVenueDisplay = resolvedDexVenue?.displayName
                     ?: resolvedVenue?.displayName
                     ?: srcAttr?.venueDisplayName
                     ?: dstAttr?.venueDisplayName
-                    ?: flow.venueDisplayName
-                val resolvedDestTag = if (
+                val resolvedVenueId = resolvedDexVenue?.venueId
+                    ?: resolvedVenue?.name?.lowercase()
+                val isInternalVaultTag = flow.destinationTag == "Internal CEX Vault Sweep" ||
+                    flow.destinationTag == "Internal Vault Sweep"
+                val resolvedDestTag = when {
                     (resolvedVenue != null || !resolvedVenueDisplay.isNullOrBlank()) &&
-                    resolvedSrcLabel == WalletLabelType.EXCHANGE_WALLET &&
-                    resolvedDstLabel == WalletLabelType.EXCHANGE_WALLET &&
-                    flow.destinationTag.isNullOrBlank()
-                ) {
-                    "Internal CEX Vault Sweep"
-                } else {
-                    flow.destinationTag
+                        resolvedSrcLabel == WalletLabelType.EXCHANGE_WALLET &&
+                        resolvedDstLabel == WalletLabelType.EXCHANGE_WALLET &&
+                        (flow.destinationTag.isNullOrBlank() || isInternalVaultTag) -> "Internal Vault Sweep"
+                    isInternalVaultTag -> null
+                    else -> flow.destinationTag
                 }
                 if (flow.exchange != resolvedVenue ||
                     flow.dexOrBridgeVenue != resolvedDexVenue ||
@@ -2058,6 +2083,7 @@ class MintlayerRepository(
                     flow.sourceWalletLabel != resolvedSrcLabel ||
                     flow.destinationWalletLabel != resolvedDstLabel ||
                     flow.destinationTag != resolvedDestTag ||
+                    flow.venueId != resolvedVenueId ||
                     flow.venueDisplayName != resolvedVenueDisplay
                 ) {
                     flow.copy(
@@ -2067,7 +2093,7 @@ class MintlayerRepository(
                         sourceWalletLabel = resolvedSrcLabel,
                         destinationWalletLabel = resolvedDstLabel,
                         destinationTag = resolvedDestTag,
-                        venueId = resolvedDexVenue?.venueId ?: resolvedVenue?.name?.lowercase() ?: flow.venueId,
+                        venueId = resolvedVenueId,
                         venueDisplayName = resolvedVenueDisplay
                     )
                 } else {
@@ -2141,26 +2167,28 @@ class MintlayerRepository(
     ) {
         deterministicTestStreamsActive.set(true)
         livePollingJob?.cancel()
-        val nowMs = System.currentTimeMillis()
-        inMemoryDiscoveredVenues.clear()
-        val persistedList = venues.map { entity ->
-            if (emitAlertsForUnnotified && !entity.listingAlertSent) {
-                emitVerifiedVenueListingAlert(entity, nowMs)
-                entity.copy(listingAlertSent = true)
-            } else {
-                entity
-            }
-        }
-        persistedList.forEach { inMemoryDiscoveredVenues[it.venueId] = it }
-        withContext(Dispatchers.IO) {
-            runCatching {
-                discoveredVenueDao?.clearAll()
-                if (persistedList.isNotEmpty()) {
-                    discoveredVenueDao?.upsertAll(persistedList)
+        venueDiscoveryMutex.withLock {
+            val nowMs = System.currentTimeMillis()
+            inMemoryDiscoveredVenues.clear()
+            val persistedList = venues.map { entity ->
+                if (emitAlertsForUnnotified && !entity.listingAlertSent) {
+                    emitVerifiedVenueListingAlert(entity, nowMs)
+                    entity.copy(listingAlertSent = true)
+                } else {
+                    entity
                 }
             }
+            persistedList.forEach { inMemoryDiscoveredVenues[it.venueId] = it }
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    discoveredVenueDao?.clearAll()
+                    if (persistedList.isNotEmpty()) {
+                        discoveredVenueDao?.upsertAll(persistedList)
+                    }
+                }
+            }
+            rebuildVenueDiscoveryState(isScanning = false, lastScanMs = nowMs)
         }
-        rebuildVenueDiscoveryState(isScanning = false, lastScanMs = nowMs)
     }
 
     fun close() {
@@ -2441,28 +2469,49 @@ class MintlayerRepository(
                 removedAny = true
             }
         }
+        val blockHeight = _marketOverview.value.latestBlockHeight.takeIf { it > 0L }
         if (removedAny) {
             val remaining = pendingMempoolByTxId.valuesSnapshot()
                 .sortedByDescending { it.timestamp }
                 .take(50)
             _pendingMempoolTxs.value = remaining
             _marketOverview.update { it.copy(pendingMempoolTxCount = remaining.size) }
-            // Promote any Radar MEMPOOL_UNCONFIRMED trade rows matching newly confirmed tx hashes
-            _radarLiveFills.update { list ->
-                val blockHeight = _marketOverview.value.latestBlockHeight.takeIf { it > 0L }
-                list.map { trade ->
-                    if (trade.originProofTier.equals("MEMPOOL_UNCONFIRMED", ignoreCase = true) &&
-                        trade.txHash.trim().lowercase() in confirmedLowerSet
-                    ) {
-                        trade.copy(
-                            confirmedBlockHeight = blockHeight,
-                            originProofTier = "ON_CHAIN_CONFIRMED"
-                        )
-                    } else {
-                        trade
-                    }
+        }
+        // P1-9: Promote BOTH _allWithdrawals and _radarLiveFills entries from MEMPOOL_UNCONFIRMED to
+        // ON_CHAIN_CONFIRMED so confirmed transactions never stay permanently stuck unconfirmed.
+        _allWithdrawals.update { list ->
+            var anyFlowPromoted = false
+            val next = list.map { flow ->
+                if (flow.originProofTier.equals("MEMPOOL_UNCONFIRMED", ignoreCase = true) &&
+                    flow.txHash.trim().lowercase() in confirmedLowerSet
+                ) {
+                    anyFlowPromoted = true
+                    flow.copy(
+                        confirmedBlockHeight = flow.confirmedBlockHeight ?: blockHeight,
+                        originProofTier = "ON_CHAIN_CONFIRMED"
+                    )
+                } else {
+                    flow
                 }
             }
+            if (anyFlowPromoted) next else list
+        }
+        _radarLiveFills.update { list ->
+            var anyTradePromoted = false
+            val next = list.map { trade ->
+                if (trade.originProofTier.equals("MEMPOOL_UNCONFIRMED", ignoreCase = true) &&
+                    trade.txHash.trim().lowercase() in confirmedLowerSet
+                ) {
+                    anyTradePromoted = true
+                    trade.copy(
+                        confirmedBlockHeight = trade.confirmedBlockHeight ?: blockHeight,
+                        originProofTier = "ON_CHAIN_CONFIRMED"
+                    )
+                } else {
+                    trade
+                }
+            }
+            if (anyTradePromoted) next else list
         }
     }
 
@@ -2922,11 +2971,18 @@ class MintlayerRepository(
                             tokenDecimals = giveDecimals
                         )?.toDouble() ?: 0.0
 
-                        val askBal = parseCurrencyAwareOrderAmount(
-                            amountOrWrapperObj = obj.optJSONObject("ask_balance") ?: askCurrencyObj?.optJSONObject("amount"),
+                        val askBalObj = obj.optJSONObject("ask_balance") ?: askCurrencyObj?.optJSONObject("amount")
+                        val askBalBd = parseCurrencyAwareOrderAmount(
+                            amountOrWrapperObj = askBalObj,
                             currencyType = if (askIsCoin) "Coin" else "Token",
                             tokenDecimals = askDecimals
-                        )?.toDouble() ?: 0.0
+                        )
+                        val askBal = askBalBd?.toDouble() ?: 0.0
+                        val exactAskBalanceAtoms = askBalObj?.optString("atoms", "")?.trim()?.toBigIntegerOrNull()
+                            ?: askBalObj?.optJSONObject("amount")?.optString("atoms", "")?.trim()?.toBigIntegerOrNull()
+                            ?: askBalBd?.multiply(BigDecimal.TEN.pow(askDecimals.coerceIn(0, 18)))
+                                ?.setScale(0, java.math.RoundingMode.DOWN)
+                                ?.toBigInteger()
 
                         val initGive = parseCurrencyAwareOrderAmount(
                             amountOrWrapperObj = obj.optJSONObject("initially_given"),
@@ -3172,7 +3228,8 @@ class MintlayerRepository(
                                 askIconUrl = askIconUrl,
                                 counterTokenIconUrl = counterIconUrl,
                                 giveTokenDecimals = giveDecimals,
-                                askTokenDecimals = askDecimals
+                                askTokenDecimals = askDecimals,
+                                askBalanceAtoms = exactAskBalanceAtoms
                             )
                         )
                     }
@@ -3250,9 +3307,16 @@ class MintlayerRepository(
                                     tokenDecimals = liveAskDecs
                                 )
                             }
+                            val liveInitAsk = liveDetail?.let { detail ->
+                                parseCurrencyAwareOrderAmount(
+                                    amountOrWrapperObj = detail.optJSONObject("initially_asked"),
+                                    currencyType = if (liveAskIsCoin) "Coin" else "Token",
+                                    tokenDecimals = liveAskDecs
+                                )
+                            }
 
                             // If direct /order/{id} confirms the order is STILL OPEN with remaining balance,
-                            // never mark it CONCLUDED/CANCELLED (e.g. it simply sat past the pagination cap).
+                            // never mark it CONCLUDED/CANCELLED AND preserve it in parsedDexOrders (P2-16).
                             val stillOpenOnChain = liveDetail != null &&
                                 !isExplicitlyConcluded &&
                                 ((liveGiveRem != null && liveGiveRem > BigDecimal("0.000000001")) ||
@@ -3260,6 +3324,11 @@ class MintlayerRepository(
                             if (stillOpenOnChain) {
                                 val updatedGive = liveGiveRem?.toDouble() ?: gone.giveAmount
                                 val updatedAsk = liveAskRem?.toDouble() ?: gone.askAmount
+                                val liveAskAtoms = liveDetail?.optJSONObject("ask_balance")
+                                    ?.optString("atoms", "")?.trim()?.toBigIntegerOrNull()
+                                    ?: liveAskRem?.multiply(BigDecimal.TEN.pow(liveAskDecs.coerceIn(0, 18)))
+                                        ?.setScale(0, java.math.RoundingMode.DOWN)
+                                        ?.toBigInteger()
                                 if (abs(updatedGive - gone.giveAmount) > 1e-6 || abs(updatedAsk - gone.askAmount) > 1e-6) {
                                     val refreshedEntity = gone.copy(
                                         giveAmount = updatedGive,
@@ -3269,6 +3338,17 @@ class MintlayerRepository(
                                     seenDexOrdersCache[gone.orderKey] = refreshedEntity
                                     seenUpdatesToPersist.add(refreshedEntity)
                                 }
+                                existingOrdersById[gone.orderKey]?.let { prev ->
+                                    parsedDexOrders.add(
+                                        prev.copy(
+                                            giveAmount = updatedGive,
+                                            askAmount = updatedAsk,
+                                            lockedMlAmount = if (prev.giveAssetSymbol.equals("ML", ignoreCase = true)) updatedGive else 0.0,
+                                            askedMlAmount = if (prev.askAssetSymbol.equals("ML", ignoreCase = true)) updatedAsk else 0.0,
+                                            askBalanceAtoms = liveAskAtoms ?: prev.askBalanceAtoms
+                                        )
+                                    )
+                                }
                                 continue
                             }
 
@@ -3277,10 +3357,20 @@ class MintlayerRepository(
                                 gone.askAssetSymbol.equals("ML", ignoreCase = true) -> gone.askAmount
                                 else -> 0.0
                             }
-                            val verifiedFullyFilled = when {
-                                liveGiveRem != null -> liveGiveRem <= BigDecimal("0.000001")
-                                else -> remainingMl <= 0.0001
+                            // P2-16: A cancelled ConcludeOrder has give_balance=0 with zero ask filled
+                            // (initially_asked - ask_balance == 0). Only mark CONCLUDED / FILLED when live
+                            // order detail explicitly proves positive filled ask proceeds; never mark failed
+                            // probes (liveDetail == null) or Token-for-Token orders as filled from remainingMl == 0.
+                            val verifiedFilledAsk = if (liveInitAsk != null && liveAskRem != null) {
+                                (liveInitAsk - liveAskRem).max(BigDecimal.ZERO)
+                            } else {
+                                null
                             }
+                            val verifiedFullyFilled = liveDetail != null &&
+                                liveGiveRem != null &&
+                                liveGiveRem <= BigDecimal("0.000001") &&
+                                verifiedFilledAsk != null &&
+                                verifiedFilledAsk > BigDecimal("0.000001")
                             val concludedState = if (verifiedFullyFilled) {
                                 "CONCLUDED / FILLED"
                             } else {
@@ -3669,9 +3759,15 @@ class MintlayerRepository(
 
     private suspend fun fetchMintlayerIndexerTelemetry(
         forceCoinStats: Boolean = false,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        forceHistoryBackfill: Boolean = false
     ) {
-        val existingTxHashes = _allWithdrawals.value.mapTo(HashSet()) { it.txHash }
+        // P1-9: Exclude MEMPOOL_UNCONFIRMED flows from existingTxHashes so confirmed txs from
+        // /api/v2/transaction replace unconfirmed SSE entries instead of being skipped forever.
+        val allExistingTxHashes = _allWithdrawals.value.mapTo(HashSet()) { it.txHash }
+        val existingTxHashes = _allWithdrawals.value
+            .filter { !it.originProofTier.equals("MEMPOOL_UNCONFIRMED", ignoreCase = true) && it.confirmedBlockHeight != null }
+            .mapTo(HashSet()) { it.txHash }
         val newlyArrivedFlows = mutableListOf<ExchangeFlow>()
         val statsDueByTimer = forceCoinStats ||
             lastCoinStatsSyncMs.get() == 0L ||
@@ -3878,8 +3974,11 @@ class MintlayerRepository(
                                                 .sortedByDescending { it.timestamp }
                                                 .take(1000)
                                         }
-                                        synchronized(newlyArrivedFlows) {
-                                            newlyArrivedFlows.addAll(uniqueNewFlows)
+                                        val genuinelyNewForAlerts = uniqueNewFlows.filter { it.txHash !in allExistingTxHashes }
+                                        if (genuinelyNewForAlerts.isNotEmpty()) {
+                                            synchronized(newlyArrivedFlows) {
+                                                newlyArrivedFlows.addAll(genuinelyNewForAlerts)
+                                            }
                                         }
                                     }
                                 }
@@ -3892,9 +3991,10 @@ class MintlayerRepository(
                 }
             }
 
-            // 4. Throttled 30-day paginated Mainnet transaction backfill (100/page) so 1W & 1M staking/DEX/CEX flows stay populated
+            // 4. Throttled 30-day paginated Mainnet transaction backfill (decoupled from forceCoinStats
+            // so SSE BlockIndexed/Reorg/Lag and manual Ping sweeps never stall on 8 sequential pages, P1-10)
             val historyBackfillDue = !deterministicTestStreamsActive.get() && (
-                forceCoinStats ||
+                forceHistoryBackfill ||
                     lastMainnetHistoryBackfillSyncMs.get() == 0L ||
                     (nowMs - lastMainnetHistoryBackfillSyncMs.get() >= 180_000L)
             )
@@ -3914,89 +4014,96 @@ class MintlayerRepository(
 
     private suspend fun refreshMainnetHistoricalFlowsIfStale(nowMs: Long = System.currentTimeMillis()) {
         if (deterministicTestStreamsActive.get()) return
-        lastMainnetHistoryBackfillSyncMs.set(nowMs)
-        val thirtyOneDaysCutoffMs = nowMs - (31L * 24L * 3_600_000L)
-        val knownHashes = _allWithdrawals.value.mapTo(HashSet()) { it.txHash }
-        val backfilledFlows = ArrayList<ExchangeFlow>()
-        val dexEntitiesToSave = ArrayList<SeenDexOrderEntity>()
-        val spotPrice = _marketOverview.value.price
+        if (!historyBackfillInFlight.compareAndSet(false, true)) return
+        try {
+            lastMainnetHistoryBackfillSyncMs.set(nowMs)
+            val thirtyOneDaysCutoffMs = nowMs - (31L * 24L * 3_600_000L)
+            val knownHashes = _allWithdrawals.value
+                .filter { !it.originProofTier.equals("MEMPOOL_UNCONFIRMED", ignoreCase = true) && it.confirmedBlockHeight != null }
+                .mapTo(HashSet()) { it.txHash }
+            val backfilledFlows = ArrayList<ExchangeFlow>()
+            val dexEntitiesToSave = ArrayList<SeenDexOrderEntity>()
+            val spotPrice = _marketOverview.value.price
 
-        for (offset in listOf(30, 80, 130, 180, 230, 280, 330, 380)) {
-            if (deterministicTestStreamsActive.get()) return
-            var oldestPageTsMs = Long.MAX_VALUE
-            var pageLen = 0
-            try {
-                val pageRes = telemetryApiV2Client.fetchRawEndpointWithRetry(
-                    "transaction",
-                    queryParams = mapOf("offset" to offset.toString(), "items" to "50"),
-                    maxBodyBytes = 4_000_000
-                )
-                if (pageRes.isSuccess) {
-                    val body = pageRes.body
-                    if (!body.isNullOrBlank() && body.length <= 4_000_000) {
-                        val arr = MintlayerApiV2Client.parsePossiblyTruncatedJsonArray(body, "transactions", "data")?.items
-                        pageLen = arr?.length() ?: 0
-                        if (arr != null && pageLen > 0) {
-                            val lastObj = arr.optJSONObject(pageLen - 1)
-                            if (lastObj != null) {
-                                oldestPageTsMs = parseMintlayerTxTimestampMs(lastObj, nowMs)
-                            }
-                            val pageFlows = parseMainnetTransactionsJsonArrayToFlows(
-                                txArray = arr,
-                                existingTxHashes = knownHashes,
-                                spotPriceUsd = spotPrice
-                            )
-                            for (flow in pageFlows) {
-                                knownHashes.add(flow.txHash)
-                                if (flow.destinationTag?.startsWith("Native DEX Order V2") == true) {
-                                    continue
+            for (offset in listOf(30, 80, 130, 180, 230, 280, 330, 380)) {
+                if (deterministicTestStreamsActive.get()) return
+                var oldestPageTsMs = Long.MAX_VALUE
+                var pageLen = 0
+                try {
+                    val pageRes = telemetryApiV2Client.fetchRawEndpointWithRetry(
+                        "transaction",
+                        queryParams = mapOf("offset" to offset.toString(), "items" to "50"),
+                        maxBodyBytes = 4_000_000
+                    )
+                    if (pageRes.isSuccess) {
+                        val body = pageRes.body
+                        if (!body.isNullOrBlank() && body.length <= 4_000_000) {
+                            val arr = MintlayerApiV2Client.parsePossiblyTruncatedJsonArray(body, "transactions", "data")?.items
+                            pageLen = arr?.length() ?: 0
+                            if (arr != null && pageLen > 0) {
+                                val lastObj = arr.optJSONObject(pageLen - 1)
+                                if (lastObj != null) {
+                                    oldestPageTsMs = parseMintlayerTxTimestampMs(lastObj, nowMs)
                                 }
-                                val dexVenue = flow.dexOrBridgeVenue
-                                if (dexVenue != null) {
-                                    val dexTxKey = "api_dex_tx_${flow.txHash}"
-                                    if (!seenDexOrdersCache.containsKey(dexTxKey)) {
-                                        val entity = SeenDexOrderEntity(
-                                            orderKey = dexTxKey,
-                                            orderIdBech32 = flow.txHash,
-                                            giveAssetSymbol = "ML",
-                                            askAssetSymbol = dexVenue.shortName,
-                                            giveAmount = flow.amount,
-                                            askAmount = 0.0,
-                                            initiallyGivenAmount = flow.amount,
-                                            initiallyAskedAmount = 0.0,
-                                            htlcState = flow.destinationTag ?: dexVenue.displayName,
-                                            firstSeenAtMs = flow.timestamp,
-                                            lastUpdatedAtMs = nowMs
-                                        )
-                                        seenDexOrdersCache[dexTxKey] = entity
-                                        dexEntitiesToSave.add(entity)
+                                val pageFlows = parseMainnetTransactionsJsonArrayToFlows(
+                                    txArray = arr,
+                                    existingTxHashes = knownHashes,
+                                    spotPriceUsd = spotPrice
+                                )
+                                for (flow in pageFlows) {
+                                    knownHashes.add(flow.txHash)
+                                    if (flow.destinationTag?.startsWith("Native DEX Order V2") == true) {
+                                        continue
                                     }
+                                    val dexVenue = flow.dexOrBridgeVenue
+                                    if (dexVenue != null) {
+                                        val dexTxKey = "api_dex_tx_${flow.txHash}"
+                                        if (!seenDexOrdersCache.containsKey(dexTxKey)) {
+                                            val entity = SeenDexOrderEntity(
+                                                orderKey = dexTxKey,
+                                                orderIdBech32 = flow.txHash,
+                                                giveAssetSymbol = "ML",
+                                                askAssetSymbol = dexVenue.shortName,
+                                                giveAmount = flow.amount,
+                                                askAmount = 0.0,
+                                                initiallyGivenAmount = flow.amount,
+                                                initiallyAskedAmount = 0.0,
+                                                htlcState = flow.destinationTag ?: dexVenue.displayName,
+                                                firstSeenAtMs = flow.timestamp,
+                                                lastUpdatedAtMs = nowMs
+                                            )
+                                            seenDexOrdersCache[dexTxKey] = entity
+                                            dexEntitiesToSave.add(entity)
+                                        }
+                                    }
+                                    backfilledFlows.add(flow)
                                 }
-                                backfilledFlows.add(flow)
                             }
                         }
                     }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    break
                 }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                break
+                if (pageLen < 50 || oldestPageTsMs < thirtyOneDaysCutoffMs) {
+                    break
+                }
             }
-            if (pageLen < 50 || oldestPageTsMs < thirtyOneDaysCutoffMs) {
-                break
-            }
-        }
 
-        if (dexEntitiesToSave.isNotEmpty()) {
-            runCatching { seenDexOrderDao?.upsertAll(dexEntitiesToSave) }
-        }
-        if (backfilledFlows.isNotEmpty() && !deterministicTestStreamsActive.get()) {
-            _allWithdrawals.update { list ->
-                (list + backfilledFlows)
-                    .distinctBy { it.txHash }
-                    .sortedByDescending { it.timestamp }
-                    .take(1000)
+            if (dexEntitiesToSave.isNotEmpty()) {
+                runCatching { seenDexOrderDao?.upsertAll(dexEntitiesToSave) }
             }
+            if (backfilledFlows.isNotEmpty() && !deterministicTestStreamsActive.get()) {
+                _allWithdrawals.update { list ->
+                    (list + backfilledFlows)
+                        .distinctBy { it.txHash }
+                        .sortedByDescending { it.timestamp }
+                        .take(1000)
+                }
+            }
+        } finally {
+            historyBackfillInFlight.set(false)
         }
     }
 
@@ -4032,9 +4139,9 @@ class MintlayerRepository(
                                 price = pool.priceUsd,
                                 amount = amountMl,
                                 totalUsd = pool.volume24hUsd,
-                                makerTakerWallet = "Liquidity Pool",
+                                makerTakerWallet = "${pool.displayName} Liquidity Pool",
                                 walletLabel = WalletLabelType.EXCHANGE_WALLET,
-                                behaviorSubTag = "Cross-Chain DEX Pool Baseline ()",
+                                behaviorSubTag = "Cross-Chain DEX Pool Baseline (${pool.pairLabel.ifBlank { pool.displayName }})",
                                 txHash = pool.pairAddress,
                                 isWhale = amountMl >= 15_000.0,
                                 network = NetworkType.MAINNET,
@@ -4081,7 +4188,7 @@ class MintlayerRepository(
                     val isBuy = buyDelta >= sellDelta
                     val mappedEx = VenueDiscoveryEngine.mapIdentifierToExchangeType(pool.dexId, pool.dexId)
                         ?: ExchangeType.DYNAMIC_LISTING
-                    val fillId = "evm_pool_fill_${poolKey}_${pool.buys24h}_${pool.sells24h}"
+                    val fillId = "evm_pool_fill_${poolKey}_${pool.buys24h}_${pool.sells24h}_$nowMs"
                     newCrossChainFills.add(
                         Trade(
                             id = fillId,
@@ -4165,7 +4272,7 @@ class MintlayerRepository(
             ?: return Pair(emptySet(), emptyList())
         val observedTxIds = LinkedHashSet<String>(txArray.length())
         val fills = ArrayList<Trade>()
-        val fallbackPx = spotPriceUsd.takeIf { it > 0.00001 } ?: 0.04
+        val fallbackPx = spotPriceUsd.takeIf { it > 0.00001 } ?: 0.0
 
         for (i in 0 until txArray.length()) {
             val txObj = txArray.optJSONObject(i) ?: continue
@@ -4177,6 +4284,7 @@ class MintlayerRepository(
                 txObj = txObj,
                 fallbackMs = System.currentTimeMillis()
             )
+            val txFeeMl = parseApiAmount(txObj.optJSONObject("fee")) ?: 0.0
             val inputs = txObj.optJSONArray("inputs")
             val outputs = txObj.optJSONArray("outputs")
 
@@ -4282,11 +4390,15 @@ class MintlayerRepository(
                 continue
             }
 
+            // P2-17: Subtract txFeeMl before attributing ML spend so Token-for-Token FillOrder gas
+            // fees do not emit phantom ML SELL trades.
             val isFillBuy = isFillOrderExecution && totalCoinOutMl > totalCoinInMl + 0.0001
+            val netCoinSpentExFee = (totalCoinInMl - totalCoinOutMl - txFeeMl).coerceAtLeast(0.0)
             val resolvedMlAmount = when {
                 isHtlcInputSpend && htlcLockedCoinMl > 0.0 -> htlcLockedCoinMl
                 isFillOrderExecution && isFillBuy -> (totalCoinOutMl - totalCoinInMl).coerceAtLeast(0.0)
-                isFillOrderExecution && totalCoinInMl > totalCoinOutMl -> (totalCoinInMl - totalCoinOutMl).coerceAtLeast(0.0)
+                isFillOrderExecution && netCoinSpentExFee > 0.0001 -> netCoinSpentExFee
+                isFillOrderExecution -> 0.0
                 coinToRecipientMl > 0.0 -> coinToRecipientMl
                 else -> totalCoinOutMl
             }
@@ -4937,26 +5049,26 @@ class MintlayerRepository(
 
     private fun backfillWithdrawalUsdValuations(livePriceUsd: Double) {
         if (livePriceUsd <= 0.00001) return
-        val current = _allWithdrawals.value
-        if (current.isEmpty()) return
         val isDeterministicTest = deterministicTestStreamsActive.get()
-        var anyUpdated = false
-        val updated = current.map { flow ->
-            val expectedUsd = flow.amount * livePriceUsd
-            val shouldUpdate = if (isDeterministicTest) {
-                flow.totalUsd <= 0.0001
-            } else {
-                flow.totalUsd <= 0.0001 || abs(flow.totalUsd - expectedUsd) / expectedUsd.coerceAtLeast(0.01) >= 0.005
+        // P2-19: Use atomic StateFlow.update to prevent lost concurrent _allWithdrawals updates.
+        _allWithdrawals.update { current ->
+            if (current.isEmpty()) return@update current
+            var anyUpdated = false
+            val updated = current.map { flow ->
+                val expectedUsd = flow.amount * livePriceUsd
+                val shouldUpdate = if (isDeterministicTest) {
+                    flow.totalUsd <= 0.0001
+                } else {
+                    flow.totalUsd <= 0.0001 || abs(flow.totalUsd - expectedUsd) / expectedUsd.coerceAtLeast(0.01) >= 0.005
+                }
+                if (shouldUpdate) {
+                    anyUpdated = true
+                    flow.copy(totalUsd = expectedUsd)
+                } else {
+                    flow
+                }
             }
-            if (shouldUpdate) {
-                anyUpdated = true
-                flow.copy(totalUsd = expectedUsd)
-            } else {
-                flow
-            }
-        }
-        if (anyUpdated) {
-            _allWithdrawals.value = updated
+            if (anyUpdated) updated else current
         }
     }
 
@@ -5160,8 +5272,8 @@ class MintlayerRepository(
                     "On-chain Order V2 / HTLC movement of ${String.format("%,.0f", flow.amount)} ML ($${String.format("%,.2f", flow.totalUsd)}) involving $primaryWallet (${flow.txHash})"
                 )
                 AlertTransactionType.WITHDRAWING_FROM_EXCHANGE -> Pair(
-                    "$scopePrefix CEX Exit from $venueShort",
-                    "Withdrew +${String.format("%,.0f", flow.amount)} ML ($${String.format("%,.2f", flow.totalUsd)}) from $venueDisplay to $primaryWallet (${flow.txHash})"
+                    "$scopePrefix Self-Custody Receipt from $venueShort",
+                    "Received +${String.format("%,.0f", flow.amount)} ML ($${String.format("%,.2f", flow.totalUsd)}) from $venueDisplay to $primaryWallet (${flow.txHash})"
                 )
                 else -> Pair(
                     "$scopePrefix Mainnet UTXO Transfer",
@@ -5250,12 +5362,18 @@ class MintlayerRepository(
             }
             VolumeThresholdMode.ROLLING_5M_VOLUME -> {
                 val rollingVol = _rolling5MinVolumeMl.value
-                if (rollingVol >= volumeThresholdMl && (now - lastRollingVolumeAlertTimeMs >= 20_000L)) {
+                if (rollingVol < volumeThresholdMl * 0.90) {
+                    rolling5mThresholdBreached = false
+                } else if (rollingVol >= volumeThresholdMl &&
+                    !rolling5mThresholdBreached &&
+                    (now - lastRollingVolumeAlertTimeMs >= 300_000L)
+                ) {
+                    rolling5mThresholdBreached = true
                     lastRollingVolumeAlertTimeMs = now
                     val rollingUsd = rollingVol * price
                     val excessMl = (rollingVol - volumeThresholdMl).coerceAtLeast(0.0)
                     val alert = SurveillanceAlert(
-                        id = "vol_5m_${UUID.randomUUID()}",
+                        id = "vol_5m_${now / 300_000L}_${volumeThresholdMl.toLong()}",
                         timestamp = now,
                         title = "5m Volume Spike > ${String.format("%,.0f", volumeThresholdMl)} ML",
                         message = "Rolling 5-min Mintlayer volume reached ${String.format("%,.0f", rollingVol)} ML ($${String.format("%,.2f", rollingUsd)}), exceeding your ${String.format("%,.0f", volumeThresholdMl)} ML threshold (+${String.format("%,.0f", excessMl)} ML)",
@@ -5280,12 +5398,18 @@ class MintlayerRepository(
                 val spotPriceDivisor = if (price > 0.0) price else 1.0
                 val vol24hMl = (if (price > 0.0) market.volume24hUsd / spotPriceDivisor else 0.0) +
                     market.totalExchangeOutflow24h + market.totalExchangeInflow24h
-                if (vol24hMl >= volumeThresholdMl && (now - lastRollingVolumeAlertTimeMs >= 30_000L)) {
+                if (vol24hMl < volumeThresholdMl * 0.90) {
+                    cumulative24hThresholdBreached = false
+                } else if (vol24hMl >= volumeThresholdMl &&
+                    !cumulative24hThresholdBreached &&
+                    (now - lastRollingVolumeAlertTimeMs >= 3_600_000L)
+                ) {
+                    cumulative24hThresholdBreached = true
                     lastRollingVolumeAlertTimeMs = now
                     val vol24hUsd = vol24hMl * price
                     val excessMl = (vol24hMl - volumeThresholdMl).coerceAtLeast(0.0)
                     val alert = SurveillanceAlert(
-                        id = "vol_24h_${UUID.randomUUID()}",
+                        id = "vol_24h_${now / 3_600_000L}_${volumeThresholdMl.toLong()}",
                         timestamp = now,
                         title = "24H Volume Breached > ${String.format("%,.0f", volumeThresholdMl)} ML",
                         message = "24H Mintlayer Mainnet volume reached ${String.format("%,.0f", vol24hMl)} ML ($${String.format("%,.2f", vol24hUsd)}), exceeding your ${String.format("%,.0f", volumeThresholdMl)} ML threshold (+${String.format("%,.0f", excessMl)} ML)",
@@ -5860,20 +5984,15 @@ class MintlayerRepository(
                 counterpartyName = updatedName
             )
         }
-        val cleanLower = flow.counterpartyAddress.trim().lowercase()
-        if (userLabeledRetailOverrides.contains(cleanLower) &&
-            flow.dexOrBridgeVenue == null &&
-            flow.counterpartyLabel == WalletLabelType.EXCHANGE_WALLET
+        // P2-15: Clear stale user-attributed exchange metadata when a wallet is removed OR relabeled to RETAIL.
+        if (flow.dexOrBridgeVenue == null &&
+            (flow.counterpartyLabel == WalletLabelType.EXCHANGE_WALLET || flow.exchange != null)
         ) {
             return flow.copy(
                 exchange = null,
                 venueDisplayName = null,
-                counterpartyLabel = WalletLabelType.RETAIL,
-                counterpartyName = if (flow.isIncoming) {
-                    "External Mainnet Wallet (${flow.counterpartyAddress})"
-                } else {
-                    "External Mainnet Wallet (${flow.counterpartyAddress})"
-                }
+                counterpartyLabel = classifyAddressHeuristically(flow.counterpartyAddress).labelType,
+                counterpartyName = "External Mainnet Wallet (${flow.counterpartyAddress})"
             )
         }
         return flow
@@ -7353,8 +7472,9 @@ class MintlayerRepository(
                 val clusterInputAddrsInTx = mutableListOf<String>()
                 val externalInputAddrsInTx = mutableListOf<String>()
                 val nonSeedInputAddrsInTx = mutableListOf<String>()
-                var unstakedDelegationId = ""
-                var unstakedAccountAmountMl = 0.0
+                // P2-18: Preserve EVERY DelegationBalance input in multi-delegation unstake txs instead
+                // of overwriting a single variable.
+                val unstakedDelegationInputs = mutableListOf<Pair<String, Double>>()
                 var decommissionedPoolId = ""
                 var protocolInputVenue: DexAndBridgeVenue? = null
                 var protocolInputCounterparty = ""
@@ -7445,12 +7565,14 @@ class MintlayerRepository(
                                 dlgIdIn.startsWith("mdelg1", ignoreCase = true) ||
                                 dlgIdIn.startsWith("mdlg1", ignoreCase = true)
                             ) {
-                                unstakedDelegationId = dlgIdIn
-                                unstakedAccountAmountMl = parseApiAmount(
-                                    accountObj?.optJSONObject("amount")
-                                        ?: inMeta?.optJSONObject("amount")
-                                        ?: inItem.optJSONObject("amount")
-                                ) ?: 0.0
+                                if (dlgIdIn.isNotBlank()) {
+                                    val parsedUnstakeAmt = parseApiAmount(
+                                        accountObj?.optJSONObject("amount")
+                                            ?: inMeta?.optJSONObject("amount")
+                                            ?: inItem.optJSONObject("amount")
+                                    ) ?: 0.0
+                                    unstakedDelegationInputs.add(dlgIdIn to parsedUnstakeAmt)
+                                }
                             } else if (orderIdIn.isNotBlank() ||
                                 acctType.contains("Order", ignoreCase = true) ||
                                 commandType.contains("Order", ignoreCase = true)
@@ -7701,40 +7823,60 @@ class MintlayerRepository(
                 // Standalone Single-Address (Block Explorer) accounting strictly for `normalized`
                 val singleTotalSeedRecv = singleSeedReceivedMl + singleSeedLockedReceivedMl
                 val singleNetExternalGainMl = (singleTotalSeedRecv - singleSeedCoinInputMl).coerceAtLeast(0.0)
-                val isSingleOwnedUnstake = unstakedDelegationId.isNotBlank() && (
-                    (singleSeedLockedReceivedMl > 0.0 && !hasSingleSeedInput) ||
-                        (isDirectDelegationLookup && unstakedDelegationId.equals(normalized, ignoreCase = true)) ||
-                        discoveredDelegations[unstakedDelegationId.lowercase()]?.spendDestination?.equals(normalized, ignoreCase = true) == true
-                    )
+                val ownedSingleUnstakes = unstakedDelegationInputs.filter { (dId, _) ->
+                    dId.isNotBlank() && (
+                        (singleSeedLockedReceivedMl > 0.0 && !hasSingleSeedInput) ||
+                            (isDirectDelegationLookup && dId.equals(normalized, ignoreCase = true)) ||
+                            discoveredDelegations[dId.lowercase()]?.spendDestination?.equals(normalized, ignoreCase = true) == true
+                        )
+                }
+                val singleUnstakedAccountAmountMl = ownedSingleUnstakes.sumOf { it.second }
+                val isSingleOwnedUnstake = ownedSingleUnstakes.isNotEmpty()
                 when {
-                    isSingleOwnedUnstake && (singleTotalSeedRecv + unstakedAccountAmountMl) > 0.0 -> {
-                        val unstakeAmt = when {
+                    isSingleOwnedUnstake && (singleTotalSeedRecv + singleUnstakedAccountAmountMl) > 0.0 -> {
+                        val totalSingleUnstakeAmt = when {
                             singleSeedLockedReceivedMl > 0.0 -> singleSeedLockedReceivedMl
                             singleNetExternalGainMl > 0.0 -> singleNetExternalGainMl
-                            unstakedAccountAmountMl > 0.0 -> unstakedAccountAmountMl
+                            singleUnstakedAccountAmountMl > 0.0 -> singleUnstakedAccountAmountMl
                             else -> singleTotalSeedRecv
                         }
-                        singleAddressUnstakedMl += unstakeAmt
-                        singleAddrFlowEvents.add(
-                            (WalletCoinFlowEvent(
-                                id = "single_unstake_${txId}_$idx",
-                                txHash = txId,
-                                timestamp = txTimestampMs,
-                                isIncoming = true,
-                                amountMl = unstakeAmt,
-                                totalUsd = unstakeAmt * currentPrice,
-                                counterpartyAddress = unstakedDelegationId,
-                                counterpartyLabel = WalletLabelType.RETAIL,
-                                counterpartyName = "Delegation ($unstakedDelegationId)",
-                                exchange = null,
-                                flowTitle = "WITHDRAWN +${String.format("%,.2f", unstakeAmt)} ML FROM DELEGATION",
-                                flowDescription = "Single-address withdrawal ($txId • $confirmations confirmations) from $unstakedDelegationId into $normalized.",
-                                flowCategory = WalletFlowCategory.UNSTAKED,
-                                derivedAddressUsed = normalized,
+                        singleAddressUnstakedMl += totalSingleUnstakeAmt
+                        val groupedSingleUnstakes = LinkedHashMap<String, Pair<String, Double>>()
+                        for ((dId, dAmt) in ownedSingleUnstakes) {
+                            val key = dId.lowercase()
+                            val prev = groupedSingleUnstakes[key]
+                            groupedSingleUnstakes[key] = (prev?.first ?: dId) to ((prev?.second ?: 0.0) + dAmt)
+                        }
+                        val numSingleDelegations = groupedSingleUnstakes.size.coerceAtLeast(1)
+                        var sUnstakeIdx = 0
+                        for ((_, entry) in groupedSingleUnstakes) {
+                            val (sourceId, inputAmtMl) = entry
+                            val shareRatio = if (singleUnstakedAccountAmountMl > 0.0 && inputAmtMl > 0.0) {
+                                (inputAmtMl / singleUnstakedAccountAmountMl).coerceIn(0.0, 1.0)
+                            } else {
+                                1.0 / numSingleDelegations.toDouble()
+                            }
+                            val unstakeAmt = totalSingleUnstakeAmt * shareRatio
+                            singleAddrFlowEvents.add(
+                                WalletCoinFlowEvent(
+                                    id = "single_unstake_${txId}_${idx}_${sUnstakeIdx++}",
+                                    txHash = txId,
+                                    timestamp = txTimestampMs,
+                                    isIncoming = true,
+                                    amountMl = unstakeAmt,
+                                    totalUsd = unstakeAmt * currentPrice,
+                                    counterpartyAddress = sourceId,
+                                    counterpartyLabel = WalletLabelType.RETAIL,
+                                    counterpartyName = "Delegation ($sourceId)",
+                                    exchange = null,
+                                    flowTitle = "WITHDRAWN +${String.format(java.util.Locale.US, "%,.2f", unstakeAmt)} ML FROM DELEGATION",
+                                    flowDescription = "Single-address withdrawal ($txId • $confirmations confirmations) from $sourceId into $normalized.",
+                                    flowCategory = WalletFlowCategory.UNSTAKED,
+                                    derivedAddressUsed = normalized,
                                     originProofTier = "ON_CHAIN_CONFIRMED"
                                 )
-                                )
-                        )
+                            )
+                        }
                     }
                     hasSingleSeedInput && singleNetExternalGainMl <= 0.0001 -> {
                         delegatedOutputs.forEachIndexed { dIdx, (dlgId, stakeAmt) ->
@@ -7897,47 +8039,73 @@ class MintlayerRepository(
                 val clusterTotalRecvCoinMl = clusterReceivedTransferMl + clusterReceivedLockedMl
                 val clusterNetExternalGainMl = (clusterTotalRecvCoinMl - clusterInputMl).coerceAtLeast(0.0)
 
-                val isClusterOwnedUnstake = unstakedDelegationId.isNotBlank() &&
-                    (discoveredDelegations[unstakedDelegationId.lowercase()]?.ownedByCluster == true ||
-                        (isDirectDelegationLookup && unstakedDelegationId.equals(normalized, ignoreCase = true)) ||
-                        (clusterReceivedLockedMl > 0.0 && !hasClusterInput))
+                val ownedUnstakeInputs = unstakedDelegationInputs.filter { (dId, _) ->
+                    dId.isNotBlank() && (
+                        discoveredDelegations[dId.lowercase()]?.ownedByCluster == true ||
+                            (isDirectDelegationLookup && dId.equals(normalized, ignoreCase = true)) ||
+                            (clusterReceivedLockedMl > 0.0 && !hasClusterInput)
+                        )
+                }
+                val totalUnstakedAccountAmountMl = ownedUnstakeInputs.sumOf { it.second }
+                val isClusterOwnedUnstake = ownedUnstakeInputs.isNotEmpty()
 
                 when {
                     isClusterOwnedUnstake &&
-                        (clusterTotalRecvCoinMl + unstakedAccountAmountMl) > 0.0 -> {
+                        (clusterTotalRecvCoinMl + totalUnstakedAccountAmountMl) > 0.0 -> {
                         val totalUnstaked = when {
                             clusterReceivedLockedMl > 0.0 -> clusterReceivedLockedMl
                             clusterNetExternalGainMl > 0.0 -> clusterNetExternalGainMl
-                            unstakedAccountAmountMl > 0.0 -> unstakedAccountAmountMl
+                            totalUnstakedAccountAmountMl > 0.0 -> totalUnstakedAccountAmountMl
                             else -> clusterTotalRecvCoinMl
                         }
                         totalUnstakedMl += totalUnstaked
-                        val uKey = unstakedDelegationId.lowercase()
-                        val unstakedGross = if (unstakedAccountAmountMl > 0.0) unstakedAccountAmountMl else (totalUnstaked + feeMl)
-                        perDelegationUnstakedMl[uKey] = (perDelegationUnstakedMl[uKey] ?: 0.0) + unstakedGross
 
-                        val sourceId = unstakedDelegationId
+                        // Aggregate per delegation preserving exact input amounts for multi-delegation unstakes
+                        val groupedUnstakes = LinkedHashMap<String, Pair<String, Double>>()
+                        for ((dId, dAmt) in ownedUnstakeInputs) {
+                            val key = dId.lowercase()
+                            val prev = groupedUnstakes[key]
+                            groupedUnstakes[key] = (prev?.first ?: dId) to ((prev?.second ?: 0.0) + dAmt)
+                        }
                         val targetDerived = clusterOutputAddrsInTx.firstOrNull() ?: normalized
-                        realFlowEvents.add(
-                            (WalletCoinFlowEvent(
-                                id = "ontx_unstake_${txId}_$idx",
-                                txHash = txId,
-                                timestamp = txTimestampMs,
-                                isIncoming = true,
-                                amountMl = totalUnstaked,
-                                totalUsd = totalUnstaked * currentPrice,
-                                counterpartyAddress = sourceId,
-                                counterpartyLabel = WalletLabelType.RETAIL,
-                                counterpartyName = "Delegation ($sourceId)",
-                                exchange = null,
-                                flowTitle = "WITHDRAWN +${String.format("%,.2f", totalUnstaked)} ML FROM DELEGATION",
-                                flowDescription = "On-chain delegation withdrawal ($txId • $confirmations confirmations). Withdrew ${String.format("%,.2f", totalUnstaked)} ML from $sourceId into Spend Destination $targetDerived via LockThenTransfer maturity lock (Fee: ${String.format("%.4f", feeMl)} ML).",
-                                flowCategory = WalletFlowCategory.UNSTAKED,
-                                derivedAddressUsed = targetDerived,
+                        val numDelegations = groupedUnstakes.size.coerceAtLeast(1)
+                        var uEventIdx = 0
+                        for ((uKey, entry) in groupedUnstakes) {
+                            val (sourceId, inputAmtMl) = entry
+                            val shareRatio = if (totalUnstakedAccountAmountMl > 0.0 && inputAmtMl > 0.0) {
+                                (inputAmtMl / totalUnstakedAccountAmountMl).coerceIn(0.0, 1.0)
+                            } else {
+                                1.0 / numDelegations.toDouble()
+                            }
+                            val perDlgNetUnstaked = totalUnstaked * shareRatio
+                            val unstakedGross = if (inputAmtMl > 0.0) {
+                                inputAmtMl
+                            } else {
+                                perDlgNetUnstaked + (feeMl * shareRatio)
+                            }
+                            perDelegationUnstakedMl[uKey] = (perDelegationUnstakedMl[uKey] ?: 0.0) + unstakedGross
+                            val eventSuffix = if (uEventIdx == 0) "$idx" else "${idx}_$uEventIdx"
+                            uEventIdx++
+                            realFlowEvents.add(
+                                (WalletCoinFlowEvent(
+                                    id = "ontx_unstake_${txId}_$eventSuffix",
+                                    txHash = txId,
+                                    timestamp = txTimestampMs,
+                                    isIncoming = true,
+                                    amountMl = perDlgNetUnstaked,
+                                    totalUsd = perDlgNetUnstaked * currentPrice,
+                                    counterpartyAddress = sourceId,
+                                    counterpartyLabel = WalletLabelType.RETAIL,
+                                    counterpartyName = "Delegation ($sourceId)",
+                                    exchange = null,
+                                    flowTitle = "WITHDRAWN +${String.format("%,.2f", perDlgNetUnstaked)} ML FROM DELEGATION",
+                                    flowDescription = "On-chain delegation withdrawal ($txId • $confirmations confirmations). Withdrew ${String.format("%,.2f", perDlgNetUnstaked)} ML from $sourceId into Spend Destination $targetDerived via LockThenTransfer maturity lock (Fee: ${String.format("%.4f", feeMl)} ML).",
+                                    flowCategory = WalletFlowCategory.UNSTAKED,
+                                    derivedAddressUsed = targetDerived,
                                     originProofTier = "ON_CHAIN_CONFIRMED"
-                                )
-                                )
-                        )
+                                ))
+                            )
+                        }
                     }
 
                     (hasClusterInput || clusterInputMl > 0.0) && clusterNetExternalGainMl <= 0.0001 -> {

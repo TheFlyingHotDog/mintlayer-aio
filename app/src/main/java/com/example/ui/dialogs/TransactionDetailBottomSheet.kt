@@ -79,11 +79,13 @@ import com.example.ui.components.LocalSecureDialogPolicy
 import com.example.ui.components.SecureScreenEffect
 import com.example.ui.components.rememberTapDebounceGate
 import com.example.ui.components.rememberTransitionArmGuard
+import com.example.ui.theme.BitcoinOnOrangeInk
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
+import com.example.ui.theme.OnAccentSecondary
 import com.example.ui.theme.PurpleAccent
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
@@ -490,7 +492,7 @@ fun TransactionDetailBottomSheet(
                                     onClick = {
                                         onInspectReplacementTx?.invoke(out.optimisticRecord) ?: onDismiss()
                                     },
-                                    colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = ObsidianBackground),
+                                    colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentSecondary),
                                     modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 44.dp).testTag("tx_detail_rbf_view_replacement_btn")
                                 ) {
                                     Text("VIEW REPLACEMENT TX", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 12.sp)
@@ -576,7 +578,7 @@ fun TransactionDetailBottomSheet(
                                     armed = isRbfArmed,
                                     isBusy = isRbfWorking,
                                     containerColor = rbfOrange,
-                                    contentColor = ObsidianBackground,
+                                    contentColor = BitcoinOnOrangeInk,
                                     leadingIcon = Icons.Default.Fingerprint,
                                     modifier = Modifier.weight(1.7f).testTag("tx_detail_rbf_confirm_sign_btn"),
                                     onConfirmed = {
@@ -787,7 +789,7 @@ fun TransactionDetailBottomSheet(
                                         }
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = rbfOrange, contentColor = ObsidianBackground),
+                                colors = ButtonDefaults.buttonColors(containerColor = rbfOrange, contentColor = BitcoinOnOrangeInk),
                                 modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 46.dp).testTag("tx_detail_rbf_prepare_btn")
                             ) {
                                 Text("PREVIEW RBF BUMP", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 12.sp)

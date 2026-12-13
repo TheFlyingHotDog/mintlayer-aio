@@ -322,7 +322,8 @@ class DexHtlcBridgePhase4Test {
         val snap = buildSnapshot()
         val pair = MintlayerHtlcSwapEngine.generateSwapSecretPair()
         assertEquals(64, pair.secretPreimageHex.length)
-        assertEquals(64, pair.sha256HashHex.length)
+        assertEquals(40, pair.sha256HashHex.length)
+        assertTrue(pair.bitcoinHtlcScriptTemplate().contains("OP_HASH160"))
         assertTrue(pair.bitcoinHtlcScriptTemplate().contains(pair.sha256HashHex))
 
         // Initiate HTLC locking 500 ML

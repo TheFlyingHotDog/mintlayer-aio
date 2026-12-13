@@ -101,6 +101,9 @@ import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
+import com.example.ui.theme.OnAccentPrimary
+import com.example.ui.theme.OnAccentSecondary
+import com.example.ui.theme.OnAccentWarning
 import com.example.ui.theme.PurpleAccent
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
@@ -367,7 +370,7 @@ fun CreateWalletBottomSheet(
                         verifyError = null
                         step = 1
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = ObsidianBackground),
+                    colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentSecondary),
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 50.dp)
@@ -450,7 +453,7 @@ fun CreateWalletBottomSheet(
                     Button(
                         enabled = !isSubmitting && words.size >= 12,
                         onClick = debouncedFinalize,
-                        colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = ObsidianBackground),
+                        colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentSecondary),
                         modifier = Modifier.weight(1.4f).defaultMinSize(minHeight = 48.dp).testTag("create_wallet_finalize_btn")
                     ) {
                         if (isSubmitting) {
@@ -703,7 +706,7 @@ fun ImportWalletBottomSheet(
             Button(
                 enabled = !isSubmitting && validation.isValid,
                 onClick = debouncedImport,
-                colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = ObsidianBackground),
+                colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = OnAccentPrimary),
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 50.dp)
@@ -835,7 +838,7 @@ fun ReceiveAddressBottomSheet(
                         cm.setPrimaryClip(ClipData.newPlainText("Mintlayer Receive Address", address))
                         Toast.makeText(context, "Copied full Mainnet address", Toast.LENGTH_SHORT).show()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = ObsidianBackground),
+                    colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentSecondary),
                     modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("receive_copy_btn")
                 ) {
                     Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -913,7 +916,10 @@ fun SendAssetBottomSheet(
     val selectedToken = remember(selectedAssetKey, snapshot.tokenHoldings) {
         snapshot.tokenHoldings.firstOrNull { it.tokenId == selectedAssetKey }
     }
+    val isTokenSelectionMissing = selectedAssetKey != "ML" && selectedToken == null
     val addrValidation = remember(recipientInput) { MintlayerBech32mCodec.validate(recipientInput) }
+    val isValidSendRecipient = addrValidation.isValidMainnet &&
+        addrValidation.hrp.lowercase(Locale.US) in setOf("mtc", "mshc", "mpkc")
 
     ModalBottomSheet(
         onDismissRequest = { if (!isWorking) onDismiss() },
@@ -991,7 +997,7 @@ fun SendAssetBottomSheet(
                             onDismiss()
                             onInspectBroadcastTx(rec)
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = ObsidianBackground),
+                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = OnAccentPrimary),
                         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text("VIEW TRANSACTION DETAILS", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)
@@ -1081,7 +1087,7 @@ fun SendAssetBottomSheet(
                             armed = isSignArmed,
                             isBusy = isWorking,
                             containerColor = MintlayerGreen,
-                            contentColor = ObsidianBackground,
+                            contentColor = OnAccentSecondary,
                             leadingIcon = Icons.Default.Fingerprint,
                             onConfirmed = {
                                 if (isWorking) return@HoldToConfirmButton
@@ -1145,7 +1151,24 @@ fun SendAssetBottomSheet(
                         }
                     }
 
-                    if (selectedToken != null) {
+                    if (isTokenSelectionMissing) {
+                        Surface(
+                            color = FieryRed.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, FieryRed),
+                            modifier = Modifier.fillMaxWidth().testTag("send_token_missing_warning")
+                        ) {
+                            Text(
+                                text = "Selected token ($selectedAssetKey) is no longer available in the latest wallet sync. Re-select an asset above before sending.",
+                                color = FieryRed,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.5.sp,
+                                lineHeight = 15.sp,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    } else if (selectedToken != null) {
                         Text(
                             text = "Token ID: ${selectedToken.tokenId}",
                             color = NeonCyan,
@@ -1167,9 +1190,15 @@ fun SendAssetBottomSheet(
                     )
 
                     if (recipientInput.isNotBlank()) {
+                        val recipientStatusText = when {
+                            isValidSendRecipient -> "✓ Valid Mainnet Bech32m address"
+                            addrValidation.isValidMainnet ->
+                                "Unsupported recipient prefix (${addrValidation.hrp}1...). Enter a wallet destination (mtc1..., mshc1..., or mpkc1...)."
+                            else -> addrValidation.diagnosticMessage
+                        }
                         Text(
-                            text = if (addrValidation.isValidMainnet) "✓ Valid Mainnet Bech32m address" else addrValidation.diagnosticMessage,
-                            color = if (addrValidation.isValidMainnet) MintlayerGreen else FieryRed,
+                            text = recipientStatusText,
+                            color = if (isValidSendRecipient) MintlayerGreen else FieryRed,
                             fontFamily = RobotoMonoFontFamily,
                             fontSize = 12.sp
                         )
@@ -1183,18 +1212,28 @@ fun SendAssetBottomSheet(
                         OutlinedTextField(
                             value = amountInput,
                             onValueChange = { amountInput = it; errorMsg = null },
-                            enabled = !isWorking && selectedToken?.isNft != true,
-                            label = { Text("Amount (${selectedToken?.symbol ?: "ML"})", color = TextSecondary) },
+                            enabled = !isWorking && !isTokenSelectionMissing && selectedToken?.isNft != true,
+                            label = {
+                                Text(
+                                    text = when {
+                                        isTokenSelectionMissing -> "Amount (Asset Unavailable)"
+                                        selectedToken != null -> "Amount (${selectedToken.symbol})"
+                                        else -> "Amount (ML)"
+                                    },
+                                    color = TextSecondary
+                                )
+                            },
                             singleLine = true,
                             textStyle = TextStyle(color = TextPrimary, fontFamily = RobotoMonoFontFamily, fontSize = 15.sp),
                             colors = walletFieldColors(),
                             modifier = Modifier.weight(1f).testTag("send_amount_input")
                         )
-                        if (selectedToken?.isNft != true) {
+                        if (!isTokenSelectionMissing && selectedToken?.isNft != true) {
                             OutlinedButton(
                                 enabled = !isWorking,
                                 onClick = {
-                                    amountInput = if (selectedToken == null) {
+                                    if (isTokenSelectionMissing) return@OutlinedButton
+                                    amountInput = if (selectedAssetKey == "ML") {
                                         val coinUtxos = snapshot.spendableUtxos.count { it.tokenId.isNullOrBlank() && it.coinAtoms > BigInteger.ZERO }.coerceAtLeast(1)
                                         computeFeeSafeMlAmountText(
                                             spendableMlAtoms = snapshot.spendableMlAtoms,
@@ -1203,7 +1242,7 @@ fun SendAssetBottomSheet(
                                             fractionDenominator = 1L
                                         )
                                     } else {
-                                        selectedToken.formatSpendable()
+                                        selectedToken?.formatSpendable().orEmpty()
                                     }
                                 },
                                 modifier = Modifier.defaultMinSize(minHeight = 48.dp)
@@ -1219,11 +1258,19 @@ fun SendAssetBottomSheet(
 
                     val prepareSendGate = rememberTapDebounceGate()
                     Button(
-                        enabled = !isWorking && addrValidation.isValidMainnet && amountInput.isNotBlank(),
+                        enabled = !isWorking && !isTokenSelectionMissing && isValidSendRecipient && amountInput.isNotBlank(),
                         onClick = {
                             if (isWorking) return@Button
                             errorMsg = null
-                            val req = if (selectedToken == null) {
+                            if (isTokenSelectionMissing) {
+                                errorMsg = "Selected token is no longer available in the latest wallet sync. Re-select an asset before sending."
+                                return@Button
+                            }
+                            if (!isValidSendRecipient) {
+                                errorMsg = "Enter a valid Mainnet wallet address (mtc1..., mshc1..., or mpkc1...)."
+                                return@Button
+                            }
+                            val req = if (selectedAssetKey == "ML") {
                                 val atoms = MintlayerTransactionBuilder.parseStrictMlToAtoms(amountInput).getOrElse { err ->
                                     errorMsg = err.message ?: "Enter a valid ML amount."
                                     return@Button
@@ -1234,24 +1281,28 @@ fun SendAssetBottomSheet(
                                 }
                                 SendAssetRequest.NativeMl(atoms)
                             } else {
-                                val atoms = if (selectedToken.isNft) {
+                                val token = selectedToken ?: run {
+                                    errorMsg = "Selected token is no longer available in the latest wallet sync."
+                                    return@Button
+                                }
+                                val atoms = if (token.isNft) {
                                     BigInteger.ONE
                                 } else {
-                                    MintlayerTransactionBuilder.parseStrictTokenToAtoms(amountInput, selectedToken.decimals).getOrElse { err ->
-                                        errorMsg = err.message ?: "Enter a valid ${selectedToken.symbol} amount."
+                                    MintlayerTransactionBuilder.parseStrictTokenToAtoms(amountInput, token.decimals).getOrElse { err ->
+                                        errorMsg = err.message ?: "Enter a valid ${token.symbol} amount."
                                         return@Button
                                     }
                                 }
                                 if (atoms <= BigInteger.ZERO) {
-                                    errorMsg = "Enter a valid ${selectedToken.symbol} amount greater than 0."
+                                    errorMsg = "Enter a valid ${token.symbol} amount greater than 0."
                                     return@Button
                                 }
                                 SendAssetRequest.Mls01TokenOrNft(
-                                    tokenId = selectedToken.tokenId,
-                                    symbol = selectedToken.symbol,
-                                    decimals = selectedToken.decimals,
+                                    tokenId = token.tokenId,
+                                    symbol = token.symbol,
+                                    decimals = token.decimals,
                                     amountAtoms = atoms,
-                                    isNft = selectedToken.isNft
+                                    isNft = token.isNft
                                 )
                             }
                             if (!prepareSendGate.tryConsume()) return@Button
@@ -1262,11 +1313,11 @@ fun SendAssetBottomSheet(
                                     .onFailure { e -> errorMsg = e.message ?: "Unable to build transaction." }
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = ObsidianBackground),
+                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = OnAccentPrimary),
                         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 50.dp).testTag("send_review_btn")
                     ) {
                         if (isWorking) {
-                            CircularProgressIndicator(color = ObsidianBackground, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                            CircularProgressIndicator(color = OnAccentPrimary, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                         } else {
                             Text("ESTIMATE FEE & REVIEW", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)
                         }
@@ -1290,17 +1341,23 @@ fun WalletSecurityBottomSheet(
     accountCount: Int = 1,
     requiresHardwareCryptoObject: Boolean = false,
     onPrepareDecryptCipher: (() -> Result<PreparedVaultDecryptCipher>)? = null,
-    onRevealPhraseWithCipher: ((unlockedCipher: Cipher?, onResult: (Result<String>) -> Unit) -> Unit)? = null
+    onRevealPhraseWithCipher: ((unlockedCipher: Cipher?, onResult: (Result<String>) -> Unit) -> Unit)? = null,
+    canUpgradeHardwareAuth: Boolean = false,
+    onPrepareEncryptCipher: (() -> Result<Cipher>)? = null,
+    onUpgradeToHardwareAuth: ((unlockedEncryptCipher: Cipher, onResult: (Result<String>) -> Unit) -> Unit)? = null
 ) {
     SecureScreenEffect(enabled = true)
     val context = LocalContext.current
     var revealedMnemonic by remember { mutableStateOf<String?>(null) }
     var revealError by remember { mutableStateOf<String?>(null) }
     var isRevealing by remember { mutableStateOf(false) }
+    var isUpgradingHw by remember { mutableStateOf(false) }
+    var hwUpgradeStatus by remember { mutableStateOf<String?>(null) }
+    var hwUpgradedLocally by remember { mutableStateOf(false) }
     var showWipeConfirmDialog by remember { mutableStateOf(false) }
     var isWiping by remember { mutableStateOf(false) }
     var wipeAuthError by remember { mutableStateOf<String?>(null) }
-    val anyAuthBusy = isRevealing || isWiping
+    val anyAuthBusy = isRevealing || isWiping || isUpgradingHw
 
     BackHandler { if (!anyAuthBusy) onDismiss() }
     val sheetState = rememberModalBottomSheetState(
@@ -1389,7 +1446,7 @@ fun WalletSecurityBottomSheet(
                     enabled = !anyAuthBusy,
                     isBusy = isRevealing,
                     containerColor = WhaleGold,
-                    contentColor = ObsidianBackground,
+                    contentColor = OnAccentWarning,
                     leadingIcon = Icons.Default.Fingerprint,
                     onConfirmed = {
                         if (anyAuthBusy) return@HoldToConfirmButton
@@ -1476,6 +1533,92 @@ fun WalletSecurityBottomSheet(
             }
 
             revealError?.let { Text(it, color = FieryRed, fontSize = 13.sp) }
+
+            if (canUpgradeHardwareAuth && !hwUpgradedLocally && onPrepareEncryptCipher != null && onUpgradeToHardwareAuth != null) {
+                Surface(
+                    color = MintlayerGreen.copy(alpha = 0.10f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, MintlayerGreen.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "HARDWARE KEYSTORE UPGRADE AVAILABLE",
+                            color = MintlayerGreen,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = "This account uses legacy Keystore encryption. Re-encrypt it under a per-use biometric hardware key so decryption requires verified biometric/device authentication.",
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp
+                        )
+                        Button(
+                            enabled = !anyAuthBusy,
+                            onClick = {
+                                if (anyAuthBusy) return@Button
+                                isUpgradingHw = true
+                                hwUpgradeStatus = null
+                                InAppAuthPromptGuard.authenticateForVaultEncryptGuarded(
+                                    context = context,
+                                    title = "Upgrade Vault to Hardware Keystore",
+                                    subtitle = "Authenticate to bind \"$walletName\" to hardware-enforced biometrics",
+                                    prepareEncryptCipher = onPrepareEncryptCipher,
+                                    allowUnauthenticatedFallbackWhenNoDeviceLock = false,
+                                    onSuccess = { unlockedEncryptCipher, _ ->
+                                        if (unlockedEncryptCipher == null) {
+                                            isUpgradingHw = false
+                                            hwUpgradeStatus = "Hardware encryption cipher was unavailable."
+                                            return@authenticateForVaultEncryptGuarded
+                                        }
+                                        onUpgradeToHardwareAuth(unlockedEncryptCipher) { res ->
+                                            isUpgradingHw = false
+                                            res.onSuccess { msg ->
+                                                hwUpgradedLocally = true
+                                                hwUpgradeStatus = msg
+                                            }.onFailure { err ->
+                                                hwUpgradeStatus = err.message ?: "Hardware Keystore upgrade failed."
+                                            }
+                                        }
+                                    },
+                                    onError = { err ->
+                                        isUpgradingHw = false
+                                        hwUpgradeStatus = err
+                                    }
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MintlayerGreen,
+                                contentColor = OnAccentSecondary
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 46.dp)
+                                .testTag("wallet_security_upgrade_hw_auth_btn")
+                        ) {
+                            Text(
+                                text = if (isUpgradingHw) "UPGRADING KEYSTORE…" else "UPGRADE TO HARDWARE BIOMETRIC KEY",
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
+            hwUpgradeStatus?.let { status ->
+                Text(
+                    text = status,
+                    color = if (hwUpgradedLocally) MintlayerGreen else FieryRed,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontSize = 12.sp
+                )
+            }
 
             HorizontalDivider(color = BorderSubtle, thickness = 1.dp)
 

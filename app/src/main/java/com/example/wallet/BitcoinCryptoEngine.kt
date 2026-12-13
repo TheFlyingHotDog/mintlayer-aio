@@ -12,6 +12,7 @@ import fr.acinq.bitcoin.OP_DROP
 import fr.acinq.bitcoin.OP_ELSE
 import fr.acinq.bitcoin.OP_ENDIF
 import fr.acinq.bitcoin.OP_EQUALVERIFY
+import fr.acinq.bitcoin.OP_HASH160
 import fr.acinq.bitcoin.OP_IF
 import fr.acinq.bitcoin.OP_PUSHDATA
 import fr.acinq.bitcoin.OP_SHA256
@@ -410,12 +411,15 @@ object BitcoinCryptoEngine {
         refundCsvBlocks: Int = 72
     ): BitcoinHtlcContractSpec {
         val cleanHash = NativeMintlayerCryptoEngine.stripSingleHexPrefix(secretHashHex).lowercase()
-        require(cleanHash.length == 64 && cleanHash.all { it in '0'..'9' || it in 'a'..'f' }) {
-            "HTLC secret hash must be 32 bytes (64 hex chars)"
+        val isHash160 = cleanHash.length == 40 && cleanHash.all { it in '0'..'9' || it in 'a'..'f' }
+        val isSha256 = cleanHash.length == 64 && cleanHash.all { it in '0'..'9' || it in 'a'..'f' }
+        require(isHash160 || isSha256) {
+            "HTLC secret hash must be 20 bytes (40 hex chars, HASH160) or legacy 32 bytes (64 hex chars, SHA-256)."
         }
         require(refundCsvBlocks in 6..65_535) { "CSV refund timelock must be between 6 and 65,535 BTC blocks" }
 
-        val hashBytes = NativeMintlayerCryptoEngine.hexToBytes(cleanHash).byteVector32()
+        val hashBytes = NativeMintlayerCryptoEngine.hexToBytes(cleanHash).byteVector()
+        val hashOp: ScriptElt = if (isHash160) OP_HASH160 else OP_SHA256
         val spendPub = PublicKey.parse(NativeMintlayerCryptoEngine.hexToBytes(NativeMintlayerCryptoEngine.stripSingleHexPrefix(spendPubKeyHex)))
         val refundPub = PublicKey.parse(NativeMintlayerCryptoEngine.hexToBytes(NativeMintlayerCryptoEngine.stripSingleHexPrefix(refundPubKeyHex)))
         require(spendPub.isValid()) { "Invalid HTLC spend public key (not a valid secp256k1 point)." }
@@ -429,7 +433,7 @@ object BitcoinCryptoEngine {
 
         val scriptElts: List<ScriptElt> = listOf(
             OP_IF,
-            OP_SHA256,
+            hashOp,
             OP_PUSHDATA(hashBytes),
             OP_EQUALVERIFY,
             OP_PUSHDATA(spendPub.value),
@@ -470,22 +474,30 @@ object BitcoinCryptoEngine {
         val cleanHex = NativeMintlayerCryptoEngine.stripSingleHexPrefix(witnessScriptHex)
         if (cleanHex.isEmpty() || cleanHex.length % 2 != 0) return null
         val bytes = runCatching { NativeMintlayerCryptoEngine.hexToBytes(cleanHex) }.getOrNull() ?: return null
-        // Minimum length: 72 bytes prefix + 1 byte CSV (OP_1..OP_16) + 38 bytes suffix = 111 bytes
-        if (bytes.size < 111) return null
-        if (bytes[0] != 0x63.toByte() || // OP_IF
-            bytes[1] != 0xa8.toByte() || // OP_SHA256
-            bytes[2] != 0x20.toByte() || // PUSH 32
-            bytes[35] != 0x88.toByte() || // OP_EQUALVERIFY
-            bytes[36] != 0x21.toByte() || // PUSH 33
-            bytes[70] != 0xac.toByte() || // OP_CHECKSIG
-            bytes[71] != 0x67.toByte()    // OP_ELSE
+        // Supports both canonical Mintlayer-compatible OP_HASH160 (20-byte hash, min 99 bytes)
+        // and legacy OP_SHA256 (32-byte hash, min 111 bytes).
+        if (bytes.size < 99) return null
+        if (bytes[0] != 0x63.toByte()) return null // OP_IF
+        val hashLen: Int = when {
+            bytes[1] == 0xa9.toByte() && bytes[2] == 0x14.toByte() -> 20 // OP_HASH160 + PUSH 20
+            bytes[1] == 0xa8.toByte() && bytes[2] == 0x20.toByte() -> 32 // OP_SHA256 + PUSH 32
+            else -> return null
+        }
+        val hashEnd = 3 + hashLen
+        val prefixLen = hashEnd + 37 // OP_EQUALVERIFY(1) + PUSH33(1) + pub(33) + OP_CHECKSIG(1) + OP_ELSE(1)
+        if (bytes.size < prefixLen + 1 + 38) return null
+        if (bytes[hashEnd] != 0x88.toByte() || // OP_EQUALVERIFY
+            bytes[hashEnd + 1] != 0x21.toByte() || // PUSH 33
+            bytes[hashEnd + 35] != 0xac.toByte() || // OP_CHECKSIG
+            bytes[hashEnd + 36] != 0x67.toByte()    // OP_ELSE
         ) {
             return null
         }
-        val spendPrefix = bytes[37]
+        val spendPubStart = hashEnd + 2
+        val spendPrefix = bytes[spendPubStart]
         if (spendPrefix != 0x02.toByte() && spendPrefix != 0x03.toByte()) return null
 
-        var pos = 72
+        var pos = prefixLen
         val csvOp = bytes[pos].toInt() and 0xFF
         val csvBlocks: Int
         if (csvOp in 0x51..0x60) {
@@ -526,12 +538,12 @@ object BitcoinCryptoEngine {
         val refundPrefix = bytes[pos + 3]
         if (refundPrefix != 0x02.toByte() && refundPrefix != 0x03.toByte()) return null
 
-        val spendPubBytes = bytes.copyOfRange(37, 70)
+        val spendPubBytes = bytes.copyOfRange(spendPubStart, spendPubStart + 33)
         val refundPubBytes = bytes.copyOfRange(pos + 3, pos + 36)
         val spendPub = runCatching { PublicKey.parse(spendPubBytes) }.getOrNull()?.takeIf { it.isValid() } ?: return null
         val refundPub = runCatching { PublicKey.parse(refundPubBytes) }.getOrNull()?.takeIf { it.isValid() } ?: return null
 
-        val secretHashHex = bytes.copyOfRange(3, 35).byteVector().toHex()
+        val secretHashHex = bytes.copyOfRange(3, hashEnd).byteVector().toHex()
         return ParsedBtcHtlcScript(
             secretHashHex = secretHashHex,
             spendPubKeyHex = spendPub.value.toHex(),
@@ -686,12 +698,9 @@ object BitcoinCryptoEngine {
             val parsedHtlc = requireNotNull(parseHtlcWitnessScript(cleanScriptHex)) {
                 "Malformed or unsupported Bitcoin P2WSH HTLC witness script; refusing to sign or reveal secret preimage."
             }
-            val computedHashHex = MessageDigest.getInstance("SHA-256")
-                .digest(rawPreimage)
-                .byteVector()
-                .toHex()
-            require(computedHashHex.equals(parsedHtlc.secretHashHex, ignoreCase = true)) {
-                "Secret preimage SHA-256 hash does not match the HTLC witness script hash lock."
+            val hashMatches = MintlayerHtlcSwapEngine.preimageMatchesSecretHash(rawPreimage, parsedHtlc.secretHashHex)
+            require(hashMatches) {
+                "Secret preimage hash does not match the HTLC witness script hash lock."
             }
 
             val seed = MnemonicCode.toSeed(mnemonic.trim(), passphrase?.takeIf { it.isNotEmpty() }.orEmpty())

@@ -507,4 +507,68 @@ class VisualThemeStudioRobolectricTest {
             }
         }
     }
+
+    @Test
+    fun allFiftyThemesAndBitcoinButtonPassWcagContrastSweep() {
+        fun linearChannel(c: Float): Double =
+            if (c <= 0.03928f) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
+
+        fun relativeLuminance(color: Color): Double =
+            0.2126 * linearChannel(color.red) +
+                0.7152 * linearChannel(color.green) +
+                0.0722 * linearChannel(color.blue)
+
+        fun contrastRatio(fg: Color, bg: Color): Double {
+            val l1 = relativeLuminance(fg)
+            val l2 = relativeLuminance(bg)
+            return (maxOf(l1, l2) + 0.05) / (minOf(l1, l2) + 0.05)
+        }
+
+        val failures = mutableListOf<String>()
+        fun check(label: String, fg: Color, bg: Color, minRatio: Double = 4.5) {
+            val ratio = contrastRatio(fg, bg)
+            if (ratio < minRatio) {
+                failures.add("$label contrast=${String.format(java.util.Locale.US, "%.2f", ratio)}:1 (< ${minRatio}:1)")
+            }
+        }
+
+        // P1-16: Bitcoin orange card CTA ink contrast on #F7931A (WCAG AAA >= 7.0:1; #0A0A0F achieves 8.60:1)
+        check("BitcoinOnOrangeInk on #F7931A", com.example.ui.theme.BitcoinOnOrangeInk, Color(0xFFF7931A), 7.0)
+
+        // Sweep all 50 themes (including both OS Dark and OS Light for SYSTEM_AUTO)
+        val cases = buildList {
+            AppVisualTheme.entries.forEach { theme ->
+                if (theme.followsSystemDarkLight) {
+                    add("${theme.name}(Dark)" to theme.palette(isSystemDark = true))
+                    add("${theme.name}(Light)" to theme.palette(isSystemDark = false))
+                } else {
+                    add(theme.name to theme.palette(isSystemDark = !theme.isLight))
+                }
+            }
+        }
+
+        cases.forEach { (label, p) ->
+            val isChromo = label.startsWith("CHROMO_")
+            check("$label textPrimary/bg", p.textPrimary, p.background)
+            check("$label textPrimary/surface", p.textPrimary, p.surface)
+            check("$label textPrimary/surfaceElevated", p.textPrimary, p.surfaceElevated)
+            check("$label textSecondary/bg", p.textSecondary, p.background)
+            check("$label textSecondary/surface", p.textSecondary, p.surface)
+            check("$label onPrimary/primary", p.onPrimaryAccent, p.primaryAccent)
+            check("$label onPositive/positive", p.onPositiveGreen, p.positiveGreen)
+            check("$label onWarning/warning", p.onWarningGold, p.warningGold)
+            if (!isChromo) {
+                check("$label primary/surface", p.primaryAccent, p.surface)
+                check("$label positive/surface", p.positiveGreen, p.surface)
+                check("$label warning/surface", p.warningGold, p.surface)
+                check("$label negative/surface", p.negativeRed, p.surface)
+                check("$label purple/surface", p.purpleAccent, p.surface)
+            }
+        }
+
+        assertTrue(
+            "WCAG 2.1 contrast failures detected:\n${failures.joinToString("\n")}",
+            failures.isEmpty()
+        )
+    }
 }

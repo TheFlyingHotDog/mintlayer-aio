@@ -28,18 +28,25 @@ enum class HtlcSwapActionKind(val title: String, val shortBadge: String) {
 
 data class HtlcSecretPair(
     val secretPreimageHex: String, // 32-byte (64-char) cryptographic preimage — keep private until claiming
-    val sha256HashHex: String      // 32-byte (64-char) SHA-256 secret hash embedded in Mintlayer & Bitcoin HTLCs
+    val sha256HashHex: String      // Canonical 20-byte (40-char) HASH160 = RIPEMD160(SHA256(secret)) matching Mintlayer Output::Htlc & Bitcoin OP_HASH160
 ) {
+    val hash160HashHex: String get() = sha256HashHex
+
     /**
-     * Standard Bitcoin P2WSH HTLC script descriptor matching the same SHA-256 preimage hash so
-     * counterparties can verify the exact symmetric secret hash on Bitcoin Mainnet.
+     * Standard Bitcoin P2WSH HTLC script descriptor matching the same HASH160 preimage hash so
+     * counterparties can verify the exact symmetric secret hash across Mintlayer & Bitcoin Mainnet.
      */
     fun bitcoinHtlcScriptTemplate(btcCsvBlocks: Int = MintlayerHtlcSwapEngine.DEFAULT_BTC_HTLC_CSV_BLOCKS): String =
-        "OP_IF OP_SHA256 $sha256HashHex OP_EQUALVERIFY <taker_btc_pubkey> OP_CHECKSIG " +
-            "OP_ELSE $btcCsvBlocks OP_CHECKSEQUENCEVERIFY OP_DROP <maker_btc_pubkey> OP_CHECKSIG OP_ENDIF"
+        if (sha256HashHex.length == 40) {
+            "OP_IF OP_HASH160 $sha256HashHex OP_EQUALVERIFY <taker_btc_pubkey> OP_CHECKSIG " +
+                "OP_ELSE $btcCsvBlocks OP_CHECKSEQUENCEVERIFY OP_DROP <maker_btc_pubkey> OP_CHECKSIG OP_ENDIF"
+        } else {
+            "OP_IF OP_SHA256 $sha256HashHex OP_EQUALVERIFY <taker_btc_pubkey> OP_CHECKSIG " +
+                "OP_ELSE $btcCsvBlocks OP_CHECKSEQUENCEVERIFY OP_DROP <maker_btc_pubkey> OP_CHECKSIG OP_ENDIF"
+        }
 
     override fun toString(): String =
-        "HtlcSecretPair(secretPreimageHex=<REDACTED>, sha256HashHex=$sha256HashHex)"
+        "HtlcSecretPair(secretPreimageHex=<REDACTED>, hash160HashHex=$sha256HashHex)"
 }
 
 data class PreparedHtlcTransactionPlan(
@@ -116,7 +123,7 @@ class MintlayerHtlcSwapEngine(
     ): Result<PreparedHtlcTransactionPlan> = withContext(Dispatchers.IO) {
         val cleanHash = NativeMintlayerCryptoEngine.stripSingleHexPrefix(secretHashHex).lowercase(Locale.US)
         if (!isValidSecretHashHex(cleanHash)) {
-            return@withContext Result.failure(IllegalArgumentException("HTLC secret hash must be a 64-character (32-byte) SHA-256 hex digest."))
+            return@withContext Result.failure(IllegalArgumentException("HTLC secret hash must be a 40-character (20-byte) HASH160 hex digest."))
         }
         val cleanTokenId = tokenId?.trim()?.takeIf { it.isNotEmpty() }
         if (cleanTokenId != null) {
@@ -235,16 +242,33 @@ class MintlayerHtlcSwapEngine(
             if (coinSum >= mlNeededForLock + feeAtoms) break
         }
 
+        var omitMlChange = false
         if (coinSum < mlNeededForLock + feeAtoms) {
-            return@withContext Result.failure(
-                IllegalStateException(
-                    "Insufficient spendable ML for HTLC lock + fee. Need ${formatMl(mlNeededForLock + feeAtoms)} ML, available ${formatMl(coinSum)} ML."
+            val inputs = selectedTokens + selectedCoins
+            val sweepOutputs = buildList {
+                add(htlcOut)
+                if (tokenChange > BigInteger.ZERO && !isNativeMl) {
+                    add(TransferOutputSpec.TokenTransfer(changeAddr, cleanTokenId!!, tokenChange))
+                }
+            }
+            val sweepBytes = runCatching {
+                cryptoEngine.estimateTransferSizeBytes(inputs, sweepOutputs)
+            }.getOrDefault(280L + inputs.size * 115L + sweepOutputs.size * 64L)
+            val sweepFee = MintlayerTransactionBuilder.computeFeeAtoms(sweepBytes, feeRate)
+            if (coinSum < mlNeededForLock + sweepFee) {
+                return@withContext Result.failure(
+                    IllegalStateException(
+                        "Insufficient spendable ML for HTLC lock + fee. Need ${formatMl(mlNeededForLock + sweepFee)} ML, available ${formatMl(coinSum)} ML."
+                    )
                 )
-            )
+            }
+            estBytes = sweepBytes
+            feeAtoms = coinSum - mlNeededForLock
+            omitMlChange = true
         }
 
         val finalInputs = selectedTokens + selectedCoins
-        val mlChange = (coinSum - mlNeededForLock - feeAtoms).max(BigInteger.ZERO)
+        val mlChange = if (omitMlChange) BigInteger.ZERO else (coinSum - mlNeededForLock - feeAtoms).max(BigInteger.ZERO)
         val finalOutputs = buildList {
             add(htlcOut)
             if (tokenChange > BigInteger.ZERO && !isNativeMl) {
@@ -800,7 +824,7 @@ class MintlayerHtlcSwapEngine(
             return try {
                 SecureRandom().nextBytes(preimage)
                 val preimageHex = bytesToHex(preimage)
-                val hashHex = sha256Hex(preimage)
+                val hashHex = hash160Hex(preimage)
                 HtlcSecretPair(secretPreimageHex = preimageHex, sha256HashHex = hashHex)
             } finally {
                 preimage.fill(0)
@@ -866,7 +890,12 @@ class MintlayerHtlcSwapEngine(
 
         fun isValidSecretHashHex(hex: String): Boolean {
             val clean = NativeMintlayerCryptoEngine.stripSingleHexPrefix(hex).lowercase(Locale.US)
-            return clean.length == 64 && clean.all { it in '0'..'9' || it in 'a'..'f' }
+            return clean.length == 40 && clean.all { it in '0'..'9' || it in 'a'..'f' }
+        }
+
+        fun isValidAnyChainSecretHashHex(hex: String): Boolean {
+            val clean = NativeMintlayerCryptoEngine.stripSingleHexPrefix(hex).lowercase(Locale.US)
+            return (clean.length == 40 || clean.length == 64) && clean.all { it in '0'..'9' || it in 'a'..'f' }
         }
 
         private fun bytesToHex(bytes: ByteArray): String {

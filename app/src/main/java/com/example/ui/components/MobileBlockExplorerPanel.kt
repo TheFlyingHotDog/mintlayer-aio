@@ -72,6 +72,7 @@ import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
+import com.example.ui.theme.OnAccentPrimary
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
@@ -293,7 +294,7 @@ fun MobileBlockExplorerPanel(
                     Button(
                         enabled = classification.isValid && !isSearchingEntity,
                         onClick = { onSubmitLookup(searchInput) },
-                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = ObsidianBackground),
+                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = OnAccentPrimary),
                         modifier = Modifier
                             .defaultMinSize(minHeight = 42.dp)
                             .testTag("explorer_lookup_btn")

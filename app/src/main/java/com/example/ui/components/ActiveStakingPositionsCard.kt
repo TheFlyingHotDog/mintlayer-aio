@@ -57,6 +57,7 @@ import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
+import com.example.ui.theme.OnAccentSecondary
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
@@ -624,7 +625,7 @@ fun ActiveStakingPositionsCard(
                                         if (canTopUp) {
                                             Button(
                                                 onClick = { onStakeTopUp(dlg, pool) },
-                                                colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = ObsidianBackground),
+                                                colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentSecondary),
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .defaultMinSize(minHeight = 46.dp)

@@ -75,8 +75,11 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import com.example.ui.theme.ActiveVisualThemeState
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
+import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.OnAccentPrimary
+import com.example.ui.theme.OnAccentSecondary
+import com.example.ui.theme.OnAccentWarning
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
@@ -670,7 +673,11 @@ fun SimpleConfirmDialog(
     onDismiss: () -> Unit,
     dismissLabel: String = "Cancel",
     accentColor: Color = WhaleGold,
-    confirmContentColor: Color = OnAccentPrimary,
+    confirmContentColor: Color = when (accentColor) {
+        WhaleGold -> OnAccentWarning
+        MintlayerGreen -> OnAccentSecondary
+        else -> OnAccentPrimary
+    },
     secureWindow: Boolean = false,
     confirmTestTag: String = "simple_confirm_dialog_ok_btn"
 ) {

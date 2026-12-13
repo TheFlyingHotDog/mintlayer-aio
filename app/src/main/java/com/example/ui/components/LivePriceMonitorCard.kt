@@ -58,7 +58,7 @@ import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
-import com.example.ui.theme.OnAccentPrimary
+import com.example.ui.theme.OnAccentWarning
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
@@ -423,7 +423,7 @@ private fun QuickPriceAlertDialog(
                         checked = enabled,
                         onCheckedChange = { enabled = it },
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = OnAccentPrimary,
+                            checkedThumbColor = OnAccentWarning,
                             checkedTrackColor = WhaleGold
                         )
                     )
@@ -472,7 +472,7 @@ private fun QuickPriceAlertDialog(
                 },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = WhaleGold,
-                    contentColor = OnAccentPrimary
+                    contentColor = OnAccentWarning
                 )
             ) {
                 Text("Save Alert", fontWeight = FontWeight.Bold)

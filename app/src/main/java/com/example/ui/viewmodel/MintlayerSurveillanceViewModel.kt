@@ -1064,6 +1064,46 @@ class MintlayerSurveillanceViewModel internal constructor(
         return BiometricAuthHelper.canOfferHardwareVaultBinding(getApplication())
     }
 
+    fun canUpgradeActiveAccountToHardwareAuth(expectedAccountId: String? = null): Boolean {
+        return walletVaultManager.canUpgradeActiveAccountToHardwareAuth(
+            context = getApplication(),
+            expectedAccountId = expectedAccountId
+        )
+    }
+
+    fun upgradeActiveAccountToHardwareAuth(
+        unlockedEncryptCipher: Cipher,
+        expectedAccountId: String? = null,
+        unlockedDecryptCipher: Cipher? = null,
+        onResult: (Result<NonCustodialVaultProfile>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            vaultMutationMutex.lock()
+            val res = try {
+                withContext(Dispatchers.Default) {
+                    walletVaultManager.migrateAccountToHardwareAuth(
+                        expectedAccountId = expectedAccountId,
+                        unlockedDecryptCipher = unlockedDecryptCipher,
+                        unlockedEncryptCipher = unlockedEncryptCipher
+                    )
+                }.also { upgradeResult ->
+                    upgradeResult.onSuccess { upgraded ->
+                        _walletAccounts.value = walletVaultManager.listAccounts()
+                        _nonCustodialVaultProfile.value = walletVaultManager.loadProfile()
+                        _nonCustodialStatusMessage.value =
+                            "Upgraded \"${upgraded.walletName}\" to hardware-bound biometric Keystore encryption."
+                    }.onFailure { err ->
+                        _nonCustodialStatusMessage.value =
+                            err.message ?: "Hardware Keystore upgrade failed."
+                    }
+                }
+            } finally {
+                vaultMutationMutex.unlock()
+            }
+            onResult(res)
+        }
+    }
+
     fun deriveBitcoinAccountsWithAuthorization(
         targetAccountId: String? = null,
         unlockedCipher: Cipher? = null,
@@ -1086,6 +1126,13 @@ class MintlayerSurveillanceViewModel internal constructor(
             }
             onResult(res)
         }
+    }
+
+    private val _tradeHubSubTab = MutableStateFlow(0)
+    val tradeHubSubTab: StateFlow<Int> = _tradeHubSubTab.asStateFlow()
+
+    fun setTradeHubSubTab(tab: Int) {
+        _tradeHubSubTab.value = tab.coerceIn(0, 2)
     }
 
     fun setStakeHubSubTab(tab: Int) {
@@ -1410,6 +1457,17 @@ class MintlayerSurveillanceViewModel internal constructor(
                 onResult(Result.failure(IllegalStateException("No legacy Pool Payouts vault found to import.")))
                 return@launchSingleFlightTx
             }
+            val effectiveRequireHw = requireHardwareUserAuth || (unlockedEncryptCipher != null)
+            if (legacyProfile.hardwareAuthBound && (!effectiveRequireHw || unlockedEncryptCipher == null)) {
+                val err = SecurityException(
+                    "Refusing to migrate hardware-protected legacy Pool Payouts wallet without hardware biometric encryption confirmation."
+                )
+                _poolPayoutsDestinationState.value = _poolPayoutsDestinationState.value.copy(
+                    statusMessage = "Legacy import failed: ${err.message}"
+                )
+                onResult(Result.failure(err))
+                return@launchSingleFlightTx
+            }
             val res = withContext(Dispatchers.Default) {
                 val migrated = poolPayoutsVaultManager.withDecryptedSecret(unlockedCipher = unlockedCipher) { mnemonic, passphrase ->
                     val hadMainWallet = walletVaultManager.hasVault()
@@ -1419,7 +1477,7 @@ class MintlayerSurveillanceViewModel internal constructor(
                         walletName = "Pool Payouts (Imported)",
                         backupVerified = legacyProfile.backupVerified,
                         switchToNewAccount = !hadMainWallet,
-                        requireHardwareUserAuth = requireHardwareUserAuth || (unlockedEncryptCipher != null),
+                        requireHardwareUserAuth = effectiveRequireHw,
                         unlockedEncryptCipher = unlockedEncryptCipher
                     ).getOrThrow()
                 }
@@ -1439,7 +1497,8 @@ class MintlayerSurveillanceViewModel internal constructor(
                 poolPayoutsSyncJob = null
                 _poolPayoutsWalletState.value = PoolOperatorRoleWalletUiState(role = PoolOperatorWalletRole.PAYOUTS)
                 _walletAccounts.value = walletVaultManager.listAccounts()
-                if (_nonCustodialVaultProfile.value == null) {
+                val currentActive = _nonCustodialVaultProfile.value
+                if (currentActive == null || currentActive.accountId == importedProfile.accountId) {
                     _nonCustodialVaultProfile.value = walletVaultManager.loadProfile()
                     syncNonCustodialWalletNow()
                 }
@@ -2840,6 +2899,14 @@ class MintlayerSurveillanceViewModel internal constructor(
                 BackgroundAlertScheduler.syncSchedule(getApplication())
                 syncNonCustodialWalletNow()
             } else {
+                com.example.widget.MintlayerAioWidgetProvider.updateSnapshotAndBroadcast(
+                    context = getApplication(),
+                    walletLiquidMl = 0.0,
+                    walletStakedMl = 0.0,
+                    walletUnbondingMl = 0.0,
+                    walletPendingRewardsMl = 0.0,
+                    stakingActive = false
+                )
                 BackgroundAlertScheduler.syncSchedule(getApplication())
                 _nonCustodialStatusMessage.value = null
             }
@@ -3183,15 +3250,26 @@ class MintlayerSurveillanceViewModel internal constructor(
                     }
 
                     if (mlHistoryDeferred != null || btcSnap != null) {
-                        val mlMergedHistory = mlHistoryDeferred?.await()
-                            ?: _nonCustodialTxHistory.value.filter { !it.isBitcoinTx }
+                        val fetchedMlHistory = mlHistoryDeferred?.await()
+                        // P2-10: Re-read latest pending mempool broadcasts AFTER async awaits so any
+                        // ML or BTC transaction broadcast concurrently while sync was in-flight is never dropped.
+                        val latestHistorySnapshot = _nonCustodialTxHistory.value
+                        val latestPending = latestHistorySnapshot.filter { it.isPendingMempool }
+                        val mlMergedHistory = if (fetchedMlHistory != null) {
+                            WalletTransactionHistoryEngine.mergeAndSortRecords(
+                                primary = fetchedMlHistory,
+                                secondary = latestPending.filter { !it.isBitcoinTx }
+                            )
+                        } else {
+                            latestHistorySnapshot.filter { !it.isBitcoinTx }
+                        }
                         // F6.1 & F6.2: When btcSnap == null or btcSnap.isPartialFallback, preserve existing BTC
                         // history in _nonCustodialTxHistory (do NOT read _bitcoinSnapshot.value?.transactions
                         // which is empty on cold-start cache load).
                         // When btcSnap != null && !btcSnap.isPartialFallback, prune any pending BTC tx whose txId
                         // is in btcSnap.transactions or whose inputs overlap an outpoint spent by btcSnap.transactions.
                         val btcHistory = if (btcSnap == null || btcSnap.isPartialFallback) {
-                            _nonCustodialTxHistory.value.filter { it.isBitcoinTx }
+                            latestHistorySnapshot.filter { it.isBitcoinTx }
                         } else {
                             val chainTxIdsLower = btcSnap.transactions.mapTo(HashSet(btcSnap.transactions.size)) {
                                 it.txId.trim().lowercase(Locale.US)
@@ -3205,7 +3283,7 @@ class MintlayerSurveillanceViewModel internal constructor(
                                     }
                                 }
                             }
-                            val survivingPendingBtc = existingPending.filter { pending ->
+                            val survivingPendingBtc = latestPending.filter { pending ->
                                 if (!pending.isBitcoinTx) return@filter false
                                 val pendingIdLower = pending.txId.trim().lowercase(Locale.US)
                                 if (pendingIdLower in chainTxIdsLower) return@filter false
@@ -3499,6 +3577,14 @@ class MintlayerSurveillanceViewModel internal constructor(
                 }
             }
             BackgroundAlertScheduler.syncSchedule(getApplication())
+            com.example.widget.MintlayerAioWidgetProvider.updateSnapshotAndBroadcast(
+                context = getApplication(),
+                walletLiquidMl = 0.0,
+                walletStakedMl = 0.0,
+                walletUnbondingMl = 0.0,
+                walletPendingRewardsMl = 0.0,
+                stakingActive = false
+            )
             _nonCustodialVaultProfile.value = null
             _walletAccounts.value = emptyList()
             _nonCustodialSnapshot.value = null
@@ -3698,10 +3784,13 @@ class MintlayerSurveillanceViewModel internal constructor(
                     .ifBlank { NonCustodialVaultProfile.DEFAULT_VAULT_ACCOUNT_ID }
                 val replacedLower = (outcome.replacedTxId ?: plan.replacedTxId)?.trim()?.lowercase(Locale.US).orEmpty()
 
-                // Adjust snapshot UTXOs/delta cleanly without double-deducting origInputs that were already spent:
+                // P2-9: Adjust snapshot UTXOs, transactions, and unconfirmedDeltaSats cleanly without
+                // double-deducting extra inputs + extraFeeSats, and replace replacedLower in transactions:
                 // 1) Remove any unconfirmed change UTXO belonging to replacedLower (now invalidated).
-                // 2) Apply applyPendingSpentBtcFilter so ONLY newly added inputs (still in spendableUtxos) are evicted & deducted.
-                // 3) If replacedLower was already reflected in snapshot.transactions (Esplora-synced), deduct only extra fee delta.
+                // 2) Apply applyPendingSpentBtcFilter to evict newly added inputs from spendableUtxos.
+                // 3) When replacedLower was already reflected in current.transactions, the exact net
+                //    balance impact of replacing it is ONLY -(plan.feeSats - plan.originalFeeSats)
+                //    (extra input sats minus increased change sats equals extraFeeSats identically).
                 _bitcoinSnapshot.value?.let { current ->
                     val replacedInSnapshotTxs = replacedLower.isNotBlank() &&
                         current.transactions.any { it.txId.trim().lowercase(Locale.US) == replacedLower }
@@ -3715,16 +3804,19 @@ class MintlayerSurveillanceViewModel internal constructor(
                         current
                     }
                     val afterNewInputs = applyPendingSpentBtcFilter(cleanAccountId, withoutReplacedUtxos)
-                    val extraFeeSats = if (replacedInSnapshotTxs) {
-                        (plan.feeSats - plan.originalFeeSats).coerceAtLeast(0L)
+                    val extraFeeSats = (plan.feeSats - plan.originalFeeSats).coerceAtLeast(0L)
+                    val updatedUnconfirmedDelta = if (replacedInSnapshotTxs) {
+                        current.unconfirmedDeltaSats - extraFeeSats
                     } else {
-                        0L
+                        afterNewInputs.unconfirmedDeltaSats
                     }
-                    _bitcoinSnapshot.value = if (extraFeeSats > 0L) {
-                        afterNewInputs.copy(unconfirmedDeltaSats = afterNewInputs.unconfirmedDeltaSats - extraFeeSats)
-                    } else {
-                        afterNewInputs
+                    val updatedSnapTxs = listOf(outcome.optimisticRecord) + current.transactions.filterNot {
+                        replacedLower.isNotBlank() && it.txId.trim().lowercase(Locale.US) == replacedLower
                     }
+                    _bitcoinSnapshot.value = afterNewInputs.copy(
+                        unconfirmedDeltaSats = updatedUnconfirmedDelta,
+                        transactions = updatedSnapTxs
+                    )
                 }
 
                 val remainingHistory = if (replacedLower.isNotBlank()) {
@@ -4669,6 +4761,14 @@ class MintlayerSurveillanceViewModel internal constructor(
                     }
                 }
             }.onFailure { err ->
+                if (plan.direction == BridgeDirection.MINTLAYER_TO_EVM && err is java.io.IOException) {
+                    val cleanAcct = plan.accountId.trim().ifBlank {
+                        walletVaultManager.getActiveAccountId().orEmpty()
+                    }.ifBlank { NonCustodialVaultProfile.DEFAULT_VAULT_ACCOUNT_ID }
+                    _nonCustodialSnapshot.value?.let { current ->
+                        _nonCustodialSnapshot.value = applyPendingSpentMlFilter(cleanAcct, current, reconcileWithChain = false)
+                    }
+                }
                 refreshTrackedBridgeTransfersFromStore()
                 _nonCustodialStatusMessage.value = err.message ?: "EVM Bridge submission failed."
                 onResult(Result.failure(err))
@@ -4677,8 +4777,14 @@ class MintlayerSurveillanceViewModel internal constructor(
     }
 
     fun refreshBridgeTransferStatus(requestUuid: String) {
+        val cleanUuid = requestUuid.trim()
+        if (cleanUuid.startsWith("pre_submit_", ignoreCase = true)) {
+            _nonCustodialStatusMessage.value =
+                "Local pre-submit recovery record cannot be queried by UUID. Verify the Mintlayer source txId on explorer before retrying."
+            return
+        }
         viewModelScope.launch {
-            bridgeApiClient.fetchBridgeRequestStatus(requestUuid).onSuccess { updated ->
+            bridgeApiClient.fetchBridgeRequestStatus(cleanUuid).onSuccess { updated ->
                 bridgeTransferPersistenceStore.updateFromStatus(updated)
                     .onSuccess { persisted ->
                         _trackedBridgeTransfers.value = persisted
@@ -4688,7 +4794,7 @@ class MintlayerSurveillanceViewModel internal constructor(
                         _bridgeRecoveryStorageError.value = persistErr.message
                             ?: "Unable to persist refreshed bridge transfer status."
                         _trackedBridgeTransfers.value = _trackedBridgeTransfers.value.map { existing ->
-                            if (existing.requestUuid == requestUuid) {
+                            if (existing.requestUuid == cleanUuid) {
                                 existing.copy(
                                     stage = updated.stage,
                                     rawApiState = updated.rawApiState,
@@ -4700,6 +4806,9 @@ class MintlayerSurveillanceViewModel internal constructor(
                             } else existing
                         }
                     }
+            }.onFailure { err ->
+                _nonCustodialStatusMessage.value =
+                    "Bridge status refresh failed: ${err.message ?: "network unavailable"}"
             }
         }
     }
@@ -5173,7 +5282,7 @@ class MintlayerSurveillanceViewModel internal constructor(
                                 val targetAddr = prefs.primaryWalletAddress.ifBlank {
                                     trackedWallets.value.firstOrNull()?.address
                                         ?: _focusedWalletAddress.value
-                                }
+                                }.ifBlank { "ML/USD Spot" }
                                 val alert = SurveillanceAlert(
                                     id = "price_target_high_${now / 60_000L}",
                                     timestamp = now,
@@ -5187,7 +5296,7 @@ class MintlayerSurveillanceViewModel internal constructor(
                                     isWithdrawal = false,
                                     isSavedWallet = true,
                                     isSearchedWallet = true,
-                                    transactionType = AlertTransactionType.BUYING_COINS
+                                    transactionType = AlertTransactionType.PRICE_TARGET
                                 )
                                 repository.emitCustomAlert(alert)
                             }
@@ -5201,7 +5310,7 @@ class MintlayerSurveillanceViewModel internal constructor(
                                 val targetAddr = prefs.primaryWalletAddress.ifBlank {
                                     trackedWallets.value.firstOrNull()?.address
                                         ?: _focusedWalletAddress.value
-                                }
+                                }.ifBlank { "ML/USD Spot" }
                                 val alert = SurveillanceAlert(
                                     id = "price_target_low_${now / 60_000L}",
                                     timestamp = now,
@@ -5215,7 +5324,7 @@ class MintlayerSurveillanceViewModel internal constructor(
                                     isWithdrawal = false,
                                     isSavedWallet = true,
                                     isSearchedWallet = true,
-                                    transactionType = AlertTransactionType.SELLING_COINS
+                                    transactionType = AlertTransactionType.PRICE_TARGET
                                 )
                                 repository.emitCustomAlert(alert)
                             }
@@ -5290,7 +5399,9 @@ class MintlayerSurveillanceViewModel internal constructor(
                 val savedWallet = trackedWallets.value.firstOrNull {
                     it.address.equals(alert.walletAddress, ignoreCase = true)
                 }
-                val isWalletMuted = savedWallet != null && !savedWallet.alertOnWithdrawal && !savedWallet.alertOnTrade
+                val isGlobalMarketAlert = alert.transactionType == AlertTransactionType.PRICE_TARGET ||
+                    alert.transactionType == AlertTransactionType.NEW_EXCHANGE_LISTING
+                val isWalletMuted = !isGlobalMarketAlert && savedWallet != null && !savedWallet.alertOnWithdrawal && !savedWallet.alertOnTrade
                 if (!isWalletMuted) {
                     val posted = if (recentPostedAlertIds.contains(alert.id)) false else MintlayerNotificationHelper.postPhoneNotificationForAlert(
                         context = getApplication(),

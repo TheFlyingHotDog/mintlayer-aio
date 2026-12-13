@@ -273,7 +273,8 @@ class MintlayerDexTransactionBuilder(
         if (liveJson?.optBoolean("is_frozen", false) == true) {
             return@withContext Result.failure(IllegalStateException("This order is frozen on-chain and cannot be filled."))
         }
-        val parsed = parseOrderStateFromJsonOrFallback(liveJson, order)
+        val inclusionHeight = resolveInclusionHeight(snapshot)
+        val parsed = parseOrderStateFromJsonOrFallback(liveJson, order, inclusionHeight)
             .getOrElse { return@withContext Result.failure(it) }
 
         if (parsed.orderInfo.askBalanceAtoms <= BigInteger.ZERO || parsed.orderInfo.giveBalanceAtoms <= BigInteger.ZERO) {
@@ -302,7 +303,6 @@ class MintlayerDexTransactionBuilder(
         val feeRate = feeRateOverrideAtomsPerKb
             ?: apiClient?.fetchFeeRateAtomsPerKb(1)
             ?: DEFAULT_FEE_RATE_ATOMS_PER_KB
-        val inclusionHeight = resolveInclusionHeight(snapshot)
         val changeAddr = snapshot.nextUnusedChangeAddress.ifBlank { snapshot.primaryReceiveAddress }
 
         // Select taker's ask-currency UTXOs to pay `fillAmountInAskAtoms`
@@ -465,7 +465,8 @@ class MintlayerDexTransactionBuilder(
         } else {
             null
         }
-        val parsed = parseOwnOrderStateFromJsonOrFallback(liveJson, ownOrder)
+        val inclusionHeight = resolveInclusionHeight(snapshot)
+        val parsed = parseOwnOrderStateFromJsonOrFallback(liveJson, ownOrder, inclusionHeight)
             .getOrElse { return@withContext Result.failure(it) }
 
         val ownerDerived = snapshot.derivedAddresses.firstOrNull {
@@ -477,7 +478,6 @@ class MintlayerDexTransactionBuilder(
         val feeRate = feeRateOverrideAtomsPerKb
             ?: apiClient?.fetchFeeRateAtomsPerKb(1)
             ?: DEFAULT_FEE_RATE_ATOMS_PER_KB
-        val inclusionHeight = resolveInclusionHeight(snapshot)
         val changeAddr = snapshot.nextUnusedChangeAddress.ifBlank { snapshot.primaryReceiveAddress }
 
         val concludeInputSpec = OrderActionInputSpec.ConcludeOrder(
@@ -895,7 +895,8 @@ class MintlayerDexTransactionBuilder(
 
     private suspend fun parseOrderStateFromJsonOrFallback(
         liveJson: JSONObject?,
-        fallback: AtomicSwapOrder
+        fallback: AtomicSwapOrder,
+        inclusionHeight: Long = 810_001L
     ): Result<ResolvedOrderState> {
         if (liveJson != null) {
             val giveCurr = liveJson.optJSONObject("give_currency")
@@ -923,10 +924,17 @@ class MintlayerDexTransactionBuilder(
             val initGiven = parseAtoms(liveJson.optJSONObject("initially_given"), liveJson.opt("initially_given"), giveDec)
             val askBal = parseAtoms(liveJson.optJSONObject("ask_balance"), liveJson.opt("ask_balance"), askDec)
             val giveBal = parseAtoms(liveJson.optJSONObject("give_balance"), liveJson.opt("give_balance"), giveDec)
+            // Mintlayer Core OrdersVersion::V1 (activated at Mainnet block 411,800) uses nonceless
+            // TxInput::OrderAccountCommand, so API v2 /order/{id} omits nonce or returns null.
+            // Default missing/null nonce to 0L for V1 heights; only require numeric nonce pre-V1.
             val nonce = extractLiveNonceOrNull(liveJson)
-                ?: return Result.failure(
-                    IllegalStateException("Live order response is missing a valid on-chain nonce; refusing to sign FillOrder.")
-                )
+                ?: if (inclusionHeight >= ORDERS_V1_MAINNET_ACTIVATION_HEIGHT) {
+                    0L
+                } else {
+                    return Result.failure(
+                        IllegalStateException("Live order response is missing a valid on-chain nonce; refusing to sign FillOrder.")
+                    )
+                }
             val conclude = liveJson.optString("conclude_destination", fallback.makerWallet).ifBlank { fallback.makerWallet }
 
             return Result.success(
@@ -978,7 +986,8 @@ class MintlayerDexTransactionBuilder(
 
     private suspend fun parseOwnOrderStateFromJsonOrFallback(
         liveJson: JSONObject?,
-        ownOrder: WalletDexLockedOrder
+        ownOrder: WalletDexLockedOrder,
+        inclusionHeight: Long = 810_001L
     ): Result<ResolvedOrderState> {
         if (liveJson != null) {
             val giveCurr = liveJson.optJSONObject("give_currency")
@@ -1014,9 +1023,13 @@ class MintlayerDexTransactionBuilder(
                 ownOrder.remainingGiveAtoms
             }
             val nonce = extractLiveNonceOrNull(liveJson)
-                ?: return Result.failure(
-                    IllegalStateException("Live order response is missing a valid on-chain nonce; refusing to sign ConcludeOrder.")
-                )
+                ?: if (inclusionHeight >= ORDERS_V1_MAINNET_ACTIVATION_HEIGHT) {
+                    0L
+                } else {
+                    return Result.failure(
+                        IllegalStateException("Live order response is missing a valid on-chain nonce; refusing to sign ConcludeOrder.")
+                    )
+                }
             val conclude = liveJson.optString("conclude_destination", ownOrder.concludeDestination)
                 .ifBlank { ownOrder.concludeDestination }
 
@@ -1089,6 +1102,7 @@ class MintlayerDexTransactionBuilder(
     }
 
     companion object {
+        const val ORDERS_V1_MAINNET_ACTIVATION_HEIGHT = 411_800L
         private val DEFAULT_FEE_RATE_ATOMS_PER_KB = BigInteger("100000000000")
 
         fun computeExchangeRateLabel(

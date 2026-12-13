@@ -197,6 +197,7 @@ class BitcoinEsploraClient(
 
     override suspend fun fetchAddressUtxosResult(address: String): Result<List<EsploraUtxoItem>> = withContext(Dispatchers.IO) {
         val cleanAddress = address.trim()
+        if (cleanAddress.isBlank()) return@withContext Result.success(emptyList())
         val body = getTextWithFallbackSegments("address", cleanAddress, "utxo")
             ?: return@withContext Result.failure(IOException("Bitcoin Esplora failed to fetch UTXOs for $cleanAddress"))
         try {

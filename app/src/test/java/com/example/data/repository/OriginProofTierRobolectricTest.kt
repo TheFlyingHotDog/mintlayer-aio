@@ -93,7 +93,7 @@ class OriginProofTierRobolectricTest {
         )
 
         val deltaFill = repository.radarLiveFills.value.firstOrNull {
-            it.id == "evm_pool_fill_${pairAddr.lowercase()}_18_11"
+            it.id.startsWith("evm_pool_fill_${pairAddr.lowercase()}_18_11_")
         }
         assertNotNull("Expected delta cross-chain fill in radarLiveFills", deltaFill)
         assertEquals("CROSS_CHAIN_BRIDGE", deltaFill?.originProofTier)

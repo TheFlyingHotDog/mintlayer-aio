@@ -329,7 +329,8 @@ class WalletVaultManager internal constructor(
         switchToNewAccount: Boolean = true,
         replaceExistingVault: Boolean = false,
         requireHardwareUserAuth: Boolean = false,
-        unlockedEncryptCipher: Cipher? = null
+        unlockedEncryptCipher: Cipher? = null,
+        allowHardwareAuthDowngrade: Boolean = false
     ): Result<NonCustodialVaultProfile> = synchronized(vaultLock) {
         val effectiveRequireHardwareAuth = requireHardwareUserAuth || (unlockedEncryptCipher != null)
         val validation = Bip39MnemonicEngine.validateMnemonic(rawMnemonic)
@@ -377,6 +378,14 @@ class WalletVaultManager internal constructor(
                 val xpubHex = derived.accountPubKeyBlob.toHexStringLower()
                 val matchingExisting = existingAccounts.firstOrNull {
                     it.profile.accountPubKeyHex.equals(xpubHex, ignoreCase = true)
+                }
+                if (!allowHardwareAuthDowngrade &&
+                    matchingExisting?.hardwareAuthBound == true &&
+                    !effectiveRequireHardwareAuth
+                ) {
+                    throw SecurityException(
+                        "Refusing to downgrade hardware-authenticated wallet account '${matchingExisting.profile.walletName}' to software-accessible storage. Re-authenticate with hardware biometrics to update this vault."
+                    )
                 }
                 val resolvedAccountId = when {
                     replaceExistingVault -> NonCustodialVaultProfile.DEFAULT_VAULT_ACCOUNT_ID

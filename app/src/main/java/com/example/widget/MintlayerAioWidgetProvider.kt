@@ -31,14 +31,22 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONObject
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -125,6 +133,19 @@ object MintlayerAioWidgetStore {
     private const val KEY_UPDATED_AT = "updated_at_ms"
     private const val KEY_EXT_JSON = "extended_telemetry_v2_json"
 
+    private fun Double.safeFinite(default: Double = 0.0): Double =
+        if (isFinite()) this else default
+
+    @Synchronized
+    fun update(
+        context: Context,
+        transform: (MintlayerWidgetSnapshot) -> MintlayerWidgetSnapshot
+    ): MintlayerWidgetSnapshot {
+        val updated = transform(load(context))
+        save(context, updated)
+        return updated
+    }
+
     @Synchronized
     fun load(context: Context): MintlayerWidgetSnapshot {
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -133,43 +154,43 @@ object MintlayerAioWidgetStore {
         }.getOrNull()
 
         return MintlayerWidgetSnapshot(
-            mlPriceUsd = Double.fromBits(sp.getLong(KEY_ML_PRICE, 0.0.toRawBits())),
-            mlChange24hPct = Double.fromBits(sp.getLong(KEY_ML_CHANGE, 0.0.toRawBits())),
-            btcPriceUsd = Double.fromBits(sp.getLong(KEY_BTC_PRICE, 0.0.toRawBits())),
+            mlPriceUsd = Double.fromBits(sp.getLong(KEY_ML_PRICE, 0.0.toRawBits())).safeFinite(),
+            mlChange24hPct = Double.fromBits(sp.getLong(KEY_ML_CHANGE, 0.0.toRawBits())).safeFinite(),
+            btcPriceUsd = Double.fromBits(sp.getLong(KEY_BTC_PRICE, 0.0.toRawBits())).safeFinite(),
             poolOpsLabel = sp.getString(KEY_POOLOPS_LABEL, "").orEmpty(),
             poolOpsStatus = sp.getString(KEY_POOLOPS_STATUS, "").orEmpty(),
             updatedAtMs = sp.getLong(KEY_UPDATED_AT, 0L),
             nodeDaemonReachable = ext?.optBoolean("node_up", false) ?: false,
             walletDaemonReachable = ext?.optBoolean("wallet_up", false) ?: false,
-            syncProgressPct = ext?.optDouble("sync_pct", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
+            syncProgressPct = ext?.optDouble("sync_pct", 0.0)?.safeFinite() ?: 0.0,
             isInitialBlockDownload = ext?.optBoolean("ibd", false) ?: false,
             peerCount = ext?.optInt("peers", 0) ?: 0,
             uptimeSeconds = ext?.optLong("uptime_s", 0L) ?: 0L,
             walletLocked = ext?.optBoolean("w_locked", false) ?: false,
-            walletLiquidMl = ext?.optDouble("w_liq", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
-            walletStakedMl = ext?.optDouble("w_stk", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
-            walletUnbondingMl = ext?.optDouble("w_unb", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
-            walletPendingRewardsMl = ext?.optDouble("w_rew", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
+            walletLiquidMl = ext?.optDouble("w_liq", 0.0)?.safeFinite() ?: 0.0,
+            walletStakedMl = ext?.optDouble("w_stk", 0.0)?.safeFinite() ?: 0.0,
+            walletUnbondingMl = ext?.optDouble("w_unb", 0.0)?.safeFinite() ?: 0.0,
+            walletPendingRewardsMl = ext?.optDouble("w_rew", 0.0)?.safeFinite() ?: 0.0,
             stakingActive = ext?.optBoolean("stk_act", false) ?: false,
             activePoolsOperated = ext?.optInt("act_pools", 0) ?: 0,
             chainHeight = ext?.optLong("height", 0L) ?: 0L,
             targetBlockTimeSec = ext?.optInt("blk_tgt", 120) ?: 120,
-            observedAvgBlockTimeSec = ext?.optDouble("blk_avg", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
+            observedAvgBlockTimeSec = ext?.optDouble("blk_avg", 0.0)?.safeFinite() ?: 0.0,
             lastBlockTimestampMs = ext?.optLong("blk_ts", 0L) ?: 0L,
-            fleetTotalPledgeMl = ext?.optDouble("fl_pl", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
-            fleetTotalDelegatedMl = ext?.optDouble("fl_dlg", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
-            fleetTotalStakeMl = ext?.optDouble("fl_tot", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
+            fleetTotalPledgeMl = ext?.optDouble("fl_pl", 0.0)?.safeFinite() ?: 0.0,
+            fleetTotalDelegatedMl = ext?.optDouble("fl_dlg", 0.0)?.safeFinite() ?: 0.0,
+            fleetTotalStakeMl = ext?.optDouble("fl_tot", 0.0)?.safeFinite() ?: 0.0,
             blocks24h = ext?.optInt("b24", 0) ?: 0,
             blocks7d = ext?.optInt("b7", 0) ?: 0,
             blocks30d = ext?.optInt("b30", 0) ?: 0,
-            estDailyYieldMl = ext?.optDouble("y_day", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
-            estMonthlyYieldMl = ext?.optDouble("y_mo", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
+            estDailyYieldMl = ext?.optDouble("y_day", 0.0)?.safeFinite() ?: 0.0,
+            estMonthlyYieldMl = ext?.optDouble("y_mo", 0.0)?.safeFinite() ?: 0.0,
             harvestEligibleCount = ext?.optInt("h_elig", 0) ?: 0,
             harvestNextBatchCount = ext?.optInt("h_next", 0) ?: 0,
             harvestMaxPerTick = ext?.optInt("h_max", 5) ?: 5,
             harvestCooldownCount = ext?.optInt("h_cd", 0) ?: 0,
             lastHarvestAtMs = ext?.optLong("h_ts", 0L) ?: 0L,
-            totalAutoHarvestedMl = ext?.optDouble("h_tot", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
+            totalAutoHarvestedMl = ext?.optDouble("h_tot", 0.0)?.safeFinite() ?: 0.0,
             walletRpcLastLatencyMs = ext?.optLong("rpc_last", -1L) ?: -1L,
             walletRpcAvgLatencyMs = ext?.optLong("rpc_avg", -1L) ?: -1L,
             walletRpcErrorCount = ext?.optInt("rpc_err", 0) ?: 0,
@@ -181,12 +202,12 @@ object MintlayerAioWidgetStore {
             pcSafetyTier = ext?.optString("sf_tier", "").orEmpty(),
             pcSafetyActivePools = ext?.optInt("sf_act", 0) ?: 0,
             pcSafetyMaxSafePools = ext?.optInt("sf_cap", 0) ?: 0,
-            pcSafetyRamUsedPct = ext?.optDouble("sf_ram", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
-            pcSafetyRamGatePct = ext?.optDouble("sf_gate", 90.0)?.takeIf { !it.isNaN() } ?: 90.0,
+            pcSafetyRamUsedPct = ext?.optDouble("sf_ram", 0.0)?.safeFinite() ?: 0.0,
+            pcSafetyRamGatePct = ext?.optDouble("sf_gate", 90.0)?.safeFinite(90.0) ?: 90.0,
             pcSafetyRamBlocked = ext?.optBoolean("sf_rblk", false) ?: false,
-            pcSafetySsdFreeGb = ext?.optDouble("sf_ssd", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
+            pcSafetySsdFreeGb = ext?.optDouble("sf_ssd", 0.0)?.safeFinite() ?: 0.0,
             pcSafetyDiskBrakeActive = ext?.optBoolean("sf_dblk", false) ?: false,
-            pcSafetyDiskThresholdGb = ext?.optDouble("sf_dthr", 5.0)?.takeIf { !it.isNaN() } ?: 5.0,
+            pcSafetyDiskThresholdGb = ext?.optDouble("sf_dthr", 5.0)?.safeFinite(5.0) ?: 5.0,
             anomalyCount = ext?.optInt("an_cnt", 0) ?: 0,
             anomalyCriticalCount = ext?.optInt("an_crit", 0) ?: 0,
             topAnomalyTitle = ext?.optString("an_title", "").orEmpty(),
@@ -202,35 +223,35 @@ object MintlayerAioWidgetStore {
         val ext = JSONObject().apply {
             put("node_up", snapshot.nodeDaemonReachable)
             put("wallet_up", snapshot.walletDaemonReachable)
-            put("sync_pct", snapshot.syncProgressPct)
+            put("sync_pct", snapshot.syncProgressPct.safeFinite())
             put("ibd", snapshot.isInitialBlockDownload)
             put("peers", snapshot.peerCount)
             put("uptime_s", snapshot.uptimeSeconds)
             put("w_locked", snapshot.walletLocked)
-            put("w_liq", snapshot.walletLiquidMl)
-            put("w_stk", snapshot.walletStakedMl)
-            put("w_unb", snapshot.walletUnbondingMl)
-            put("w_rew", snapshot.walletPendingRewardsMl)
+            put("w_liq", snapshot.walletLiquidMl.safeFinite())
+            put("w_stk", snapshot.walletStakedMl.safeFinite())
+            put("w_unb", snapshot.walletUnbondingMl.safeFinite())
+            put("w_rew", snapshot.walletPendingRewardsMl.safeFinite())
             put("stk_act", snapshot.stakingActive)
             put("act_pools", snapshot.activePoolsOperated)
             put("height", snapshot.chainHeight)
             put("blk_tgt", snapshot.targetBlockTimeSec)
-            put("blk_avg", snapshot.observedAvgBlockTimeSec)
+            put("blk_avg", snapshot.observedAvgBlockTimeSec.safeFinite())
             put("blk_ts", snapshot.lastBlockTimestampMs)
-            put("fl_pl", snapshot.fleetTotalPledgeMl)
-            put("fl_dlg", snapshot.fleetTotalDelegatedMl)
-            put("fl_tot", snapshot.fleetTotalStakeMl)
+            put("fl_pl", snapshot.fleetTotalPledgeMl.safeFinite())
+            put("fl_dlg", snapshot.fleetTotalDelegatedMl.safeFinite())
+            put("fl_tot", snapshot.fleetTotalStakeMl.safeFinite())
             put("b24", snapshot.blocks24h)
             put("b7", snapshot.blocks7d)
             put("b30", snapshot.blocks30d)
-            put("y_day", snapshot.estDailyYieldMl)
-            put("y_mo", snapshot.estMonthlyYieldMl)
+            put("y_day", snapshot.estDailyYieldMl.safeFinite())
+            put("y_mo", snapshot.estMonthlyYieldMl.safeFinite())
             put("h_elig", snapshot.harvestEligibleCount)
             put("h_next", snapshot.harvestNextBatchCount)
             put("h_max", snapshot.harvestMaxPerTick)
             put("h_cd", snapshot.harvestCooldownCount)
             put("h_ts", snapshot.lastHarvestAtMs)
-            put("h_tot", snapshot.totalAutoHarvestedMl)
+            put("h_tot", snapshot.totalAutoHarvestedMl.safeFinite())
             put("rpc_last", snapshot.walletRpcLastLatencyMs)
             put("rpc_avg", snapshot.walletRpcAvgLatencyMs)
             put("rpc_err", snapshot.walletRpcErrorCount)
@@ -242,12 +263,12 @@ object MintlayerAioWidgetStore {
             put("sf_tier", snapshot.pcSafetyTier)
             put("sf_act", snapshot.pcSafetyActivePools)
             put("sf_cap", snapshot.pcSafetyMaxSafePools)
-            put("sf_ram", snapshot.pcSafetyRamUsedPct)
-            put("sf_gate", snapshot.pcSafetyRamGatePct)
+            put("sf_ram", snapshot.pcSafetyRamUsedPct.safeFinite())
+            put("sf_gate", snapshot.pcSafetyRamGatePct.safeFinite(90.0))
             put("sf_rblk", snapshot.pcSafetyRamBlocked)
-            put("sf_ssd", snapshot.pcSafetySsdFreeGb)
+            put("sf_ssd", snapshot.pcSafetySsdFreeGb.safeFinite())
             put("sf_dblk", snapshot.pcSafetyDiskBrakeActive)
-            put("sf_dthr", snapshot.pcSafetyDiskThresholdGb)
+            put("sf_dthr", snapshot.pcSafetyDiskThresholdGb.safeFinite(5.0))
             put("an_cnt", snapshot.anomalyCount)
             put("an_crit", snapshot.anomalyCriticalCount)
             put("an_title", snapshot.topAnomalyTitle)
@@ -259,9 +280,9 @@ object MintlayerAioWidgetStore {
         context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putLong(KEY_ML_PRICE, snapshot.mlPriceUsd.toRawBits())
-            .putLong(KEY_ML_CHANGE, snapshot.mlChange24hPct.toRawBits())
-            .putLong(KEY_BTC_PRICE, snapshot.btcPriceUsd.toRawBits())
+            .putLong(KEY_ML_PRICE, snapshot.mlPriceUsd.safeFinite().toRawBits())
+            .putLong(KEY_ML_CHANGE, snapshot.mlChange24hPct.safeFinite().toRawBits())
+            .putLong(KEY_BTC_PRICE, snapshot.btcPriceUsd.safeFinite().toRawBits())
             .putString(KEY_POOLOPS_LABEL, snapshot.poolOpsLabel)
             .putString(KEY_POOLOPS_STATUS, snapshot.poolOpsStatus)
             .putLong(KEY_UPDATED_AT, snapshot.updatedAtMs)
@@ -342,6 +363,28 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
             lastManualRefreshMs.set(0L)
         }
 
+        private suspend fun executeCancellableJsonBody(
+            client: OkHttpClient,
+            req: Request
+        ): String? = suspendCancellableCoroutine { cont ->
+            val call = client.newCall(req)
+            cont.invokeOnCancellation { runCatching { call.cancel() } }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { resp ->
+                        val body = if (resp.isSuccessful) {
+                            runCatching { resp.body.readBoundedUtf8(MAX_WIDGET_HTTP_BODY_BYTES) }.getOrNull()
+                        } else null
+                        if (cont.isActive) cont.resume(body)
+                    }
+                }
+            })
+        }
+
         internal fun triggerAsyncLiveFetch(
             context: Context,
             goAsyncSafe: () -> PendingResult?
@@ -350,55 +393,71 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
             val pendingResult = goAsyncSafe()
             val appCtx = context.applicationContext
             CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                var working = MintlayerAioWidgetStore.load(appCtx)
+                var hasAnyChange = false
                 try {
-                    kotlinx.coroutines.withTimeoutOrNull(9_000L) {
-                        var working = MintlayerAioWidgetStore.load(appCtx)
-
+                    // P2-11: Strict 7.5s budget with cancellable async OkHttp calls so goAsync()
+                    // never hits Android's 10s BroadcastReceiver ANR limit, and persist partial
+                    // progress in finally even if a late endpoint times out.
+                    kotlinx.coroutines.withTimeoutOrNull(7_500L) {
                         // 0. Pull cached watch-only local wallet balances (zero network, zero Keystore unlock)
                         runCatching {
-                            val activeId = WalletVaultManager(appCtx).getActiveAccountId()
-                                ?: NonCustodialVaultProfile.DEFAULT_VAULT_ACCOUNT_ID
-                            NonCustodialSnapshotCacheStore.loadMlSnapshot(appCtx, activeId)?.let { cachedMl ->
-                                val liq = cachedMl.spendableMlAtoms.toDouble() / ATOMS_PER_ML
-                                val stk = cachedMl.stakedMlAtoms.toDouble() / ATOMS_PER_ML
-                                val unb = cachedMl.unbondingLockedMlAtoms.toDouble() / ATOMS_PER_ML
+                            val vault = WalletVaultManager(appCtx)
+                            val activeId = vault.getActiveAccountId()
+                            if (activeId == null) {
+                                // Vault wiped or no active wallet -> clear stale balances & stakingActive
                                 working = working.copy(
-                                    walletLiquidMl = liq,
-                                    walletStakedMl = stk,
-                                    walletUnbondingMl = unb,
-                                    chainHeight = maxOf(working.chainHeight, cachedMl.chainTipHeight),
-                                    stakingActive = working.stakingActive || stk > 0.0
+                                    walletLiquidMl = 0.0,
+                                    walletStakedMl = 0.0,
+                                    walletUnbondingMl = 0.0,
+                                    walletPendingRewardsMl = 0.0,
+                                    stakingActive = false
                                 )
+                                hasAnyChange = true
+                            } else {
+                                val cachedMl = NonCustodialSnapshotCacheStore.loadMlSnapshot(appCtx, activeId)
+                                if (cachedMl != null) {
+                                    val liq = (cachedMl.spendableMlAtoms.toDouble() / ATOMS_PER_ML).takeIf { it.isFinite() } ?: 0.0
+                                    val stk = (cachedMl.stakedMlAtoms.toDouble() / ATOMS_PER_ML).takeIf { it.isFinite() } ?: 0.0
+                                    val unb = (cachedMl.unbondingLockedMlAtoms.toDouble() / ATOMS_PER_ML).takeIf { it.isFinite() } ?: 0.0
+                                    working = working.copy(
+                                        walletLiquidMl = liq,
+                                        walletStakedMl = stk,
+                                        walletUnbondingMl = unb,
+                                        chainHeight = maxOf(working.chainHeight, cachedMl.chainTipHeight),
+                                        stakingActive = stk > 0.0 || working.activePoolsOperated > 0
+                                    )
+                                    hasAnyChange = true
+                                }
                             }
                         }
 
-                        // 1. Live CoinGecko ML + BTC USD price (single bounded HTTP call)
+                        // 1. Live CoinGecko ML + BTC USD price (single bounded cancellable HTTP call)
                         var mlPx = working.mlPriceUsd
                         var mlChg = working.mlChange24hPct
                         var btcPx = working.btcPriceUsd
                         val fastHttp = SharedNetworkPool.baseHttpClient.newBuilder()
-                            .connectTimeout(4, TimeUnit.SECONDS)
-                            .readTimeout(4, TimeUnit.SECONDS)
-                            .callTimeout(5, TimeUnit.SECONDS)
+                            .connectTimeout(3, TimeUnit.SECONDS)
+                            .readTimeout(3, TimeUnit.SECONDS)
+                            .callTimeout(4, TimeUnit.SECONDS)
                             .build()
                         runCatching {
                             val req = Request.Builder()
                                 .url("https://api.coingecko.com/api/v3/simple/price?ids=mintlayer,bitcoin&vs_currencies=usd&include_24hr_change=true")
                                 .header("Accept", "application/json")
                                 .build()
-                            fastHttp.newCall(req).execute().use { resp ->
-                                if (resp.isSuccessful) {
-                                    val root = JSONObject(resp.body.readBoundedUtf8(MAX_WIDGET_HTTP_BODY_BYTES).orEmpty())
-                                    root.optJSONObject("mintlayer")?.let { mlObj ->
-                                        val px = mlObj.optDouble("usd", 0.0)
-                                        if (px > 0.0) mlPx = px
-                                        val chg = mlObj.optDouble("usd_24h_change", mlChg)
-                                        if (!chg.isNaN()) mlChg = chg
-                                    }
-                                    root.optJSONObject("bitcoin")?.let { btcObj ->
-                                        val px = btcObj.optDouble("usd", 0.0)
-                                        if (px > 0.0) btcPx = px
-                                    }
+                            val rawBody = executeCancellableJsonBody(fastHttp, req)
+                            if (!rawBody.isNullOrBlank()) {
+                                val root = JSONObject(rawBody)
+                                root.optJSONObject("mintlayer")?.let { mlObj ->
+                                    val px = mlObj.optDouble("usd", 0.0)
+                                    if (px.isFinite() && px > 0.0) mlPx = px
+                                    val chg = mlObj.optDouble("usd_24h_change", mlChg)
+                                    if (chg.isFinite()) mlChg = chg
+                                }
+                                root.optJSONObject("bitcoin")?.let { btcObj ->
+                                    val px = btcObj.optDouble("usd", 0.0)
+                                    if (px.isFinite() && px > 0.0) btcPx = px
                                 }
                             }
                         }
@@ -407,9 +466,9 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                                 val dexPx = com.example.data.local.AppDatabase.getDatabase(appCtx)
                                     .discoveredVenueDao()
                                     .getAllSnapshot()
-                                    .firstOrNull { it.lastPriceUsd > 0.0 }
+                                    .firstOrNull { it.lastPriceUsd.isFinite() && it.lastPriceUsd > 0.0 }
                                     ?.lastPriceUsd
-                                if (dexPx != null && dexPx > 0.0) mlPx = dexPx
+                                if (dexPx != null && dexPx.isFinite() && dexPx > 0.0) mlPx = dexPx
                             }
                         }
                         working = working.copy(
@@ -417,6 +476,7 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                             mlChange24hPct = mlChg,
                             btcPriceUsd = btcPx
                         )
+                        hasAnyChange = true
 
                         // 2. Single paired ML-PoolOps /api/poolops/v1/health call (carries ALL PoolOps telemetry)
                         var gotPairedPulse = false
@@ -430,6 +490,7 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                                 healthRes.onSuccess { health ->
                                     working = mergePoolOpsHealth(working, label, health)
                                     gotPairedPulse = health.sync.bestBlockHeight > 0L
+                                    hasAnyChange = true
                                 }.onFailure {
                                     working = working.copy(
                                         poolOpsLabel = label,
@@ -437,9 +498,11 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                                         nodeDaemonReachable = false,
                                         walletDaemonReachable = false
                                     )
+                                    hasAnyChange = true
                                 }
                             } else if (cfg == null) {
                                 working = clearPoolOpsFields(working)
+                                hasAnyChange = true
                             }
                         }
 
@@ -450,53 +513,59 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                                     .url("https://api-server.mintlayer.org/api/v2/chain/tip")
                                     .header("Accept", "application/json")
                                     .build()
-                                fastHttp.newCall(tipReq).execute().use { resp ->
-                                    if (resp.isSuccessful) {
-                                        val tip = JSONObject(resp.body.readBoundedUtf8(MAX_WIDGET_HTTP_BODY_BYTES).orEmpty())
-                                        val tipHeight = tip.optLong("block_height", 0L)
-                                        val blockId = tip.optString("block_id", "").trim()
-                                        var blockTsMs = working.lastBlockTimestampMs
-                                        if (BLOCK_ID_HEX_REGEX.matches(blockId) && tipHeight > working.chainHeight) {
-                                            runCatching {
-                                                val blkUrl = "https://api-server.mintlayer.org/api/v2/block"
-                                                    .toHttpUrl()
-                                                    .newBuilder()
-                                                    .addPathSegment(blockId)
-                                                    .build()
-                                                val blkReq = Request.Builder()
-                                                    .url(blkUrl)
-                                                    .header("Accept", "application/json")
-                                                    .build()
-                                                fastHttp.newCall(blkReq).execute().use { bResp ->
-                                                    if (bResp.isSuccessful) {
-                                                        val bObj = JSONObject(bResp.body.readBoundedUtf8(MAX_WIDGET_HTTP_BODY_BYTES).orEmpty())
-                                                        val hdr = bObj.optJSONObject("header")
-                                                        val tsObj = hdr?.optJSONObject("timestamp")
-                                                        val tsSec = tsObj?.optLong("timestamp", 0L)
-                                                            ?: hdr?.optLong("timestamp", 0L)
-                                                            ?: 0L
-                                                        if (tsSec > 0L) blockTsMs = tsSec * 1000L
-                                                    }
-                                                }
+                                val tipBody = executeCancellableJsonBody(fastHttp, tipReq)
+                                if (!tipBody.isNullOrBlank()) {
+                                    val tip = JSONObject(tipBody)
+                                    val tipHeight = tip.optLong("block_height", 0L)
+                                    val blockId = tip.optString("block_id", "").trim()
+                                    var blockTsMs = working.lastBlockTimestampMs
+                                    if (BLOCK_ID_HEX_REGEX.matches(blockId) && tipHeight > working.chainHeight) {
+                                        runCatching {
+                                            val blkUrl = "https://api-server.mintlayer.org/api/v2/block"
+                                                .toHttpUrl()
+                                                .newBuilder()
+                                                .addPathSegment(blockId)
+                                                .build()
+                                            val blkReq = Request.Builder()
+                                                .url(blkUrl)
+                                                .header("Accept", "application/json")
+                                                .build()
+                                            val blkBody = executeCancellableJsonBody(fastHttp, blkReq)
+                                            if (!blkBody.isNullOrBlank()) {
+                                                val bObj = JSONObject(blkBody)
+                                                val hdr = bObj.optJSONObject("header")
+                                                val tsObj = hdr?.optJSONObject("timestamp")
+                                                val tsSec = tsObj?.optLong("timestamp", 0L)
+                                                    ?: hdr?.optLong("timestamp", 0L)
+                                                    ?: 0L
+                                                if (tsSec > 0L) blockTsMs = tsSec * 1000L
                                             }
                                         }
-                                        if (tipHeight > 0L) {
-                                            working = working.copy(
-                                                chainHeight = tipHeight,
-                                                lastBlockTimestampMs = blockTsMs
-                                            )
-                                        }
+                                    }
+                                    if (tipHeight > 0L) {
+                                        working = working.copy(
+                                            chainHeight = tipHeight,
+                                            lastBlockTimestampMs = blockTsMs
+                                        )
+                                        hasAnyChange = true
                                     }
                                 }
                             }
                         }
-
-                        val finalSnap = working.copy(updatedAtMs = System.currentTimeMillis())
-                        MintlayerAioWidgetStore.save(appCtx, finalSnap)
-                        pushToAllWidgets(appCtx, finalSnap)
                     }
                 } catch (_: Throwable) {
                 } finally {
+                    if (hasAnyChange) {
+                        runCatching {
+                            val finalSnap = MintlayerAioWidgetStore.update(appCtx) { latest ->
+                                working.copy(
+                                    updatedAtMs = System.currentTimeMillis(),
+                                    chainHeight = maxOf(working.chainHeight, latest.chainHeight)
+                                )
+                            }
+                            pushToAllWidgets(appCtx, finalSnap)
+                        }
+                    }
                     fetchInFlight.set(false)
                     runCatching { pendingResult?.finish() }
                 }
@@ -521,33 +590,33 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
             clearPoolOps: Boolean = false
         ) {
             val appCtx = context.applicationContext
-            var next = MintlayerAioWidgetStore.load(appCtx)
-            next = next.copy(
-                mlPriceUsd = mlPriceUsd?.takeIf { it > 0.0 } ?: next.mlPriceUsd,
-                mlChange24hPct = mlChange24hPct ?: next.mlChange24hPct,
-                btcPriceUsd = btcPriceUsd?.takeIf { it > 0.0 } ?: next.btcPriceUsd,
-                walletLiquidMl = walletLiquidMl ?: next.walletLiquidMl,
-                walletStakedMl = walletStakedMl ?: next.walletStakedMl,
-                walletUnbondingMl = walletUnbondingMl ?: next.walletUnbondingMl,
-                walletPendingRewardsMl = walletPendingRewardsMl ?: next.walletPendingRewardsMl,
-                stakingActive = stakingActive ?: next.stakingActive,
-                chainHeight = chainHeight?.takeIf { it > 0L } ?: next.chainHeight,
-                lastBlockTimestampMs = lastBlockTimestampMs?.takeIf { it > 0L } ?: next.lastBlockTimestampMs
-            )
-            if (clearPoolOps) {
-                next = clearPoolOpsFields(next)
-            } else if (poolOpsHealth != null) {
-                val effectiveLabel = poolOpsLabel?.ifBlank { poolOpsHealth.nodeId }
-                    ?: next.poolOpsLabel.ifBlank { poolOpsHealth.nodeId }
-                next = mergePoolOpsHealth(next, effectiveLabel, poolOpsHealth)
-            } else {
-                next = next.copy(
-                    poolOpsLabel = poolOpsLabel ?: next.poolOpsLabel,
-                    poolOpsStatus = poolOpsStatus ?: next.poolOpsStatus
+            val next = MintlayerAioWidgetStore.update(appCtx) { current ->
+                var updated = current.copy(
+                    mlPriceUsd = mlPriceUsd?.takeIf { it.isFinite() && it > 0.0 } ?: current.mlPriceUsd,
+                    mlChange24hPct = mlChange24hPct?.takeIf { it.isFinite() } ?: current.mlChange24hPct,
+                    btcPriceUsd = btcPriceUsd?.takeIf { it.isFinite() && it > 0.0 } ?: current.btcPriceUsd,
+                    walletLiquidMl = walletLiquidMl?.takeIf { it.isFinite() } ?: current.walletLiquidMl,
+                    walletStakedMl = walletStakedMl?.takeIf { it.isFinite() } ?: current.walletStakedMl,
+                    walletUnbondingMl = walletUnbondingMl?.takeIf { it.isFinite() } ?: current.walletUnbondingMl,
+                    walletPendingRewardsMl = walletPendingRewardsMl?.takeIf { it.isFinite() } ?: current.walletPendingRewardsMl,
+                    stakingActive = stakingActive ?: current.stakingActive,
+                    chainHeight = chainHeight?.takeIf { it > 0L } ?: current.chainHeight,
+                    lastBlockTimestampMs = lastBlockTimestampMs?.takeIf { it > 0L } ?: current.lastBlockTimestampMs
                 )
+                if (clearPoolOps) {
+                    updated = clearPoolOpsFields(updated)
+                } else if (poolOpsHealth != null) {
+                    val effectiveLabel = poolOpsLabel?.ifBlank { poolOpsHealth.nodeId }
+                        ?: updated.poolOpsLabel.ifBlank { poolOpsHealth.nodeId }
+                    updated = mergePoolOpsHealth(updated, effectiveLabel, poolOpsHealth)
+                } else {
+                    updated = updated.copy(
+                        poolOpsLabel = poolOpsLabel ?: updated.poolOpsLabel,
+                        poolOpsStatus = poolOpsStatus ?: updated.poolOpsStatus
+                    )
+                }
+                updated.copy(updatedAtMs = System.currentTimeMillis())
             }
-            next = next.copy(updatedAtMs = System.currentTimeMillis())
-            MintlayerAioWidgetStore.save(appCtx, next)
             pushToAllWidgets(appCtx, next)
         }
 

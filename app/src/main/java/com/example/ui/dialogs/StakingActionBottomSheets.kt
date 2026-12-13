@@ -77,6 +77,9 @@ import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
+import com.example.ui.theme.OnAccentPrimary
+import com.example.ui.theme.OnAccentSecondary
+import com.example.ui.theme.OnAccentWarning
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
@@ -305,7 +308,7 @@ fun StakingActionBottomSheet(
                             onDismiss()
                             onInspectBroadcastTx(rec)
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = ObsidianBackground),
+                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = OnAccentPrimary),
                         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text("VIEW IN TRANSACTION DETAIL", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)
@@ -461,7 +464,11 @@ fun StakingActionBottomSheet(
                             armed = isSignArmed,
                             isBusy = isWorking,
                             containerColor = accentColor,
-                            contentColor = ObsidianBackground,
+                            contentColor = when (accentColor) {
+                                MintlayerGreen -> OnAccentSecondary
+                                WhaleGold -> OnAccentWarning
+                                else -> OnAccentPrimary
+                            },
                             leadingIcon = Icons.Default.Fingerprint,
                             modifier = Modifier.weight(1.7f).testTag("staking_biometric_sign_btn"),
                             onConfirmed = {
@@ -535,10 +542,10 @@ fun StakingActionBottomSheet(
                             Button(
                                 enabled = !isWorking,
                                 onClick = debouncedPrepareCreate,
-                                colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = ObsidianBackground),
+                                colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = OnAccentPrimary),
                                 modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 50.dp).testTag("staking_prepare_btn")
                             ) {
-                                if (isWorking) CircularProgressIndicator(color = ObsidianBackground, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                if (isWorking) CircularProgressIndicator(color = OnAccentPrimary, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                                 else Text("ESTIMATE FEE & REVIEW", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)
                             }
                         }
@@ -616,10 +623,10 @@ fun StakingActionBottomSheet(
                                             .onFailure { errorMsg = it.message ?: "Unable to prepare DelegateStaking." }
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = ObsidianBackground),
+                                colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentSecondary),
                                 modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 50.dp).testTag("staking_prepare_btn")
                             ) {
-                                if (isWorking) CircularProgressIndicator(color = ObsidianBackground, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                if (isWorking) CircularProgressIndicator(color = OnAccentSecondary, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                                 else Text("ESTIMATE FEE & REVIEW STAKE", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)
                             }
                         }
@@ -703,10 +710,10 @@ fun StakingActionBottomSheet(
                                             .onFailure { errorMsg = it.message ?: "Unable to prepare withdrawal." }
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = WhaleGold, contentColor = ObsidianBackground),
+                                colors = ButtonDefaults.buttonColors(containerColor = WhaleGold, contentColor = OnAccentWarning),
                                 modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 50.dp).testTag("staking_prepare_btn")
                             ) {
-                                if (isWorking) CircularProgressIndicator(color = ObsidianBackground, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                if (isWorking) CircularProgressIndicator(color = OnAccentWarning, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                                 else Text("REVIEW MATURITY LOCK & FEE", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)
                             }
                         }

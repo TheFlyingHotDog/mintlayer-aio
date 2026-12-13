@@ -136,8 +136,8 @@ class HtlcSwapPersistenceStore(
             val cleanId = record.swapId.trim()
             require(cleanId.isNotEmpty()) { "HTLC swapId cannot be blank." }
             val cleanHash = record.secretHashHex.trim().removePrefix("0x").removePrefix("0X").lowercase(Locale.US)
-            require(MintlayerHtlcSwapEngine.isValidSecretHashHex(cleanHash)) {
-                "HTLC secretHashHex must be a 64-hex SHA-256 digest."
+            require(MintlayerHtlcSwapEngine.isValidAnyChainSecretHashHex(cleanHash)) {
+                "HTLC secretHashHex must be a 40-hex HASH160 or legacy 64-hex SHA-256 digest."
             }
             val now = System.currentTimeMillis()
             val current = loadRecordsUnlockedStrict().toMutableList()

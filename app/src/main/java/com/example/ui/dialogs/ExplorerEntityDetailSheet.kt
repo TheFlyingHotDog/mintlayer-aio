@@ -64,6 +64,8 @@ import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
+import com.example.ui.theme.OnAccentPrimary
+import com.example.ui.theme.OnAccentSecondary
 import com.example.ui.theme.PurpleAccent
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
@@ -248,7 +250,7 @@ fun ExplorerEntityDetailSheet(
                     }
                     Button(
                         onClick = { onOpenWalletTracker(entity.address) },
-                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = ObsidianBackground),
+                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = OnAccentPrimary),
                         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 46.dp)
                     ) {
                         Text("INSPECT FULL HD CLUSTER IN WALLET TRACKER", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 12.sp)
@@ -338,7 +340,7 @@ fun ExplorerEntityDetailSheet(
                 is ExplorerEntityResult.Transaction -> {
                     Button(
                         onClick = { onInspectTx(entity.tx) },
-                        colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = ObsidianBackground),
+                        colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentSecondary),
                         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text("OPEN FULL TRANSACTION VIEWER", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)

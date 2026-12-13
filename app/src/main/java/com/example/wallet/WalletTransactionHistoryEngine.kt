@@ -708,15 +708,40 @@ class WalletTransactionHistoryEngine(
             secondary: List<TransactionDetailRecord>
         ): List<TransactionDetailRecord> {
             val byId = LinkedHashMap<String, TransactionDetailRecord>()
-            for (item in secondary + primary) {
+            for (item in secondary) {
                 val key = item.txId.trim().lowercase()
                 if (key.isBlank()) continue
                 val existing = byId[key]
                 if (existing == null ||
                     (existing.status == WalletTxConfirmationStatus.MEMPOOL && item.status == WalletTxConfirmationStatus.CONFIRMED) ||
-                    (existing.inputs.isEmpty() && item.inputs.isNotEmpty())
+                    (existing.status == item.status && existing.inputs.isEmpty() && item.inputs.isNotEmpty())
                 ) {
                     byId[key] = item
+                }
+            }
+            for (item in primary) {
+                val key = item.txId.trim().lowercase()
+                if (key.isBlank()) continue
+                val existing = byId[key]
+                when {
+                    existing == null -> byId[key] = item
+                    existing.status == WalletTxConfirmationStatus.MEMPOOL && item.status == WalletTxConfirmationStatus.CONFIRMED ->
+                        byId[key] = item
+                    // P2-4: On equal status (e.g., live MEMPOOL update in primary vs optimistic MEMPOOL
+                    // record in secondary), primary supersedes secondary while preserving rich structured
+                    // fields if primary is a sparse SSE placeholder.
+                    existing.status == item.status -> {
+                        val merged = item.copy(
+                            inputs = item.inputs.ifEmpty { existing.inputs },
+                            outputs = item.outputs.ifEmpty { existing.outputs },
+                            tokenDeltas = item.tokenDeltas.ifEmpty { existing.tokenDeltas },
+                            stakingMeta = item.stakingMeta ?: existing.stakingMeta,
+                            dexMeta = item.dexMeta ?: existing.dexMeta,
+                            btcRbfMeta = item.btcRbfMeta ?: existing.btcRbfMeta
+                        )
+                        byId[key] = merged
+                    }
+                    existing.inputs.isEmpty() && item.inputs.isNotEmpty() -> byId[key] = item
                 }
             }
             return byId.values.sortedWith(

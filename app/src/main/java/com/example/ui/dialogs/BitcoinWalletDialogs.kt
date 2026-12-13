@@ -84,11 +84,13 @@ import com.example.ui.components.SecureScreenEffect
 import com.example.ui.components.copySensitiveToClipboard
 import com.example.ui.components.rememberTapDebounceGate
 import com.example.ui.components.rememberTransitionArmGuard
+import com.example.ui.theme.BitcoinOnOrangeInk
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
+import com.example.ui.theme.OnAccentSecondary
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
@@ -293,7 +295,7 @@ fun BitcoinReceiveBottomSheet(
                         cm?.setPrimaryClip(ClipData.newPlainText("Bitcoin Address", activeAddress))
                         Toast.makeText(context, "Copied ${selectedType.shortBadge} address", Toast.LENGTH_SHORT).show()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = BitcoinOrange, contentColor = ObsidianBackground),
+                    colors = ButtonDefaults.buttonColors(containerColor = BitcoinOrange, contentColor = BitcoinOnOrangeInk),
                     modifier = Modifier
                         .weight(1.2f)
                         .defaultMinSize(minHeight = 48.dp)
@@ -485,7 +487,7 @@ fun BitcoinSendBottomSheet(
                                 onDismiss()
                                 onInspectBroadcastTx(out.optimisticRecord)
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = ObsidianBackground),
+                            colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentSecondary),
                             modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
                         ) {
                             Text("VIEW TX DETAILS", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)
@@ -578,7 +580,7 @@ fun BitcoinSendBottomSheet(
                         armed = isSignArmed,
                         isBusy = isWorking,
                         containerColor = BitcoinOrange,
-                        contentColor = ObsidianBackground,
+                        contentColor = BitcoinOnOrangeInk,
                         leadingIcon = Icons.Default.Fingerprint,
                         modifier = Modifier.weight(1.7f).testTag("btc_send_confirm_sign_btn"),
                         onConfirmed = {
@@ -994,7 +996,7 @@ fun BitcoinSendBottomSheet(
                             onPrepareSend(recipientInput, sats, effectiveFeeRate, handlePrepareResult)
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = BitcoinOrange, contentColor = ObsidianBackground),
+                    colors = ButtonDefaults.buttonColors(containerColor = BitcoinOrange, contentColor = BitcoinOnOrangeInk),
                     modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("btc_send_prepare_btn")
                 ) {
                     Text("REVIEW BTC TRANSACTION", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)
@@ -1323,7 +1325,7 @@ fun BitcoinHtlcBottomSheet(
                                 onDismiss()
                                 onInspectBroadcastTx(res.optimisticRecord)
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = ObsidianBackground),
+                            colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentSecondary),
                             modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 46.dp)
                         ) { Text("VIEW TX DETAILS", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black) }
                     }
@@ -1351,7 +1353,8 @@ fun BitcoinHtlcBottomSheet(
                             fontSize = 12.sp
                         )
                         if (spec != null) {
-                            Text("Secret Hash (SHA-256): ${spec.secretHashHex}", color = NeonCyan, fontFamily = RobotoMonoFontFamily, fontSize = 11.sp)
+                            val hashAlg = if (spec.secretHashHex.length == 40) "HASH160" else "SHA-256"
+                            Text("Secret Hash ($hashAlg): ${spec.secretHashHex}", color = NeonCyan, fontFamily = RobotoMonoFontFamily, fontSize = 11.sp)
                             Text("Recipient (Claim) PubKey: ${spec.spendPubKeyHex}", color = TextPrimary, fontFamily = RobotoMonoFontFamily, fontSize = 11.sp)
                             Text("Refund PubKey (Yours): ${spec.refundPubKeyHex}", color = TextSecondary, fontFamily = RobotoMonoFontFamily, fontSize = 11.sp)
                         }
@@ -1399,7 +1402,7 @@ fun BitcoinHtlcBottomSheet(
                         armed = isFundSignArmed,
                         isBusy = isWorking,
                         containerColor = BitcoinOrange,
-                        contentColor = ObsidianBackground,
+                        contentColor = BitcoinOnOrangeInk,
                         leadingIcon = Icons.Default.Fingerprint,
                         modifier = Modifier.weight(1.7f).testTag("btc_htlc_fund_sign_btn"),
                         onConfirmed = {
@@ -1510,7 +1513,7 @@ fun BitcoinHtlcBottomSheet(
                         armed = isSpendSignArmed,
                         isBusy = isWorking,
                         containerColor = BitcoinOrange,
-                        contentColor = ObsidianBackground,
+                        contentColor = BitcoinOnOrangeInk,
                         leadingIcon = Icons.Default.Fingerprint,
                         modifier = Modifier.weight(1.7f).testTag("btc_htlc_spend_sign_btn"),
                         onConfirmed = {
@@ -1861,13 +1864,13 @@ fun BitcoinHtlcBottomSheet(
                                     return@Button
                                 }
                                 val preBytes = com.example.wallet.NativeMintlayerCryptoEngine.hexToBytes(cleanPreimage)
-                                val preHash = try {
-                                    MintlayerHtlcSwapEngine.sha256Hex(preBytes)
+                                val preMatches = try {
+                                    MintlayerHtlcSwapEngine.preimageMatchesSecretHash(preBytes, parsedScript.secretHashHex)
                                 } finally {
                                     preBytes.fill(0)
                                 }
-                                if (!preHash.equals(parsedScript.secretHashHex, ignoreCase = true)) {
-                                    errorMsg = "Secret preimage SHA-256 hash does not match this Bitcoin HTLC witness script."
+                                if (!preMatches) {
+                                    errorMsg = "Secret preimage hash does not match this Bitcoin HTLC witness script."
                                     return@Button
                                 }
                                 val cleanDest = destAddrInput.trim()
@@ -1939,7 +1942,7 @@ fun BitcoinHtlcBottomSheet(
                             }
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = BitcoinOrange, contentColor = ObsidianBackground),
+                    colors = ButtonDefaults.buttonColors(containerColor = BitcoinOrange, contentColor = BitcoinOnOrangeInk),
                     modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("btc_htlc_prepare_btn")
                 ) {
                     Text(

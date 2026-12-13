@@ -1464,7 +1464,7 @@ class MintlayerApiV2Client(
     private data class LockClassification(
         val lockType: MintlayerLockType,
         val lockValue: Long?,
-        val htlcRefundLockKind: MintlayerLockType = MintlayerLockType.FOR_BLOCK_COUNT
+        val htlcRefundLockKind: MintlayerLockType = MintlayerLockType.UNSPECIFIED_LOCK
     )
 
     private fun classifyUtxoLock(
@@ -1490,7 +1490,7 @@ class MintlayerApiV2Client(
                 contentObj?.has("height") == true && !contentObj.isNull("height") -> MintlayerLockType.UNTIL_HEIGHT
                 contentObj?.has("seconds") == true && !contentObj.isNull("seconds") -> MintlayerLockType.FOR_SECONDS
                 contentObj?.has("timestamp") == true && !contentObj.isNull("timestamp") -> MintlayerLockType.UNTIL_TIME
-                else -> MintlayerLockType.FOR_BLOCK_COUNT
+                else -> MintlayerLockType.UNSPECIFIED_LOCK
             }
             return LockClassification(
                 lockType = MintlayerLockType.HTLC_CONTRACT,

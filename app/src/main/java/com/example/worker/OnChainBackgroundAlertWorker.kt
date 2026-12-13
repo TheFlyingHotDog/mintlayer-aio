@@ -117,6 +117,11 @@ class OnChainBackgroundAlertWorker(
             val collection = collectLiveSnapshot(context, enabledRules, previousCheckpoints)
             val snapshot = collection.snapshot
 
+            // P2-7: Run paired local LAN / Tailscale ML-PoolOps health check independently of public
+            // Mintlayer / Mempool.space explorer availability so a public API outage never aborts
+            // critical local node / pool-health notifications.
+            val poolOpsNote = runPoolOpsBackgroundCheck(context, config, allowPushNow)
+
             // P2-17: Never swallow transient network outages as Result.success() or advance empty checkpoints.
             val totalNetworkOutage = collection.transientFailureCount > 0 && collection.successfulCallCount == 0
             val tipUnavailableWithFailure = snapshot.currentTipHeight <= 0L &&
@@ -124,9 +129,10 @@ class OnChainBackgroundAlertWorker(
                 snapshot.bitcoinTxs.isEmpty() &&
                 snapshot.mintlayerTxs.isEmpty()
             if (totalNetworkOutage || tipUnavailableWithFailure) {
+                val suffix = if (poolOpsNote.isNotBlank()) " • $poolOpsNote" else ""
                 OnChainAlertRuleStore.recordBackgroundRunResult(
                     context = context,
-                    status = "Network unreachable (${collection.transientFailureCount} transient error(s)) — retry scheduled",
+                    status = "Network unreachable (${collection.transientFailureCount} transient error(s)) — retry scheduled$suffix",
                     triggeredCount = 0
                 )
                 return if (runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else Result.failure()
@@ -136,9 +142,10 @@ class OnChainBackgroundAlertWorker(
                 snapshot.currentTipHeight <= 0L &&
                 snapshot.bitcoinTxs.isEmpty()
             ) {
+                val suffix = if (poolOpsNote.isNotBlank()) " • $poolOpsNote" else ""
                 OnChainAlertRuleStore.recordBackgroundRunResult(
                     context = context,
-                    status = "Waiting for network to establish baseline",
+                    status = "Waiting for network to establish baseline$suffix",
                     triggeredCount = 0
                 )
                 return if (runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else Result.failure()
@@ -174,7 +181,6 @@ class OnChainBackgroundAlertWorker(
             }
 
             val tipText = if (snapshot.currentTipHeight > 0L) "tip #${snapshot.currentTipHeight}" else "live check"
-            val poolOpsNote = runPoolOpsBackgroundCheck(context, config, allowPushNow)
             val quietNote = if (inQuietHours && evaluation.triggeredAlerts.isNotEmpty()) " • quiet hours (saved to history)" else ""
             val statusSummary = buildString {
                 append(
@@ -295,7 +301,7 @@ class OnChainBackgroundAlertWorker(
             }
         }
 
-        // 2. Watch-only addresses from local non-custodial vault (never decrypts keystore)
+        // 2. Watch-only addresses from local non-custodial vault & cached HD frontier (never decrypts keystore)
         runCatching {
             val profile = WalletVaultManager(context).loadProfile()
             if (profile != null) {
@@ -307,6 +313,48 @@ class OnChainBackgroundAlertWorker(
                 }
                 if (profile.primaryBtcNestedSegwitAddress.isNotBlank()) {
                     primaryBtcAddresses.add(profile.primaryBtcNestedSegwitAddress.trim())
+                }
+                // P1-14: Include active + frontier rotated HD receive/change addresses and delegations
+                // from the watch-only snapshot cache so deposits past HD index 0/0 are monitored.
+                val cachedMl = NonCustodialSnapshotCacheStore.loadMlSnapshot(context, profile.accountId)
+                if (cachedMl != null) {
+                    if (isMlWalletAddress(cachedMl.nextUnusedReceiveAddress)) {
+                        primaryMlAddresses.add(cachedMl.nextUnusedReceiveAddress.trim())
+                    }
+                    if (isMlWalletAddress(cachedMl.nextUnusedChangeAddress)) {
+                        primaryMlAddresses.add(cachedMl.nextUnusedChangeAddress.trim())
+                    }
+                    cachedMl.derivedAddresses
+                        .filter { it.isUsed }
+                        .sortedByDescending { it.index }
+                        .take(10)
+                        .forEach { d ->
+                            if (isMlWalletAddress(d.address)) primaryMlAddresses.add(d.address.trim())
+                        }
+                    cachedMl.delegations.forEach { del ->
+                        if (del.delegationId.startsWith("mdelg1", ignoreCase = true)) {
+                            primaryDelegationIds.add(del.delegationId.trim())
+                        }
+                    }
+                }
+                val cachedBtc = NonCustodialSnapshotCacheStore.loadBtcSnapshot(context, profile.accountId)
+                if (cachedBtc != null) {
+                    if (cachedBtc.nextUnusedSegwitReceiveAddress.isNotBlank()) {
+                        primaryBtcAddresses.add(cachedBtc.nextUnusedSegwitReceiveAddress.trim())
+                    }
+                    if (cachedBtc.nextUnusedNestedSegwitReceiveAddress.isNotBlank()) {
+                        primaryBtcAddresses.add(cachedBtc.nextUnusedNestedSegwitReceiveAddress.trim())
+                    }
+                    if (cachedBtc.nextUnusedSegwitChangeAddress.isNotBlank()) {
+                        primaryBtcAddresses.add(cachedBtc.nextUnusedSegwitChangeAddress.trim())
+                    }
+                    cachedBtc.derivedAddresses
+                        .filter { it.txCount > 0 || it.confirmedSats > 0L || it.unconfirmedDeltaSats != 0L }
+                        .sortedByDescending { it.index }
+                        .take(8)
+                        .forEach { d ->
+                            if (d.address.isNotBlank()) primaryBtcAddresses.add(d.address.trim())
+                        }
                 }
             }
         }
@@ -712,19 +760,53 @@ class OnChainBackgroundAlertWorker(
     private fun fetchAddressEarliestLockHeight(address: String, tipHeight: Long, stats: NetworkCallStats): Long? {
         if (tipHeight <= 0L) return null
         val body = getMintlayerApiV2Body("address", address, "all-utxos", stats = stats) ?: return null
+        val txHeightCache = HashMap<String, Long?>()
+        var fundingLookups = 0
         return runCatching {
             val arr = MintlayerApiV2Client.parsePossiblyTruncatedJsonArray(body, "utxos", "data")?.items
                 ?: return null
             var earliestHeight: Long? = null
             for (i in 0 until arr.length()) {
-                val u = arr.optJSONObject(i)?.optJSONObject("utxo") ?: arr.optJSONObject(i) ?: continue
+                val item = arr.optJSONObject(i) ?: continue
+                val u = item.optJSONObject("utxo") ?: item
                 if (!u.optString("type").equals("LockThenTransfer", ignoreCase = true)) continue
                 val lock = u.optJSONObject("lock") ?: continue
                 val lType = lock.optCleanString("type")
-                val content = lock.optJSONObject("content")?.optLong("height", -1L)?.takeIf { it > 0L }
+                val contentObj = lock.optJSONObject("content")
+                val content = contentObj?.optLong("height", -1L)?.takeIf { it > 0L }
+                    ?: contentObj?.optLong("block_count", -1L)?.takeIf { it > 0L }
+                    ?: contentObj?.optLong("count", -1L)?.takeIf { it > 0L }
                     ?: lock.optLong("content", -1L)
                 val targetH = when {
                     lType.equals("UntilHeight", ignoreCase = true) && content > 0L -> content
+                    // P1-13: Real Mintlayer 7,200-block unbonding outputs use ForBlockCount relative
+                    // to the funding transaction's block height (fundingHeight + lockBlockCount).
+                    lType.equals("ForBlockCount", ignoreCase = true) && content > 0L -> {
+                        val outpoint = item.optJSONObject("outpoint")
+                        val sourceObj = outpoint?.optJSONObject("source_id")
+                        val srcContent = sourceObj?.optJSONObject("content")
+                        val fundingTxId = srcContent?.optCleanString("tx_id")
+                            ?.ifBlank { srcContent.optCleanString("id") }
+                            ?: sourceObj?.optCleanString("tx_id")
+                                ?.ifBlank { sourceObj.optCleanString("id") }
+                            ?: outpoint?.optCleanString("tx_id")
+                                ?.ifBlank { outpoint.optCleanString("source_id") }
+                            ?: ""
+                        val cleanTxId = fundingTxId.trim()
+                        if (cleanTxId.isNotEmpty() && !cleanTxId.startsWith("{")) {
+                            val fundingHeight = txHeightCache.getOrPut(cleanTxId.lowercase(java.util.Locale.US)) {
+                                if (fundingLookups >= 6) {
+                                    null
+                                } else {
+                                    fundingLookups++
+                                    fetchTransactionBlockHeight(cleanTxId, stats)
+                                }
+                            }
+                            if (fundingHeight != null && fundingHeight > 0L) fundingHeight + content else null
+                        } else {
+                            null
+                        }
+                    }
                     else -> null
                 }
                 if (targetH != null && (earliestHeight == null || targetH < earliestHeight)) {
@@ -735,40 +817,27 @@ class OnChainBackgroundAlertWorker(
         }.getOrNull()
     }
 
+    private fun fetchTransactionBlockHeight(txId: String, stats: NetworkCallStats): Long? {
+        val body = getMintlayerApiV2Body("transaction", txId, stats = stats) ?: return null
+        return runCatching {
+            val obj = JSONObject(body)
+            val directHeight = obj.optLong("block_height", -1L).takeIf { it > 0L }
+                ?: obj.optJSONObject("block")?.optLong("height", -1L)?.takeIf { it > 0L }
+            if (directHeight != null) return@runCatching directHeight
+            val blockId = obj.optCleanString("block_id")
+                .ifBlank { obj.optJSONObject("block")?.optCleanString("id").orEmpty() }
+            if (blockId.isBlank()) return@runCatching null
+            val blockBody = getMintlayerApiV2Body("block", blockId, stats = stats) ?: return@runCatching null
+            val bObj = JSONObject(blockBody)
+            bObj.optLong("height", -1L).takeIf { it > 0L }
+                ?: bObj.optLong("block_height", -1L).takeIf { it > 0L }
+                ?: bObj.optJSONObject("header")?.optLong("height", -1L)?.takeIf { it > 0L }
+        }.getOrNull()
+    }
+
     private fun fetchBitcoinAddressTxs(address: String, stats: NetworkCallStats): List<BgBitcoinTxSample> {
         val body = getStringBody(buildHttpsUrl(MEMPOOL_API, "address", address, "txs"), stats) ?: return emptyList()
-        return runCatching {
-            val arr = JSONArray(body)
-            buildList {
-                val max = minOf(arr.length(), 6)
-                for (i in 0 until max) {
-                    val tx = arr.optJSONObject(i) ?: continue
-                    val txId = tx.optString("txid").trim()
-                    if (txId.isEmpty()) continue
-                    val status = tx.optJSONObject("status")
-                    val confirmed = status?.optBoolean("confirmed", false) ?: false
-                    var satsForAddr = 0L
-                    val vout = tx.optJSONArray("vout")
-                    if (vout != null) {
-                        for (j in 0 until vout.length()) {
-                            val out = vout.optJSONObject(j) ?: continue
-                            if (out.optString("scriptpubkey_address").equals(address, ignoreCase = true)) {
-                                val v = out.optLong("value", 0L)
-                                if (v > 0L) satsForAddr += v
-                            }
-                        }
-                    }
-                    add(
-                        BgBitcoinTxSample(
-                            txId = txId,
-                            address = address,
-                            amountBtc = satsForAddr / 100_000_000.0,
-                            confirmed = confirmed
-                        )
-                    )
-                }
-            }
-        }.getOrDefault(emptyList())
+        return parseBitcoinAddressTxsJson(address, body)
     }
 
     private fun fetchMintlayerDexOrders(stats: NetworkCallStats): List<BgDexOrderSample> {
@@ -974,13 +1043,64 @@ class OnChainBackgroundAlertWorker(
         private const val MEMPOOL_API = "https://mempool.space/api"
         private val ATOMS_PER_ML_BD = BigDecimal("100000000000")
         internal const val MAX_RETRY_ATTEMPTS = 3
-        internal const val MAX_POLL_ML_ADDRESSES = 12
+        internal const val MAX_POLL_ML_ADDRESSES = 18
         internal const val RESERVED_CUSTOM_ML_SLOTS = 6
-        internal const val MAX_POLL_DELEGATIONS = 8
+        internal const val MAX_POLL_DELEGATIONS = 10
         internal const val RESERVED_CUSTOM_DELEGATION_SLOTS = 4
-        internal const val MAX_POLL_BTC_ADDRESSES = 6
+        internal const val MAX_POLL_BTC_ADDRESSES = 12
         internal const val RESERVED_CUSTOM_BTC_SLOTS = 3
         internal const val MAX_UNSEEN_TX_DETAIL_CALLS_PER_ADDRESS = 5
+
+        /**
+         * Parses Esplora `/address/{addr}/txs` JSON computing signed net satoshis (`vout - vin.prevout`)
+         * so outgoing BTC sweeps report accurate negative sent amounts instead of `0.0 BTC` (P2-6).
+         */
+        internal fun parseBitcoinAddressTxsJson(address: String, body: String): List<BgBitcoinTxSample> {
+            return runCatching {
+                val arr = JSONArray(body)
+                buildList {
+                    val max = minOf(arr.length(), 6)
+                    for (i in 0 until max) {
+                        val tx = arr.optJSONObject(i) ?: continue
+                        val txId = tx.optString("txid").trim()
+                        if (txId.isEmpty()) continue
+                        val status = tx.optJSONObject("status")
+                        val confirmed = status?.optBoolean("confirmed", false) ?: false
+                        var receivedSats = 0L
+                        val vout = tx.optJSONArray("vout")
+                        if (vout != null) {
+                            for (j in 0 until vout.length()) {
+                                val out = vout.optJSONObject(j) ?: continue
+                                if (out.optString("scriptpubkey_address").equals(address, ignoreCase = true)) {
+                                    val v = out.optLong("value", 0L)
+                                    if (v > 0L) receivedSats += v
+                                }
+                            }
+                        }
+                        var spentSats = 0L
+                        val vin = tx.optJSONArray("vin")
+                        if (vin != null) {
+                            for (j in 0 until vin.length()) {
+                                val prevout = vin.optJSONObject(j)?.optJSONObject("prevout") ?: continue
+                                if (prevout.optString("scriptpubkey_address").equals(address, ignoreCase = true)) {
+                                    val v = prevout.optLong("value", 0L)
+                                    if (v > 0L) spentSats += v
+                                }
+                            }
+                        }
+                        val netSats = receivedSats - spentSats
+                        add(
+                            BgBitcoinTxSample(
+                                txId = txId,
+                                address = address,
+                                amountBtc = netSats / 100_000_000.0,
+                                confirmed = confirmed
+                            )
+                        )
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
 
         // Process-wide mutex serializing periodic and immediate runs so checkpoints never race.
         internal val checkpointExecutionMutex = Mutex()

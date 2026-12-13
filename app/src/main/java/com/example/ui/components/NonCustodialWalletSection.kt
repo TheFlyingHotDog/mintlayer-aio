@@ -82,11 +82,14 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.formatBech32mIdentifier
 import com.example.ui.theme.AppThemeFlushCardShape
 import com.example.ui.theme.ActiveVisualThemeState
+import com.example.ui.theme.BitcoinOnOrangeInk
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
+import com.example.ui.theme.OnAccentPrimary
+import com.example.ui.theme.OnAccentSecondary
 import com.example.ui.theme.PurpleAccent
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
@@ -197,7 +200,7 @@ fun NonCustodialWalletCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         onClick = onOpenCreateWallet,
-                        colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = ObsidianBackground),
+                        colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentSecondary),
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("wallet_create_new_btn")
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -428,7 +431,7 @@ fun NonCustodialWalletCard(
                             Button(
                                 enabled = !isActivatingBitcoinWallet,
                                 onClick = onActivateBitcoinWallet,
-                                colors = ButtonDefaults.buttonColors(containerColor = BitcoinCardOrange, contentColor = ObsidianBackground),
+                                colors = ButtonDefaults.buttonColors(containerColor = BitcoinCardOrange, contentColor = BitcoinOnOrangeInk),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 46.dp)
@@ -457,7 +460,7 @@ fun NonCustodialWalletCard(
                         Button(
                             enabled = !needsBtcActivation && btcSnapshot != null,
                             onClick = onOpenBtcSend,
-                            colors = ButtonDefaults.buttonColors(containerColor = BitcoinCardOrange, contentColor = ObsidianBackground),
+                            colors = ButtonDefaults.buttonColors(containerColor = BitcoinCardOrange, contentColor = BitcoinOnOrangeInk),
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 44.dp)
@@ -535,7 +538,7 @@ fun NonCustodialWalletCard(
                     Button(
                         enabled = snapshot != null,
                         onClick = onOpenSend,
-                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = ObsidianBackground),
+                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = OnAccentPrimary),
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("wallet_open_send_btn")
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -544,7 +547,7 @@ fun NonCustodialWalletCard(
                     }
                     Button(
                         onClick = onOpenReceive,
-                        colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = ObsidianBackground),
+                        colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentSecondary),
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("wallet_open_receive_btn")
                     ) {
                         Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1372,6 +1375,16 @@ fun NonCustodialWalletHost(
                     onResult = cb,
                     unlockedCipher = unlockedCipher
                 )
+            },
+            canUpgradeHardwareAuth = viewModel.canUpgradeActiveAccountToHardwareAuth(profile!!.accountId),
+            onPrepareEncryptCipher = { viewModel.prepareVaultEncryptCipher() },
+            onUpgradeToHardwareAuth = { unlockedEncryptCipher, cb ->
+                viewModel.upgradeActiveAccountToHardwareAuth(
+                    unlockedEncryptCipher = unlockedEncryptCipher,
+                    expectedAccountId = profile!!.accountId
+                ) { res ->
+                    cb(res.map { "Upgraded \"${it.walletName}\" to hardware-bound biometric Keystore." })
+                }
             }
         )
     }

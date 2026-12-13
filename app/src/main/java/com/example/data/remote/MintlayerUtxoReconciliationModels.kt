@@ -77,7 +77,7 @@ data class MintlayerParsedUtxo(
     val htlcSecretHashHex: String = "",
     val htlcSpendKey: String = "",
     val htlcRefundKey: String = "",
-    val htlcRefundLockKind: MintlayerLockType = MintlayerLockType.FOR_BLOCK_COUNT
+    val htlcRefundLockKind: MintlayerLockType = MintlayerLockType.UNSPECIFIED_LOCK
 )
 
 /**

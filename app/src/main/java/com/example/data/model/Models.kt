@@ -200,7 +200,8 @@ object MintlayerNetwork {
             cleanAddr.endsWith("Liquidity Pool", ignoreCase = true) ||
             cleanAddr.endsWith("Bridge Vault", ignoreCase = true) ||
             cleanAddr.endsWith("HTLC Escrow", ignoreCase = true) ||
-            alert.transactionType == AlertTransactionType.NEW_EXCHANGE_LISTING
+            alert.transactionType == AlertTransactionType.NEW_EXCHANGE_LISTING ||
+            alert.transactionType == AlertTransactionType.PRICE_TARGET
         return alert.network == NetworkType.MAINNET &&
                (isOrderbookOrListingVenue || isMainnetAddress(cleanAddr)) &&
                !isTestnetAddress(cleanAddr) &&
@@ -1721,6 +1722,12 @@ enum class AlertTransactionType(
         shortTag = "NEW DEX PAIR",
         description = "Triggered automatically when the on-chain scanner verifies a new Mintlayer native DEX (mordr1) pair or EVM Bridge liquidity pool for ML",
         colorHex = 0xFFFFD54F
+    ),
+    PRICE_TARGET(
+        displayName = "ML/USD Price Target Alerts",
+        shortTag = "PRICE TARGET",
+        description = "Triggered when the live ML/USD spot price crosses your configured High or Low price target",
+        colorHex = 0xFF00E5FF
     )
 }
 
@@ -2602,7 +2609,8 @@ data class AtomicSwapOrder(
         DexAndBridgeVenue.NATIVE_DEX
     },
     val giveTokenDecimals: Int = if (giveTokenId.isBlank()) 11 else counterTokenDecimals,
-    val askTokenDecimals: Int = if (askTokenId.isBlank()) 11 else counterTokenDecimals
+    val askTokenDecimals: Int = if (askTokenId.isBlank()) 11 else counterTokenDecimals,
+    val askBalanceAtoms: java.math.BigInteger? = null
 )
 
 data class StakingPoolLeaderboardEntry(

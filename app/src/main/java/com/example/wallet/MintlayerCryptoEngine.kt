@@ -784,7 +784,7 @@ object NativeMintlayerCryptoEngine : MintlayerCryptoEngine {
         extraCoinInputs.forEach { spec ->
             require(spec.keyIndex >= 0) { "Input keyIndex must be non-negative (got ${spec.keyIndex})." }
         }
-        val normalizedSecretHash = normalizeHex64(htlcInput.secretHashHex, "HTLC secret hash")
+        val normalizedSecretHash = normalizeHex40(htlcInput.secretHashHex, "HTLC secret hash (20-byte HASH160)")
 
         val cleanPassphrase = passphrase?.takeIf { it.isNotEmpty() }
         val accountPriv = makeDefaultAccountPrivkey(mnemonic, MAINNET, cleanPassphrase)
@@ -824,7 +824,8 @@ object NativeMintlayerCryptoEngine : MintlayerCryptoEngine {
             }
             derivedPrivKeys.add(htlcPriv)
             if (preimageHex != null) {
-                val secretBytes = hexToBytes(preimageHex)
+                val normalizedPreimage = normalizeHex64(preimageHex, "HTLC secret preimage (32-byte)")
+                val secretBytes = hexToBytes(normalizedPreimage)
                 try {
                     witnesses.add(
                         encodeWitnessHtlcSpend(
@@ -1906,7 +1907,7 @@ object NativeMintlayerCryptoEngine : MintlayerCryptoEngine {
             is TransferOutputSpec.HtlcLock -> encodeOutputHtlc(
                 amount = spec.amountAtoms.toString(),
                 tokenId = spec.tokenId?.takeIf { it.isNotBlank() },
-                secretHash = normalizeHex64(spec.secretHashHex, "HTLC secret hash"),
+                secretHash = normalizeHex40(spec.secretHashHex, "HTLC secret hash (20-byte HASH160)"),
                 spendAddress = spec.spendAddress,
                 refundAddress = spec.refundAddress,
                 refundTimelock = encodeLockForBlockCount(spec.refundTimelockBlocks.coerceAtLeast(1L).toULong()),
@@ -1998,6 +1999,14 @@ object NativeMintlayerCryptoEngine : MintlayerCryptoEngine {
         } else {
             trimmed
         }
+    }
+
+    internal fun normalizeHex40(hex: String, fieldLabel: String = "hex value"): String {
+        val clean = stripSingleHexPrefix(hex).lowercase(java.util.Locale.US)
+        require(clean.length == 40 && clean.all { it in '0'..'9' || it in 'a'..'f' }) {
+            "Invalid $fieldLabel: expected 40 hexadecimal characters (20 bytes)."
+        }
+        return clean
     }
 
     internal fun normalizeHex64(hex: String, fieldLabel: String = "hex value"): String {

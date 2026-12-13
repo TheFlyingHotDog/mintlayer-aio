@@ -150,7 +150,7 @@ class EndToEndQaVerificationTest {
         repeat(16) {
             val pair = MintlayerHtlcSwapEngine.generateSwapSecretPair()
             assertEquals("Preimage must be 32 bytes (64 hex chars)", 64, pair.secretPreimageHex.length)
-            assertEquals("SHA-256 hash must be 32 bytes (64 hex chars)", 64, pair.sha256HashHex.length)
+            assertEquals("HASH160 secret hash must be 20 bytes (40 hex chars)", 40, pair.sha256HashHex.length)
             assertTrue("Preimage must be unique per swap", seenPreimages.add(pair.secretPreimageHex))
             assertTrue("Secret hash must be unique per swap", seenHashes.add(pair.sha256HashHex))
         }

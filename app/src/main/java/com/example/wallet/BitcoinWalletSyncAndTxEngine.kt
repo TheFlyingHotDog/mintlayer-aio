@@ -756,6 +756,7 @@ class BitcoinWalletSyncAndTxEngine(
 
         var selectedInputs = origInputs.toMutableList()
         var currentInputSum = origInputSumSats
+        var finalInputs: List<BitcoinUtxoInputSpec> = origInputs
         var finalOutputs: List<BitcoinTxOutputSpec>? = null
         var finalVsize = 0L
         var finalFeeSats = 0L
@@ -780,6 +781,7 @@ class BitcoinWalletSyncAndTxEngine(
                     val actualVsize = BitcoinCryptoEngine.estimateTransactionVsize(candInputs, builtOuts)
                     val actualMinFee = requiredFeeForVsize(actualVsize) ?: return false
                     if (reqFeeWithReducible >= actualMinFee) {
+                        finalInputs = candInputs.toList()
                         finalOutputs = builtOuts
                         finalVsize = actualVsize
                         finalFeeSats = reqFeeWithReducible
@@ -796,6 +798,7 @@ class BitcoinWalletSyncAndTxEngine(
                     if (candInputSum >= neededNoChange) {
                         val leftover = Math.subtractExact(candInputSum, neededNoChange)
                         if (leftover < DUST_THRESHOLD_SATS || allowLargerMinerBurn) {
+                            finalInputs = candInputs.toList()
                             finalOutputs = outputsWithoutChange
                             finalVsize = vsizeNoChange
                             finalFeeSats = Math.subtractExact(candInputSum, fixedOutputsSum)
@@ -821,6 +824,7 @@ class BitcoinWalletSyncAndTxEngine(
                     if (candInputSum >= neededWithChange) {
                         val newChangeAmt = Math.subtractExact(Math.subtractExact(candInputSum, origOutputSumSats), reqFeeWithChange)
                         val builtOuts = origOutputs + BitcoinTxOutputSpec(fallbackChangeAddr, newChangeAmt)
+                        finalInputs = candInputs.toList()
                         finalOutputs = builtOuts
                         finalVsize = BitcoinCryptoEngine.estimateTransactionVsize(candInputs, builtOuts)
                         finalFeeSats = reqFeeWithChange
@@ -834,6 +838,7 @@ class BitcoinWalletSyncAndTxEngine(
                 if (candInputSum >= neededNoChange) {
                     val leftover = Math.subtractExact(candInputSum, neededNoChange)
                     if (leftover < DUST_THRESHOLD_SATS || allowLargerMinerBurn || !BitcoinCryptoEngine.isValidMainnetAddress(fallbackChangeAddr)) {
+                        finalInputs = candInputs.toList()
                         finalOutputs = origOutputs
                         finalVsize = vsizeNoChange
                         finalFeeSats = Math.subtractExact(candInputSum, origOutputSumSats)
@@ -846,8 +851,10 @@ class BitcoinWalletSyncAndTxEngine(
         }
 
         if (!tryFitOutputs(selectedInputs, currentInputSum)) {
+            val replacedTxIdLower = originalTx.txId.trim().lowercase()
             val extraPool = pendingSpentTracker.filterUnspentBtc(accountId, snapshot.spendableUtxos)
                 .filter { it.valueSats in 1L..MAX_BTC_SATS }
+                .filterNot { it.txid.trim().lowercase() == replacedTxIdLower }
                 .filterNot { PendingOutpoint.canonicalOutpointKey(it.txid, it.vout) in seenOrigOutpoints }
                 .filter { u ->
                     val minEconomical = runCatching {
@@ -877,6 +884,13 @@ class BitcoinWalletSyncAndTxEngine(
         val resolvedOutputs = finalOutputs ?: return Result.failure(
             IllegalStateException("Insufficient spendable BTC balance to RBF-bump fee to $cleanNewRate sat/vB.")
         )
+        val exactBalancedFee = Math.subtractExact(
+            finalInputs.sumOf { it.valueSats },
+            resolvedOutputs.sumOf { it.amountSats }
+        )
+        require(exactBalancedFee == finalFeeSats) {
+            "RBF fee invariant mismatch: input-output delta ($exactBalancedFee sats) != planned fee ($finalFeeSats sats)."
+        }
         val isSelfTransfer = externalIndices.isEmpty()
         val recipientAddr = if (isSelfTransfer) {
             resolvedOutputs.first().address
@@ -903,7 +917,7 @@ class BitcoinWalletSyncAndTxEngine(
                 feeSats = finalFeeSats,
                 changeAddress = if (finalChangeSats > 0L) changeOutAddr else "",
                 changeSats = finalChangeSats,
-                selectedInputs = selectedInputs,
+                selectedInputs = finalInputs,
                 outputs = resolvedOutputs,
                 accountId = accountId,
                 highFeeWarning = highFeeWarning,
@@ -1506,14 +1520,14 @@ class BitcoinWalletSyncAndTxEngine(
             return@withContext Result.failure(err)
         }
         val preimageBytes = NativeMintlayerCryptoEngine.hexToBytes(cleanPreimage)
-        val computedHashHex = try {
-            MintlayerHtlcSwapEngine.sha256Hex(preimageBytes)
+        val hashMatches = try {
+            MintlayerHtlcSwapEngine.preimageMatchesSecretHash(preimageBytes, verifiedHtlc.secretHashHex)
         } finally {
             preimageBytes.fill(0)
         }
-        if (!computedHashHex.equals(verifiedHtlc.secretHashHex, ignoreCase = true)) {
+        if (!hashMatches) {
             return@withContext Result.failure(
-                IllegalArgumentException("Secret preimage SHA-256 hash does not match the Bitcoin HTLC witness script hash lock.")
+                IllegalArgumentException("Secret preimage hash does not match the Bitcoin HTLC witness script hash lock.")
             )
         }
 
@@ -1673,11 +1687,12 @@ class BitcoinWalletSyncAndTxEngine(
                     )
                 }
                 val confirmations = (tipHeight - blockHeight + 1L).coerceAtLeast(0L)
-                if (confirmations < verifiedHtlc.refundCsvBlocks.toLong()) {
-                    val remaining = verifiedHtlc.refundCsvBlocks.toLong() - confirmations
+                val requiredCsv = refundCsvBlocks.toLong().coerceAtLeast(verifiedHtlc.refundCsvBlocks.toLong())
+                if (confirmations < requiredCsv) {
+                    val remaining = requiredCsv - confirmations
                     return@withContext Result.failure(
                         IllegalStateException(
-                            "Bitcoin HTLC CSV refund timelock not yet matured ($confirmations/${verifiedHtlc.refundCsvBlocks} confirmations; $remaining block(s) remaining)."
+                            "Bitcoin HTLC CSV refund timelock not yet matured ($confirmations/$requiredCsv confirmations; $remaining block(s) remaining)."
                         )
                     )
                 }

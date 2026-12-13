@@ -45,7 +45,7 @@ private fun chromostereopsisPalette(
 internal val ChromoClassicRedBluePalette = chromostereopsisPalette(
     pop = Color(0xFFFF1E27),
     recede = Color(0xFF1A4BFF),
-    onPop = Color(0xFFFFFFFF),
+    onPop = Color(0xFF000000),
     popSubdued = Color(0xFF2B0609)
 )
 
@@ -53,7 +53,7 @@ internal val ChromoClassicRedBluePalette = chromostereopsisPalette(
 internal val ChromoCrimsonAbyssPalette = chromostereopsisPalette(
     pop = Color(0xFFFF003C),
     recede = Color(0xFF3B00FF),
-    onPop = Color(0xFFFFFFFF),
+    onPop = Color(0xFF000000),
     popSubdued = Color(0xFF2B030D)
 )
 
@@ -69,7 +69,7 @@ internal val ChromoSolarUltravioletPalette = chromostereopsisPalette(
 internal val ChromoNeonCyberPalette = chromostereopsisPalette(
     pop = Color(0xFFFF007F),
     recede = Color(0xFF0044FF),
-    onPop = Color(0xFFFFFFFF),
+    onPop = Color(0xFF000000),
     popSubdued = Color(0xFF2B0317)
 )
 
@@ -77,7 +77,7 @@ internal val ChromoNeonCyberPalette = chromostereopsisPalette(
 internal val ChromoBloodAndIcePalette = chromostereopsisPalette(
     pop = Color(0xFFFF2A00),
     recede = Color(0xFF00C8FF),
-    onPop = Color(0xFFFFFFFF),
+    onPop = Color(0xFF000000),
     popSubdued = Color(0xFF2B0800)
 )
 
@@ -109,7 +109,7 @@ internal val ChromoPlasmaGoldPalette = chromostereopsisPalette(
 internal val ChromoCoralTrenchPalette = chromostereopsisPalette(
     pop = Color(0xFFFF3B30),
     recede = Color(0xFF007AFF),
-    onPop = Color(0xFFFFFFFF),
+    onPop = Color(0xFF000000),
     popSubdued = Color(0xFF2B0B09)
 )
 

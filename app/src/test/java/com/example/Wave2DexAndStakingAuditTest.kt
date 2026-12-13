@@ -432,24 +432,46 @@ class Wave2DexAndStakingAuditTest {
             }
         }
         val missingNonceBuilder = MintlayerDexTransactionBuilder(cryptoEngine = fakeCryptoEngine, apiClient = missingNonceClient)
-        val noNonceFill = missingNonceBuilder.prepareFillOrder(
+        // Pre-Orders-V1 height (< 411,800): missing nonce MUST fail closed on both FillOrder and ConcludeOrder
+        val preV1Snap = snap.copy(chainTipHeight = 400_000L)
+        val noNonceFillPreV1 = missingNonceBuilder.prepareFillOrder(
+            snapshot = preV1Snap,
+            order = order,
+            fillAmountInAskAtoms = BigInteger("10000000"),
+            receiveDestination = receiveAddr1,
+            feeRateOverrideAtomsPerKb = BigInteger("100000000000")
+        )
+        assertTrue("Missing nonce MUST fail closed on pre-V1 FillOrder", noNonceFillPreV1.isFailure)
+        assertTrue(noNonceFillPreV1.exceptionOrNull()?.message.orEmpty().contains("nonce", ignoreCase = true))
+
+        val noNonceConcludePreV1 = missingNonceBuilder.prepareConcludeOrder(
+            snapshot = preV1Snap,
+            ownOrder = preV1Snap.dexLockedOrders.first(),
+            reclaimDestination = receiveAddr1,
+            feeRateOverrideAtomsPerKb = BigInteger("100000000000")
+        )
+        assertTrue("Missing nonce MUST fail closed on pre-V1 ConcludeOrder", noNonceConcludePreV1.isFailure)
+        assertTrue(noNonceConcludePreV1.exceptionOrNull()?.message.orEmpty().contains("nonce", ignoreCase = true))
+
+        // Orders V1 Mainnet height (>= 411,800): API v2 omits / returns nonce: null -> MUST succeed with nonce = 0L (P0-3)
+        val v1Fill = missingNonceBuilder.prepareFillOrder(
             snapshot = snap,
             order = order,
             fillAmountInAskAtoms = BigInteger("10000000"),
             receiveDestination = receiveAddr1,
             feeRateOverrideAtomsPerKb = BigInteger("100000000000")
         )
-        assertTrue("Missing nonce MUST fail closed on FillOrder", noNonceFill.isFailure)
-        assertTrue(noNonceFill.exceptionOrNull()?.message.orEmpty().contains("nonce", ignoreCase = true))
+        assertTrue("Orders V1 FillOrder with missing/null nonce MUST succeed: ${v1Fill.exceptionOrNull()}", v1Fill.isSuccess)
+        assertEquals(0L, (v1Fill.getOrThrow().orderInput as OrderActionInputSpec.FillOrder).nonce)
 
-        val noNonceConclude = missingNonceBuilder.prepareConcludeOrder(
+        val v1Conclude = missingNonceBuilder.prepareConcludeOrder(
             snapshot = snap,
             ownOrder = snap.dexLockedOrders.first(),
             reclaimDestination = receiveAddr1,
             feeRateOverrideAtomsPerKb = BigInteger("100000000000")
         )
-        assertTrue("Missing nonce MUST fail closed on ConcludeOrder", noNonceConclude.isFailure)
-        assertTrue(noNonceConclude.exceptionOrNull()?.message.orEmpty().contains("nonce", ignoreCase = true))
+        assertTrue("Orders V1 ConcludeOrder with missing/null nonce MUST succeed: ${v1Conclude.exceptionOrNull()}", v1Conclude.isSuccess)
+        assertEquals(0L, (v1Conclude.getOrThrow().orderInput as OrderActionInputSpec.ConcludeOrder).nonce)
     }
 
     @Test

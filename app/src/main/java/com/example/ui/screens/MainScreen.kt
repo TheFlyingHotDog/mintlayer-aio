@@ -396,8 +396,9 @@ fun MainScreen(
                                     onNavigateToFeature = { targetNavIndex, targetSubTab, _ ->
                                         when (targetNavIndex) {
                                             0 -> targetSubTab?.let { viewModel.setWalletsHubSubTab(it) }
-                                            2 -> viewModel.setIntelAnalyticsSection(3)
-                                            3 -> targetSubTab?.let { viewModel.setIntelHubSubTab(it) }
+                                            1 -> viewModel.setTradeHubSubTab(targetSubTab ?: 0)
+                                            2 -> viewModel.setStakeHubSubTab(targetSubTab ?: 0)
+                                            3 -> viewModel.setIntelHubSubTab(targetSubTab ?: 0)
                                             4 -> targetSubTab?.let { viewModel.setAlertsSubTab(it) }
                                         }
                                         viewModel.setNavIndex(targetNavIndex)

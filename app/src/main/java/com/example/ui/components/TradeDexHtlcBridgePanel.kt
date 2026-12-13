@@ -69,6 +69,9 @@ import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
+import com.example.ui.theme.OnAccentPrimary
+import com.example.ui.theme.OnAccentSecondary
+import com.example.ui.theme.OnAccentWarning
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
@@ -120,12 +123,20 @@ fun TradeDexHtlcBridgeCard(
     onRecoverBtcHtlcSwap: ((PersistedHtlcSwapRecord, Int) -> Unit)? = null,
     onRemoveConfirmedHtlcSwap: ((String) -> Unit)? = null,
     onActivateBitcoinWallet: (() -> Unit)? = null,
-    isActivatingBitcoinWallet: Boolean = false
+    isActivatingBitcoinWallet: Boolean = false,
+    externalSelectedTab: Int? = null,
+    onExternalSelectTab: ((Int) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val spacing = currentCardSpacing()
     val bech32mMode = LocalBech32mDisplayMode.current
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var localSelectedTab by rememberSaveable { mutableIntStateOf(externalSelectedTab ?: 0) }
+    val selectedTab = externalSelectedTab ?: localSelectedTab
+    fun selectTab(idx: Int) {
+        val clean = idx.coerceIn(0, 2)
+        localSelectedTab = clean
+        onExternalSelectTab?.invoke(clean)
+    }
     var revealedSecretIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isAuthenticatingSecret by remember { mutableStateOf(false) }
     var pendingCopySecretSwap by remember { mutableStateOf<PersistedHtlcSwapRecord?>(null) }
@@ -193,7 +204,7 @@ fun TradeDexHtlcBridgeCard(
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 44.dp)
-                            .clickable { selectedTab = idx }
+                            .clickable { selectTab(idx) }
                             .testTag("trade_desk_tab_$idx")
                     ) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)) {
@@ -265,7 +276,7 @@ fun TradeDexHtlcBridgeCard(
 
                     Button(
                         onClick = onCreateDexOrder,
-                        colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = ObsidianBackground),
+                        colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentSecondary),
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp)
@@ -375,7 +386,7 @@ fun TradeDexHtlcBridgeCard(
                 1 -> {
                     Button(
                         onClick = onInitiateHtlc,
-                        colors = ButtonDefaults.buttonColors(containerColor = WhaleGold, contentColor = ObsidianBackground),
+                        colors = ButtonDefaults.buttonColors(containerColor = WhaleGold, contentColor = OnAccentWarning),
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp)
@@ -392,7 +403,7 @@ fun TradeDexHtlcBridgeCard(
                         Button(
                             enabled = !isActivatingBitcoinWallet,
                             onClick = onActivateBitcoinWallet,
-                            colors = ButtonDefaults.buttonColors(containerColor = WhaleGold, contentColor = ObsidianBackground),
+                            colors = ButtonDefaults.buttonColors(containerColor = WhaleGold, contentColor = OnAccentWarning),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = 46.dp)
@@ -490,7 +501,7 @@ fun TradeDexHtlcBridgeCard(
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                             Button(
                                                 onClick = { onClaimHtlc(htlc) },
-                                                colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = ObsidianBackground),
+                                                colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentSecondary),
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .defaultMinSize(minHeight = 44.dp)
@@ -738,7 +749,7 @@ fun TradeDexHtlcBridgeCard(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
                             onClick = { onStartBridge(BridgeDirection.MINTLAYER_TO_EVM) },
-                            colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = ObsidianBackground),
+                            colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = OnAccentPrimary),
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 48.dp)
@@ -996,6 +1007,7 @@ fun TradeExecutionDeskHost(
     val trackedBridgeTransfers by viewModel.trackedBridgeTransfers.collectAsState()
     val persistedHtlcSwaps by viewModel.persistedHtlcSwaps.collectAsState()
     val isSyncingBridgeFees by viewModel.isSyncingBridgeFees.collectAsState()
+    val tradeHubSubTab by viewModel.tradeHubSubTab.collectAsState()
     val activeSheetRequest by viewModel.activeTradeSheetRequest.collectAsState()
     val inspectedTx by viewModel.inspectedTxDetail.collectAsState()
     val hideBalances by viewModel.hideBalances.collectAsState()
@@ -1065,6 +1077,8 @@ fun TradeExecutionDeskHost(
         bridgeFees = bridgeFees,
         trackedBridgeTransfers = trackedBridgeTransfers,
         isSyncingBridgeFees = isSyncingBridgeFees,
+        externalSelectedTab = tradeHubSubTab,
+        onExternalSelectTab = { viewModel.setTradeHubSubTab(it) },
         onCreateDexOrder = { requireSyncedWallet { viewModel.openTradeSheet(ActiveTradeSheetRequest.CreateDexOrder) } },
         onConcludeDexOrder = { own -> requireSyncedWallet { viewModel.openTradeSheet(ActiveTradeSheetRequest.ConcludeDexOrder(own)) } },
         onInitiateHtlc = { requireSyncedWallet { viewModel.openTradeSheet(ActiveTradeSheetRequest.InitiateHtlcSwap) } },

@@ -189,7 +189,7 @@ class MintlayerTransactionBuilder(
                 )
             }
             estimatedBytes = sweepBytes
-            feeAtoms = sweepFee
+            feeAtoms = selectedSum - sendAtoms
         }
 
         val changeAtoms = selectedSum - sendAtoms - feeAtoms
