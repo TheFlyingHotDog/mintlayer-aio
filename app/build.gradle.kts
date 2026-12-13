@@ -12,8 +12,8 @@ android {
     applicationId = "com.aistudio.mlsurveillance.qwnxkr"
     minSdk = 24
     targetSdk = 36
-    versionCode = 19
-    versionName = "2.1.7"
+    versionCode = 20
+    versionName = "2.1.8"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
