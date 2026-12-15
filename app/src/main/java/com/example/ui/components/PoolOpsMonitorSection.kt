@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
@@ -126,7 +127,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.math.BigInteger
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import javax.crypto.Cipher
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -535,6 +539,11 @@ fun PoolOpsMonitorHost(
 
                 // Live ML-PoolOps Telemetry Anomalies
                 val telemetryAnomalies = h?.telemetry?.anomalies.orEmpty()
+                val liveNowMs = if (telemetryAnomalies.isNotEmpty() || events.isNotEmpty()) {
+                    rememberLiveTickerNowMs(intervalMs = 30_000L)
+                } else {
+                    System.currentTimeMillis()
+                }
                 if (telemetryAnomalies.isNotEmpty()) {
                     Column(
                         modifier = Modifier
@@ -549,6 +558,16 @@ fun PoolOpsMonitorHost(
                             fontWeight = FontWeight.Black,
                             fontSize = 11.sp
                         )
+                        if (h != null && h.timestampMs > 0L) {
+                            Text(
+                                text = "Live check • ${formatPoolOpsEventTimestamp(h.timestampMs, liveNowMs)}",
+                                color = TextMuted,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontSize = 10.sp,
+                                softWrap = true,
+                                modifier = Modifier.testTag("poolops_anomalies_checked_at")
+                            )
+                        }
                         telemetryAnomalies.take(4).forEach { anomaly ->
                             val anomAccent = when (anomaly.severity.trim().lowercase(Locale.US)) {
                                 "critical", "error" -> FieryRed
@@ -602,47 +621,11 @@ fun PoolOpsMonitorHost(
 
                 // Recent Live SSE Events
                 if (events.isNotEmpty()) {
-                    HorizontalDivider(color = BorderSubtle.copy(alpha = 0.7f))
-                    Text(
-                        text = "LIVE POOLOPS EVENTS (${events.size})",
-                        color = WhaleGold,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.5.sp
+                    PoolOpsLiveEventsSection(
+                        events = events,
+                        nowMs = liveNowMs,
+                        onClearEvents = { viewModel.clearPoolOpsRecentEvents() }
                     )
-                    events.take(4).forEach { ev ->
-                        val evAccent = when (ev.severity.uppercase(Locale.US)) {
-                            "CRITICAL" -> FieryRed
-                            "HIGH" -> WhaleGold
-                            else -> NeonCyan
-                        }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(ObsidianBackground)
-                                .border(1.dp, evAccent.copy(alpha = 0.4f), RoundedCornerShape(7.dp))
-                                .padding(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = "[${ev.severity.uppercase(Locale.US)}] ${ev.title}",
-                                color = evAccent,
-                                fontFamily = RobotoMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.5.sp,
-                                softWrap = true
-                            )
-                            if (ev.message.isNotBlank()) {
-                                Text(
-                                    text = ev.message,
-                                    color = TextSecondary,
-                                    fontSize = 11.5.sp,
-                                    softWrap = true
-                                )
-                            }
-                        }
-                    }
                 }
 
                 statusMsg?.takeIf { it.isNotBlank() }?.let { msg ->
@@ -1317,10 +1300,11 @@ internal fun ColdDecommissionReturnDialog(
         !poolIdMismatch &&
         feeValid
 
+    val dialogSecurePolicy = rememberSensitiveDialogSecurePolicy()
     AlertDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
         properties = DialogProperties(
-            securePolicy = SecureFlagPolicy.SecureOn,
+            securePolicy = dialogSecurePolicy,
             dismissOnBackPress = !isSubmitting,
             dismissOnClickOutside = !isSubmitting
         ),
@@ -2301,10 +2285,11 @@ internal fun PoolOpsPairingDialog(
     }
 
     val pairingBusy = isExchangingCode || isPairingBusy
+    val dialogSecurePolicy = rememberSensitiveDialogSecurePolicy()
     AlertDialog(
         onDismissRequest = { if (!pairingBusy) onDismiss() },
         properties = DialogProperties(
-            securePolicy = SecureFlagPolicy.SecureOn,
+            securePolicy = dialogSecurePolicy,
             dismissOnBackPress = !pairingBusy,
             dismissOnClickOutside = !pairingBusy
         ),
@@ -2761,5 +2746,135 @@ private fun formatUptime(seconds: Long): String {
         days > 0L -> "${days}d ${hours}h"
         hours > 0L -> "${hours}h ${mins}m"
         else -> "${mins}m"
+    }
+}
+
+internal fun formatPoolOpsEventTimestamp(
+    timestampMs: Long,
+    nowMs: Long = System.currentTimeMillis(),
+    timeZone: TimeZone = TimeZone.getDefault(),
+    locale: Locale = Locale.getDefault()
+): String {
+    if (timestampMs <= 0L) return "Unknown time"
+    val fmt = SimpleDateFormat("MMM d, yyyy • h:mm:ss a", locale).apply {
+        this.timeZone = timeZone
+    }
+    val absolute = fmt.format(Date(timestampMs))
+    val relative = formatTimeAgo(timestampMs, nowMs)
+    return "$absolute ($relative)"
+}
+
+@Composable
+internal fun PoolOpsLiveEventsSection(
+    events: List<PoolOpsSseEvent>,
+    onClearEvents: () -> Unit,
+    nowMs: Long = System.currentTimeMillis(),
+    timeZone: TimeZone = TimeZone.getDefault(),
+    locale: Locale = Locale.getDefault()
+) {
+    if (events.isEmpty()) return
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("poolops_live_events_section"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        HorizontalDivider(color = BorderSubtle.copy(alpha = 0.7f))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "LIVE POOLOPS EVENTS (${events.size})",
+                color = WhaleGold,
+                fontFamily = RobotoMonoFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.5.sp,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
+            Row(
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 32.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(ObsidianBackground)
+                    .border(1.dp, BorderSubtle, RoundedCornerShape(6.dp))
+                    .clickable(onClick = onClearEvents)
+                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                    .testTag("poolops_clear_events_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.DeleteOutline,
+                    contentDescription = "Clear PoolOps events",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = "CLEAR",
+                    color = TextSecondary,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.5.sp
+                )
+            }
+        }
+        events.take(4).forEach { ev ->
+            val evAccent = when (ev.severity.uppercase(Locale.US)) {
+                "CRITICAL" -> FieryRed
+                "HIGH" -> WhaleGold
+                else -> NeonCyan
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(ObsidianBackground)
+                    .border(1.dp, evAccent.copy(alpha = 0.4f), RoundedCornerShape(7.dp))
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = "[${ev.severity.uppercase(Locale.US)}] ${ev.title}",
+                    color = evAccent,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.5.sp,
+                    softWrap = true
+                )
+                Text(
+                    text = formatPoolOpsEventTimestamp(
+                        timestampMs = ev.timestampMs,
+                        nowMs = nowMs,
+                        timeZone = timeZone,
+                        locale = locale
+                    ),
+                    color = TextMuted,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontSize = 10.sp,
+                    softWrap = true,
+                    modifier = Modifier.testTag("poolops_event_timestamp_${ev.eventId}")
+                )
+                if (ev.message.isNotBlank()) {
+                    Text(
+                        text = ev.message,
+                        color = TextSecondary,
+                        fontSize = 11.5.sp,
+                        softWrap = true
+                    )
+                }
+            }
+        }
+        if (events.size > 4) {
+            Text(
+                text = "Showing 4 most recent of ${events.size} events • Tap CLEAR to dismiss all",
+                color = TextMuted,
+                fontFamily = RobotoMonoFontFamily,
+                fontSize = 10.sp,
+                softWrap = true,
+                modifier = Modifier.testTag("poolops_events_overflow_note")
+            )
+        }
     }
 }

@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Phonelink
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
@@ -60,6 +62,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -68,6 +72,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -92,15 +97,19 @@ import com.example.data.model.MintlayerNetwork
 import com.example.data.remote.MintlayerApiV2Client
 import com.example.ui.components.AccidentalTapGuardDefaults
 import com.example.ui.components.ClearSecretsOnBackgroundEffect
+import com.example.ui.components.DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS
 import com.example.ui.components.DestructiveTypedConfirmDialog
 import com.example.ui.components.HoldToConfirmButton
 import com.example.ui.components.InAppAuthPromptGuard
+import com.example.ui.components.LocalAllowScreenMirroring
 import com.example.ui.components.LocalSecureDialogPolicy
 import com.example.ui.components.PoolOpsMonitorHost
 import com.example.ui.components.SecureScreenEffect
 import com.example.ui.components.SimpleConfirmDialog
+import com.example.ui.components.copySensitiveToClipboardSafe
 import com.example.ui.components.currentCardSpacing
 import com.example.ui.components.rememberDebouncedAction
+import com.example.ui.components.rememberSensitiveDialogSecurePolicy
 import com.example.ui.components.rememberTapDebounceGate
 import com.example.ui.components.rememberTransitionArmGuard
 import com.example.ui.components.safeReadClipboardText
@@ -147,6 +156,7 @@ fun PoolOperatorHubScreen(
     val coldDecommState by viewModel.coldDecommWalletState.collectAsStateWithLifecycle()
     val mainWalletProfile by viewModel.nonCustodialVaultProfile.collectAsStateWithLifecycle()
     val hideBalances by viewModel.hideBalances.collectAsState()
+    val phoneLinkModeEnabled by viewModel.phoneLinkModeEnabled.collectAsStateWithLifecycle()
     val spacing = currentCardSpacing()
 
     var createDialogRole by remember { mutableStateOf<PoolOperatorWalletRole?>(null) }
@@ -168,6 +178,24 @@ fun PoolOperatorHubScreen(
     ) {
         item(key = "pool_operator_ml_poolops_notice") {
             PoolOperatorCompanionNoticeCard()
+        }
+
+        item(key = "pool_operator_phone_link_mode") {
+            WindowsPhoneLinkCompatibilityCard(
+                enabled = phoneLinkModeEnabled,
+                onToggle = { enabled ->
+                    viewModel.setPhoneLinkModeEnabled(enabled)
+                    Toast.makeText(
+                        context,
+                        if (enabled) {
+                            "Windows Phone Link Mode ON (screen mirroring & cross-device copy/paste enabled)"
+                        } else {
+                            "Windows Phone Link Mode OFF (FLAG_SECURE & sensitive clipboard protection restored)"
+                        },
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            )
         }
 
         item(key = "pool_operator_separation_overview") {
@@ -533,6 +561,81 @@ private fun PoolOperatorCompanionNoticeCard() {
                 color = TextSecondary,
                 fontSize = 12.sp,
                 lineHeight = 17.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun WindowsPhoneLinkCompatibilityCard(
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit
+) {
+    val spacing = currentCardSpacing()
+    val borderAccent = if (enabled) WhaleGold else NeonCyan.copy(alpha = 0.45f)
+    Surface(
+        color = SurfaceDark,
+        shape = AppThemeFlushCardShape,
+        border = BorderStroke(1.dp, borderAccent),
+        modifier = Modifier
+            .fillMaxWidth()
+            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+            .testTag("pool_operator_phone_link_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(spacing.cardInternalPadding),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Phonelink,
+                    contentDescription = null,
+                    tint = if (enabled) WhaleGold else NeonCyan,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "WINDOWS PHONE LINK MODE",
+                        color = if (enabled) WhaleGold else TextPrimary,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 12.5.sp
+                    )
+                    Text(
+                        text = if (enabled) {
+                            "ACTIVE · PC screen mirroring & cross-device copy/paste unlocked"
+                        } else {
+                            "OFF (Recommended) · FLAG_SECURE & sensitive clipboard lock active"
+                        },
+                        color = if (enabled) WhaleGold else TextSecondary,
+                        fontSize = 11.sp
+                    )
+                }
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = onToggle,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = OnAccentWarning,
+                        checkedTrackColor = WhaleGold,
+                        uncheckedThumbColor = TextSecondary,
+                        uncheckedTrackColor = ObsidianBackground
+                    ),
+                    modifier = Modifier.testTag("pool_operator_phone_link_toggle")
+                )
+            }
+            Text(
+                text = if (enabled) {
+                    "Fixes the black screen in Windows Phone Link mirroring and lets copied seed phrases, addresses, and hex sync to Windows clipboard (still auto-clears on Android in 45s). Turn OFF after PC setup to re-lock FLAG_SECURE."
+                } else {
+                    "Enable temporarily if you mirror Mintlayer AIO in Windows Phone Link (fixes black screen on wallet/vault screens) or need Phone Link cross-device copy/paste for secrets. Public mtc1… addresses already sync either way."
+                },
+                color = if (enabled) WhaleGold.copy(alpha = 0.92f) else TextSecondary,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp
             )
         }
     }
@@ -1532,13 +1635,17 @@ private fun PoolOperatorRoleWalletCard(
 }
 
 @Composable
-private fun CreatePoolOperatorWalletDialog(
+internal fun CreatePoolOperatorWalletDialog(
     role: PoolOperatorWalletRole,
     isMainWalletSubAccount: Boolean = false,
     generateMnemonic: (Int) -> String,
     onConfirmSave: (String, Boolean, (Result<*>) -> Unit) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val phoneLinkActive = LocalAllowScreenMirroring.current
+    val dialogSecurePolicy = rememberSensitiveDialogSecurePolicy()
+    val accent = if (role == PoolOperatorWalletRole.COLD_DECOMMISSION) WhaleGold else NeonCyan
     val defaultWords = if (role == PoolOperatorWalletRole.COLD_DECOMMISSION) 24 else 12
     var wordCount by remember(role) { mutableIntStateOf(defaultWords) }
     var phrase by remember(role, wordCount) { mutableStateOf(generateMnemonic(wordCount)) }
@@ -1552,12 +1659,24 @@ private fun CreatePoolOperatorWalletDialog(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var pendingWordCountSwitch by remember { mutableStateOf<Int?>(null) }
     var showDiscardConfirm by remember { mutableStateOf(false) }
+    var seedCopied by remember(role, phrase) { mutableStateOf(false) }
+    // Brief grace window after explicit "Copy Seed Phrase" so the operator can switch to a
+    // password manager to paste the phrase and return to complete verification without losing it.
+    var copyBackupGraceUntilMs by remember(role, phrase) { mutableLongStateOf(0L) }
+
+    LaunchedEffect(seedCopied) {
+        if (seedCopied) {
+            delay(DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS)
+            seedCopied = false
+        }
+    }
 
     // P0-11: Protect Cold Decommission / Pool Operator recovery phrases from screenshots, Recents, & background leaks.
-    // Guard against wiping during active biometric/PIN keystore auth so auth does not destroy the user's written phrase.
+    // Guard against wiping during active biometric/PIN keystore auth or the brief 60s paste-to-vault grace window.
     SecureScreenEffect(enabled = true)
     ClearSecretsOnBackgroundEffect {
-        if (!isSaving && !InAppAuthPromptGuard.isPromptActive()) {
+        val inCopyGrace = SystemClock.elapsedRealtime() <= copyBackupGraceUntilMs
+        if (!isSaving && !InAppAuthPromptGuard.isPromptActive() && !inCopyGrace) {
             phrase = ""
             verifyWord1Input = ""
             verifyWord2Input = ""
@@ -1603,7 +1722,7 @@ private fun CreatePoolOperatorWalletDialog(
     AlertDialog(
         onDismissRequest = requestSafeDismiss,
         properties = DialogProperties(
-            securePolicy = SecureFlagPolicy.SecureOn,
+            securePolicy = dialogSecurePolicy,
             dismissOnBackPress = !isSaving && words.isEmpty(),
             dismissOnClickOutside = false
         ),
@@ -1722,8 +1841,59 @@ private fun CreatePoolOperatorWalletDialog(
                     }
                 }
 
+                // Copy seed phrase securely (EXTRA_IS_SENSITIVE + 45s auto-clear)
+                OutlinedButton(
+                    enabled = !isSaving && words.size >= 12,
+                    onClick = {
+                        val copied = copySensitiveToClipboardSafe(
+                            context = context,
+                            label = "${role.title} Recovery Phrase",
+                            secret = phrase,
+                            autoClearMs = DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS
+                        )
+                        if (copied) {
+                            seedCopied = true
+                            copyBackupGraceUntilMs = SystemClock.elapsedRealtime() + 60_000L
+                            Toast.makeText(
+                                context,
+                                if (phoneLinkActive) {
+                                    "Seed phrase copied (Phone Link sync ON · auto-clears in 45s)"
+                                } else {
+                                    "Seed phrase copied (marked sensitive · auto-clears in 45s)"
+                                },
+                                Toast.LENGTH_LONG
+                            ).show()
+                        } else {
+                            Toast.makeText(
+                                context,
+                                "Unable to copy seed phrase to clipboard",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    border = BorderStroke(1.dp, (if (seedCopied) MintlayerGreen else accent).copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("create_pool_operator_copy_seed_btn")
+                ) {
+                    Icon(
+                        imageVector = if (seedCopied) Icons.Default.CheckCircle else Icons.Default.ContentCopy,
+                        contentDescription = null,
+                        tint = if (seedCopied) MintlayerGreen else accent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (seedCopied) "COPIED · AUTO-CLEARS IN 45s" else "COPY SEED PHRASE (AUTO-CLEARS 45s)",
+                        color = if (seedCopied) MintlayerGreen else accent,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp
+                    )
+                }
+
                 Text(
-                    text = "BACKUP VERIFICATION (REQUIRED): Enter Word #${verifyIndex1 + 1} and Word #${verifyIndex2 + 1} from your written copy.",
+                    text = "BACKUP VERIFICATION (REQUIRED): Enter Word #${verifyIndex1 + 1} and Word #${verifyIndex2 + 1} from your saved copy.",
                     color = MintlayerGreen,
                     fontFamily = RobotoMonoFontFamily,
                     fontWeight = FontWeight.Bold,
@@ -1789,7 +1959,7 @@ private fun CreatePoolOperatorWalletDialog(
                         modifier = Modifier.testTag("create_pool_operator_ack_checkbox")
                     )
                     Text(
-                        text = "I wrote down this ${role.title} recovery phrase offline.",
+                        text = "I backed up this ${role.title} recovery phrase safely.",
                         color = TextPrimary,
                         fontSize = 12.sp
                     )
@@ -1918,7 +2088,7 @@ private fun ImportPoolOperatorWalletDialog(
     AlertDialog(
         onDismissRequest = requestSafeDismiss,
         properties = DialogProperties(
-            securePolicy = SecureFlagPolicy.SecureOn,
+            securePolicy = rememberSensitiveDialogSecurePolicy(),
             dismissOnBackPress = !isImporting && mnemonicInput.isBlank() && passphraseInput.isBlank(),
             dismissOnClickOutside = false
         ),
@@ -2051,6 +2221,7 @@ private fun PoolOperatorKeysAndPhraseDialog(
     onRevealPhraseWithCipher: ((Cipher?, (Result<String>) -> Unit) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val phoneLinkActive = LocalAllowScreenMirroring.current
     val accent = if (role == PoolOperatorWalletRole.COLD_DECOMMISSION) WhaleGold else NeonCyan
     var revealedPhrase by remember(role) { mutableStateOf<String?>(null) }
     var spotInput by remember(role) { mutableStateOf("") }
@@ -2059,6 +2230,14 @@ private fun PoolOperatorKeysAndPhraseDialog(
     var isWiping by remember(role) { mutableStateOf(false) }
     var statusErr by remember(role) { mutableStateOf<String?>(null) }
     var wipeErr by remember(role) { mutableStateOf<String?>(null) }
+    var revealedSeedCopied by remember(role, revealedPhrase) { mutableStateOf(false) }
+
+    LaunchedEffect(revealedSeedCopied) {
+        if (revealedSeedCopied) {
+            delay(DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS)
+            revealedSeedCopied = false
+        }
+    }
 
     val revealedWords = remember(revealedPhrase) {
         revealedPhrase?.split(" ")?.filter { it.isNotBlank() }.orEmpty()
@@ -2098,7 +2277,7 @@ private fun PoolOperatorKeysAndPhraseDialog(
             }
         },
         properties = DialogProperties(
-            securePolicy = SecureFlagPolicy.SecureOn,
+            securePolicy = rememberSensitiveDialogSecurePolicy(),
             dismissOnBackPress = !isRevealing && !isWiping,
             dismissOnClickOutside = !isRevealing && !isWiping
         ),
@@ -2264,6 +2443,54 @@ private fun PoolOperatorKeysAndPhraseDialog(
                                     }
                                 }
                             }
+                        }
+
+                        OutlinedButton(
+                            enabled = revealedWords.size >= 12,
+                            onClick = {
+                                val phraseToCopy = revealedPhrase.orEmpty()
+                                val copied = copySensitiveToClipboardSafe(
+                                    context = context,
+                                    label = "${role.title} Recovery Phrase",
+                                    secret = phraseToCopy,
+                                    autoClearMs = DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS
+                                )
+                                if (copied) {
+                                    revealedSeedCopied = true
+                                    Toast.makeText(
+                                        context,
+                                        if (phoneLinkActive) {
+                                            "Seed phrase copied (Phone Link sync ON · auto-clears in 45s)"
+                                        } else {
+                                            "Seed phrase copied (marked sensitive · auto-clears in 45s)"
+                                        },
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                (if (revealedSeedCopied) MintlayerGreen else accent).copy(alpha = 0.65f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp)
+                                .testTag("pool_operator_keys_copy_seed_btn")
+                        ) {
+                            Icon(
+                                imageVector = if (revealedSeedCopied) Icons.Default.CheckCircle else Icons.Default.ContentCopy,
+                                contentDescription = null,
+                                tint = if (revealedSeedCopied) MintlayerGreen else accent,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (revealedSeedCopied) "COPIED · AUTO-CLEARS IN 45s" else "COPY SEED PHRASE (AUTO-CLEARS 45s)",
+                                color = if (revealedSeedCopied) MintlayerGreen else accent,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.5.sp
+                            )
                         }
                     }
 
@@ -2522,7 +2749,7 @@ private fun PoolOperatorSweepSendDialog(
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         properties = DialogProperties(
-            securePolicy = SecureFlagPolicy.SecureOn,
+            securePolicy = rememberSensitiveDialogSecurePolicy(),
             dismissOnBackPress = !busy,
             dismissOnClickOutside = !busy
         ),

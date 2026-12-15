@@ -77,6 +77,7 @@ import com.example.ui.components.InAppAuthPromptGuard
 import com.example.ui.components.LocalBech32mDisplayMode
 import com.example.ui.components.LocalSecureDialogPolicy
 import com.example.ui.components.SecureScreenEffect
+import com.example.ui.components.rememberSensitiveDialogSecurePolicy
 import com.example.ui.components.rememberTapDebounceGate
 import com.example.ui.components.rememberTransitionArmGuard
 import com.example.ui.theme.BitcoinOnOrangeInk
@@ -201,7 +202,7 @@ fun TransactionDetailBottomSheet(
         onDismissRequest = { if (!isRbfWorking) onDismiss() },
         sheetState = sheetState,
         properties = ModalBottomSheetProperties(
-            securePolicy = if (canShowRbf) SecureFlagPolicy.SecureOn else LocalSecureDialogPolicy.current,
+            securePolicy = rememberSensitiveDialogSecurePolicy(requireSecure = canShowRbf),
             shouldDismissOnBackPress = !isRbfWorking
         ),
         containerColor = SurfaceDark,

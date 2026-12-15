@@ -69,6 +69,7 @@ import com.example.ui.components.AccidentalTapGuardDefaults
 import com.example.ui.components.HoldToConfirmButton
 import com.example.ui.components.InAppAuthPromptGuard
 import com.example.ui.components.SecureScreenEffect
+import com.example.ui.components.rememberSensitiveDialogSecurePolicy
 import com.example.ui.components.rememberDebouncedAction
 import com.example.ui.components.rememberTapDebounceGate
 import com.example.ui.components.rememberTransitionArmGuard
@@ -231,7 +232,7 @@ fun StakingActionBottomSheet(
         onDismissRequest = { if (!isWorking) onDismiss() },
         sheetState = sheetState,
         properties = ModalBottomSheetProperties(
-            securePolicy = SecureFlagPolicy.SecureOn,
+            securePolicy = rememberSensitiveDialogSecurePolicy(),
             shouldDismissOnBackPress = !isWorking
         ),
         containerColor = SurfaceDark,

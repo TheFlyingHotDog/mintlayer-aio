@@ -149,14 +149,15 @@ class MainActivity : FragmentActivity() {
             val isAppLocked by viewModel.isAppLocked.collectAsState()
             val appLockEnabled by viewModel.appLockEnabled.collectAsStateWithLifecycle()
             val hideBalances by viewModel.hideBalances.collectAsStateWithLifecycle()
+            val phoneLinkModeEnabled by viewModel.phoneLinkModeEnabled.collectAsStateWithLifecycle()
             val view = androidx.compose.ui.platform.LocalView.current
             val sysDark = (androidx.compose.ui.platform.LocalConfiguration.current.uiMode and
                 Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
             val isLight = prefs.visualTheme.effectiveIsLight(sysDark)
-            val secureDialogPolicy = if (isAppLocked || appLockEnabled || hideBalances) {
-                SecureFlagPolicy.SecureOn
-            } else {
-                SecureFlagPolicy.Inherit
+            val secureDialogPolicy = when {
+                phoneLinkModeEnabled -> SecureFlagPolicy.SecureOff
+                isAppLocked || appLockEnabled || hideBalances -> SecureFlagPolicy.SecureOn
+                else -> SecureFlagPolicy.Inherit
             }
             androidx.compose.runtime.SideEffect {
                 androidx.core.view.WindowCompat.getInsetsController(window, view).apply {
@@ -164,10 +165,13 @@ class MainActivity : FragmentActivity() {
                     isAppearanceLightNavigationBars = isLight
                 }
             }
-            com.example.ui.components.SecureScreenEffect(
-                enabled = isAppLocked || appLockEnabled || hideBalances
-            )
-            CompositionLocalProvider(LocalSecureDialogPolicy provides secureDialogPolicy) {
+            CompositionLocalProvider(
+                com.example.ui.components.LocalAllowScreenMirroring provides phoneLinkModeEnabled,
+                LocalSecureDialogPolicy provides secureDialogPolicy
+            ) {
+                com.example.ui.components.SecureScreenEffect(
+                    enabled = isAppLocked || appLockEnabled || hideBalances
+                )
                 MyApplicationTheme(visualTheme = prefs.visualTheme) {
                     Surface(
                         modifier = Modifier

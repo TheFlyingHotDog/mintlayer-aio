@@ -761,6 +761,64 @@ class CoreV150CompatibilityAuditTest {
         assertTrue("Rejection error should explain generic v1.5.0 submission failure: $errMsg", errMsg.contains("Transaction submission failed"))
     }
 
+    @Test
+    fun submitSignedTransaction_sendsUnquotedRawHexAsTextPlainAndPreservesFlatBlockRewardSourceType() = runTest {
+        var capturedContentType: String? = null
+        var capturedRawBody: String? = null
+        val returnedTxId = "ee".repeat(32)
+        val rawSignedHex = "01020304AABBCCDD"
+
+        val client = buildTestApiClient { req ->
+            when {
+                req.method == "POST" && req.url.encodedPath == "/api/v2/transaction" -> {
+                    capturedContentType = req.body?.contentType()?.toString()
+                    val buf = okio.Buffer()
+                    req.body?.writeTo(buf)
+                    capturedRawBody = buf.readUtf8()
+                    200 to """{"tx_id":"$returnedTxId"}"""
+                }
+                req.method == "GET" && req.url.encodedPath.endsWith("/spendable-utxos") -> {
+                    200 to """
+                        [
+                          {
+                            "outpoint": {
+                              "source_type": "BlockReward",
+                              "source_id": "${"99".repeat(32)}",
+                              "index": 0
+                            },
+                            "utxo": {
+                              "type": "Transfer",
+                              "destination": "${testBech32m("mtc", 21, 7)}",
+                              "value": { "type": "Coin", "amount": { "atoms": "100000000000", "decimal": "1" } }
+                            }
+                          }
+                        ]
+                    """.trimIndent()
+                }
+                else -> 404 to "{}"
+            }
+        }
+
+        val submitRes = client.submitSignedTransaction(signedTxHex = "0x$rawSignedHex", expectedTxId = returnedTxId)
+        assertTrue("Valid raw-hex broadcast must succeed: ${submitRes.exceptionOrNull()}", submitRes.isSuccess)
+        assertEquals(returnedTxId, submitRes.getOrNull())
+        assertEquals(
+            "POST /api/v2/transaction must send raw unquoted lowercase hex (HexEncoded::<SignedTransaction>::from_str)",
+            rawSignedHex.lowercase(),
+            capturedRawBody
+        )
+        assertTrue(
+            "POST /api/v2/transaction must use text/plain Content-Type, got: $capturedContentType",
+            capturedContentType?.startsWith("text/plain", ignoreCase = true) == true
+        )
+
+        val rewardAddr = testBech32m("mtc", 21, 7)
+        val utxos = client.fetchSpendableUtxosForSigning(rewardAddr)
+        assertEquals(1, utxos.size)
+        assertEquals("BlockReward", utxos.first().outpoint.sourceType)
+        assertEquals("99".repeat(32), utxos.first().outpoint.sourceId)
+    }
+
     // =========================================================================
     // 4. CONFIRMATIONS PARSING ("0", "15", INTEGER, AND null)
     // =========================================================================

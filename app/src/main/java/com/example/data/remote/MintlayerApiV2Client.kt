@@ -1444,9 +1444,11 @@ class MintlayerApiV2Client(
         }
         val flatTxId = outpointObj.optCleanString("tx_id")
             .ifBlank { outpointObj.optCleanString("source_id") }
+        val flatSourceType = outpointObj.optCleanString("source_type", "Transaction")
+            .ifBlank { "Transaction" }
         return if (flatTxId.isNotBlank() && !flatTxId.startsWith("{")) {
             MintlayerOutpoint(
-                sourceType = "Transaction",
+                sourceType = flatSourceType,
                 sourceId = flatTxId,
                 index = index,
                 hasExplicitOutpoint = true
@@ -2054,10 +2056,10 @@ class MintlayerApiV2Client(
         signedTxHex: String,
         expectedTxId: String = ""
     ): Result<String> = withContext(Dispatchers.IO) {
-        val cleanHex = signedTxHex.trim().removePrefix("0x").removePrefix("0X")
+        val cleanHex = signedTxHex.trim().removePrefix("0x").removePrefix("0X").lowercase(java.util.Locale.US)
         if (cleanHex.isEmpty() ||
             cleanHex.length % 2 != 0 ||
-            !cleanHex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+            !cleanHex.all { it in '0'..'9' || it in 'a'..'f' }
         ) {
             return@withContext Result.failure(IllegalArgumentException("Signed transaction hex is invalid."))
         }
@@ -2065,11 +2067,13 @@ class MintlayerApiV2Client(
         val submitUrl = buildApiUrl("transaction")
             ?: return@withContext Result.failure(IllegalArgumentException("Mintlayer API v2 endpoint must use HTTPS."))
         try {
-            val jsonMediaType = "application/json; charset=utf-8".toMediaType()
-            val bodyJson = JSONObject.quote(cleanHex)
+            // Mintlayer api-server (`v2.rs::submit_transaction`) extracts the raw HTTP body as `String`
+            // and decodes `HexEncoded::<SignedTransaction>::from_str(&body)` directly — never wrap in
+            // JSON quotes, which causes HTTP 400 `Invalid signed transaction` on every broadcast.
+            val textPlainMediaType = "text/plain; charset=utf-8".toMediaType()
             val req = Request.Builder()
                 .url(submitUrl)
-                .post(bodyJson.toRequestBody(jsonMediaType))
+                .post(cleanHex.toRequestBody(textPlainMediaType))
                 .header("Accept", "application/json")
                 .header("User-Agent", "MintlayerSurveillance-ApiV2Client/2.0")
                 .build()

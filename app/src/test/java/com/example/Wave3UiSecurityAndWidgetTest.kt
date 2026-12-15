@@ -2,18 +2,36 @@ package com.example
 
 import android.app.Application
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.view.WindowManager
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.AppPrivacyAndLockStore
 import com.example.data.model.AlertTransactionType
 import com.example.data.model.ExchangeFlow
 import com.example.data.model.ExchangeType
@@ -22,17 +40,25 @@ import com.example.data.model.NetworkType
 import com.example.data.model.SurveillanceAlert
 import com.example.data.model.WalletLabelType
 import com.example.poolops.ParsedColdDecommissionUri
+import com.example.poolops.PoolOpsSseEvent
 import com.example.ui.components.ColdDecommissionReturnDialog
 import com.example.ui.components.DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS
+import com.example.ui.components.LocalAllowScreenMirroring
+import com.example.ui.components.PoolOpsLiveEventsSection
 import com.example.ui.components.PoolOpsPairingDialog
+import com.example.ui.components.SecureScreenEffect
 import com.example.ui.components.SensitiveClipboardGuard
 import com.example.ui.components.WindowSecurityGuard
 import com.example.ui.components.copySensitiveToClipboard
+import com.example.ui.components.copySensitiveToClipboardSafe
+import com.example.ui.components.formatPoolOpsEventTimestamp
 import com.example.ui.components.purgeTempQrCaptureFiles
+import com.example.ui.components.rememberSensitiveDialogSecurePolicy
 import com.example.ui.dialogs.ActiveTradeSheetRequest
 import com.example.ui.dialogs.TradeActionBottomSheet
 import com.example.ui.dialogs.computeFeeSafeMlAmountText
 import com.example.ui.dialogs.formatExactBridgeDecimal
+import com.example.ui.screens.CreatePoolOperatorWalletDialog
 import com.example.ui.screens.NATIVE_ONCHAIN_ALERT_FILTER_TYPES
 import com.example.ui.screens.isNativeOnChainAlertVisible
 import com.example.ui.theme.MyApplicationTheme
@@ -43,6 +69,7 @@ import com.example.wallet.DecodedColdDecommissionRequest
 import com.example.wallet.MintlayerHtlcSwapEngine
 import com.example.wallet.MintlayerTransactionBuilder
 import com.example.wallet.NonCustodialWalletSnapshot
+import com.example.wallet.PoolOperatorWalletRole
 import com.example.wallet.SpendableLockEncodingKind
 import com.example.wallet.WalletAssetHolding
 import com.example.wallet.WalletHtlcPosition
@@ -64,6 +91,9 @@ import org.robolectric.annotation.Config
 import java.io.File
 import java.math.BigDecimal
 import java.math.BigInteger
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -74,6 +104,8 @@ class Wave3UiSecurityAndWidgetTest {
 
     @After
     fun tearDown() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        AppPrivacyAndLockStore.setPhoneLinkModeEnabled(ctx, false)
         WindowSecurityGuard.resetForTests()
         SensitiveClipboardGuard.resetForTests()
         MintlayerAioWidgetProvider.resetRefreshThrottleForTests()
@@ -542,5 +574,195 @@ class Wave3UiSecurityAndWidgetTest {
         assertFalse(isNativeOnChainAlertVisible(cexGateAlert))
         assertTrue(isNativeOnChainAlertVisible(nativeDexAlert))
         assertTrue(isNativeOnChainAlertVisible(nativeStakingAlert))
+    }
+
+    @Test
+    fun coldDecommissionCreateDialog_copiesSeedSensitivelyWithAutoClearAndPasteGraceWindow() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val sample24Words =
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon " +
+                "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art"
+        var fakeClockMs = 50_000L
+        var scheduledDelayMs = -1L
+        var scheduledClearTask: Runnable? = null
+
+        SensitiveClipboardGuard.elapsedClockMs = { fakeClockMs }
+        SensitiveClipboardGuard.scheduleDelayed = { delay, task ->
+            scheduledDelayMs = delay
+            scheduledClearTask = task
+        }
+        SensitiveClipboardGuard.cancelScheduled = { task ->
+            if (scheduledClearTask === task) scheduledClearTask = null
+        }
+
+        val owner = object : LifecycleOwner {
+            val reg = LifecycleRegistry(this)
+            override val lifecycle: Lifecycle get() = reg
+        }
+        owner.reg.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        var dismissed = false
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                    CreatePoolOperatorWalletDialog(
+                        role = PoolOperatorWalletRole.COLD_DECOMMISSION,
+                        generateMnemonic = { sample24Words },
+                        onConfirmSave = { _, _, onDone -> onDone(Result.success(Unit)) },
+                        onDismiss = { dismissed = true }
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule
+            .onNodeWithTag("create_pool_operator_copy_seed_btn")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        composeTestRule.waitForIdle()
+
+        val clip = cm.primaryClip
+        assertNotNull("Primary clip must be populated after tapping Copy Seed Phrase", clip)
+        assertEquals(sample24Words, clip!!.getItemAt(0)?.text?.toString())
+        assertTrue(
+            "Seed phrase clip must set EXTRA_IS_SENSITIVE = true",
+            clip.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
+        )
+        assertEquals(DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS, scheduledDelayMs)
+        assertNotNull("45s auto-clear task must be scheduled", scheduledClearTask)
+
+        // Switching to a password manager right after copying must NOT discard the unsaved dialog
+        composeTestRule.runOnIdle {
+            owner.reg.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+        }
+        assertFalse(
+            "Dialog must stay open during the 60s paste-to-vault grace window after copying seed",
+            dismissed
+        )
+
+        // Firing the 45s auto-clear timer must wipe the copied seed phrase from clipboard
+        fakeClockMs += scheduledDelayMs
+        scheduledClearTask!!.run()
+        val afterClear = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString().orEmpty()
+        assertTrue("Copied seed phrase must be auto-cleared from clipboard after 45s", afterClear.isEmpty())
+    }
+
+    @Test
+    fun windowsPhoneLinkMode_relaxesFlagSecureAndClipboardSensitiveFlagWhilePreservingAutoClear() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        var fakeClockMs = 20_000L
+        var scheduledClearTask: Runnable? = null
+
+        SensitiveClipboardGuard.elapsedClockMs = { fakeClockMs }
+        SensitiveClipboardGuard.scheduleDelayed = { _, task -> scheduledClearTask = task }
+        SensitiveClipboardGuard.cancelScheduled = { task ->
+            if (scheduledClearTask === task) scheduledClearTask = null
+        }
+
+        // 1. Default OFF: sensitive dialogs stay SecureOn and clipboard marks EXTRA_IS_SENSITIVE = true
+        assertFalse(AppPrivacyAndLockStore.isPhoneLinkModeEnabled(ctx))
+        var resolvedDefaultPolicy: SecureFlagPolicy? = null
+        var resolvedPhoneLinkPolicy: SecureFlagPolicy? = null
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalAllowScreenMirroring provides false) {
+                resolvedDefaultPolicy = rememberSensitiveDialogSecurePolicy()
+            }
+            CompositionLocalProvider(LocalAllowScreenMirroring provides true) {
+                resolvedPhoneLinkPolicy = rememberSensitiveDialogSecurePolicy()
+            }
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(SecureFlagPolicy.SecureOn, resolvedDefaultPolicy)
+        assertEquals(SecureFlagPolicy.SecureOff, resolvedPhoneLinkPolicy)
+
+        // 2. Enable Windows Phone Link Mode: clipboard omits EXTRA_IS_SENSITIVE so Phone Link syncs it,
+        //    while STILL scheduling the 45s local auto-clear timer.
+        AppPrivacyAndLockStore.setPhoneLinkModeEnabled(ctx, true)
+        assertTrue(AppPrivacyAndLockStore.isPhoneLinkModeEnabled(ctx))
+        val secret = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+        assertTrue(copySensitiveToClipboardSafe(ctx, "Cold Decommission Vault Recovery Phrase", secret))
+        val clip = cm.primaryClip
+        assertNotNull(clip)
+        assertEquals(secret, clip!!.getItemAt(0)?.text?.toString())
+        assertFalse(
+            "Phone Link Mode must omit EXTRA_IS_SENSITIVE so Windows Phone Link cross-device clipboard can sync",
+            clip.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
+        )
+        assertNotNull("45s local auto-clear timer must still be armed in Phone Link Mode", scheduledClearTask)
+        fakeClockMs += DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS
+        scheduledClearTask!!.run()
+        val afterClear = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString().orEmpty()
+        assertTrue("Local clipboard must still auto-clear after 45s in Phone Link Mode", afterClear.isEmpty())
+    }
+
+    @Test
+    fun poolOpsLiveEventsSection_showsDateTimeStampsAndClearsEventsOnTap() {
+        val utc = TimeZone.getTimeZone("UTC")
+        val eventTimeMs = Calendar.getInstance(utc).apply {
+            set(2026, Calendar.DECEMBER, 14, 16, 5, 12)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val nowMs = eventTimeMs + (18L * 60_000L) // 18m later
+
+        val formatted = formatPoolOpsEventTimestamp(
+            timestampMs = eventTimeMs,
+            nowMs = nowMs,
+            timeZone = utc,
+            locale = Locale.US
+        )
+        assertEquals("Dec 14, 2026 • 4:05:12 PM (18m ago)", formatted)
+
+        val sampleEvents = (1..5).map { idx ->
+            PoolOpsSseEvent(
+                eventId = "evt_$idx",
+                eventType = "staking_stopped",
+                severity = "CRITICAL",
+                timestampMs = eventTimeMs - (idx * 60_000L),
+                title = "Mainnet Hot Wallet Locked #$idx",
+                message = "Unlock your hot wallet in ML-PoolOps."
+            )
+        }
+        var currentEvents by mutableStateOf(sampleEvents)
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    PoolOpsLiveEventsSection(
+                        events = currentEvents,
+                        nowMs = nowMs,
+                        timeZone = utc,
+                        locale = Locale.US,
+                        onClearEvents = { currentEvents = emptyList() }
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("poolops_live_events_section").assertIsDisplayed()
+        composeTestRule
+            .onNodeWithTag("poolops_event_timestamp_evt_1")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextContains("Dec 14, 2026 • 4:04:12 PM (19m ago)")
+        composeTestRule
+            .onNodeWithTag("poolops_events_overflow_note")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextContains("Showing 4 most recent of 5 events", substring = true)
+
+        composeTestRule
+            .onNodeWithTag("poolops_clear_events_button")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        composeTestRule.waitForIdle()
+
+        assertTrue("Events list must be cleared when CLEAR is tapped", currentEvents.isEmpty())
+        composeTestRule.onNodeWithTag("poolops_live_events_section").assertDoesNotExist()
     }
 }

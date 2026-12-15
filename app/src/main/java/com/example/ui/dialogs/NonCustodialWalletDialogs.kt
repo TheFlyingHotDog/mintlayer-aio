@@ -78,6 +78,7 @@ import com.example.ui.components.HoldToConfirmButton
 import com.example.ui.components.InAppAuthPromptGuard
 import com.example.ui.components.LocalSecureDialogPolicy
 import com.example.ui.components.SecureScreenEffect
+import com.example.ui.components.rememberSensitiveDialogSecurePolicy
 import com.example.ui.components.SimpleConfirmDialog
 import com.example.ui.components.rememberDebouncedAction
 import com.example.ui.components.rememberTapDebounceGate
@@ -206,7 +207,7 @@ fun CreateWalletBottomSheet(
         onDismissRequest = { requestSafeDismiss() },
         sheetState = sheetState,
         properties = ModalBottomSheetProperties(
-            securePolicy = SecureFlagPolicy.SecureOn,
+            securePolicy = rememberSensitiveDialogSecurePolicy(),
             shouldDismissOnBackPress = false
         ),
         containerColor = SurfaceDark,
@@ -575,7 +576,7 @@ fun ImportWalletBottomSheet(
         onDismissRequest = { requestSafeDismiss() },
         sheetState = sheetState,
         properties = ModalBottomSheetProperties(
-            securePolicy = SecureFlagPolicy.SecureOn,
+            securePolicy = rememberSensitiveDialogSecurePolicy(),
             shouldDismissOnBackPress = false
         ),
         containerColor = SurfaceDark,
@@ -925,7 +926,7 @@ fun SendAssetBottomSheet(
         onDismissRequest = { if (!isWorking) onDismiss() },
         sheetState = sheetState,
         properties = ModalBottomSheetProperties(
-            securePolicy = SecureFlagPolicy.SecureOn,
+            securePolicy = rememberSensitiveDialogSecurePolicy(),
             shouldDismissOnBackPress = !isWorking
         ),
         containerColor = SurfaceDark,
@@ -1391,7 +1392,7 @@ fun WalletSecurityBottomSheet(
         onDismissRequest = { if (!anyAuthBusy) onDismiss() },
         sheetState = sheetState,
         properties = ModalBottomSheetProperties(
-            securePolicy = SecureFlagPolicy.SecureOn,
+            securePolicy = rememberSensitiveDialogSecurePolicy(),
             shouldDismissOnBackPress = !anyAuthBusy
         ),
         containerColor = SurfaceDark,

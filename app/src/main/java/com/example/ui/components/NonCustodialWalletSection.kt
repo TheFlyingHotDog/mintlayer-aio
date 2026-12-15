@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Pending
+import androidx.compose.material.icons.filled.Phonelink
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -152,6 +153,8 @@ fun NonCustodialWalletCard(
     onToggleHideBalances: () -> Unit = {},
     appLockEnabled: Boolean = false,
     onToggleAppLock: () -> Unit = {},
+    phoneLinkModeEnabled: Boolean = false,
+    onTogglePhoneLinkMode: () -> Unit = {},
     onActivateBitcoinWallet: (() -> Unit)? = null,
     isActivatingBitcoinWallet: Boolean = false,
     modifier: Modifier = Modifier
@@ -306,6 +309,28 @@ fun NonCustodialWalletCard(
                                     imageVector = Icons.Default.Fingerprint,
                                     contentDescription = if (appLockEnabled) "Disable Biometric App Lock" else "Enable Biometric App Lock",
                                     tint = if (appLockEnabled) MintlayerGreen else TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        Surface(
+                            color = SurfaceElevated,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (phoneLinkModeEnabled) WhaleGold.copy(alpha = 0.8f) else BorderSubtle
+                            ),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 44.dp)
+                                .clickable { onTogglePhoneLinkMode() }
+                                .testTag("wallet_phone_link_toggle_btn")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp)) {
+                                Icon(
+                                    imageVector = Icons.Default.Phonelink,
+                                    contentDescription = if (phoneLinkModeEnabled) "Disable Windows Phone Link Mode" else "Enable Windows Phone Link Mode",
+                                    tint = if (phoneLinkModeEnabled) WhaleGold else TextSecondary,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -1071,6 +1096,7 @@ fun NonCustodialWalletHost(
     val inspectedTx by viewModel.inspectedTxDetail.collectAsState()
     val hideBalances by viewModel.hideBalances.collectAsState()
     val appLockEnabled by viewModel.appLockEnabled.collectAsState()
+    val phoneLinkModeEnabled by viewModel.phoneLinkModeEnabled.collectAsState()
     val hostContext = LocalContext.current
 
     var showCreateSheet by remember { mutableStateOf(false) }
@@ -1215,6 +1241,20 @@ fun NonCustodialWalletHost(
                     }
                 )
             }
+        },
+        phoneLinkModeEnabled = phoneLinkModeEnabled,
+        onTogglePhoneLinkMode = {
+            val next = !phoneLinkModeEnabled
+            viewModel.setPhoneLinkModeEnabled(next)
+            Toast.makeText(
+                hostContext,
+                if (next) {
+                    "Windows Phone Link Mode ON (mirroring & cross-device copy/paste enabled)"
+                } else {
+                    "Windows Phone Link Mode OFF (FLAG_SECURE & sensitive clipboard restored)"
+                },
+                Toast.LENGTH_LONG
+            ).show()
         },
         modifier = modifier
     )

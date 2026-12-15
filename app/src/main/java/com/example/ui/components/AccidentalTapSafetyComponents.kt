@@ -477,10 +477,11 @@ fun DestructiveTypedConfirmDialog(
 
     SecureScreenEffect(enabled = true)
 
+    val dialogSecurePolicy = rememberSensitiveDialogSecurePolicy()
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
         properties = DialogProperties(
-            securePolicy = SecureFlagPolicy.SecureOn,
+            securePolicy = dialogSecurePolicy,
             dismissOnBackPress = !isBusy,
             dismissOnClickOutside = false
         ),
@@ -681,7 +682,7 @@ fun SimpleConfirmDialog(
     secureWindow: Boolean = false,
     confirmTestTag: String = "simple_confirm_dialog_ok_btn"
 ) {
-    val securePolicy = if (secureWindow) SecureFlagPolicy.SecureOn else LocalSecureDialogPolicy.current
+    val securePolicy = rememberSensitiveDialogSecurePolicy(requireSecure = secureWindow)
     if (secureWindow) {
         SecureScreenEffect(enabled = true)
     }

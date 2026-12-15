@@ -26,6 +26,7 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.local.AppPrivacyAndLockStore
 import java.io.File
 import java.security.MessageDigest
 import java.util.WeakHashMap
@@ -40,6 +41,29 @@ import javax.crypto.Cipher
  * not inherit `FLAG_SECURE` from the host Activity window.
  */
 val LocalSecureDialogPolicy = compositionLocalOf { SecureFlagPolicy.Inherit }
+
+/**
+ * CompositionLocal indicating whether opt-in Windows Phone Link Mode is active (default `false`).
+ * When `true`, `SecureScreenEffect` and sensitive modal dialogs relax `FLAG_SECURE` so Windows
+ * Phone Link screen mirroring renders visibly instead of a black screen.
+ */
+val LocalAllowScreenMirroring = compositionLocalOf { false }
+
+/**
+ * Resolves the effective [SecureFlagPolicy] for a sensitive dialog or bottom sheet.
+ * Defaults to [SecureFlagPolicy.SecureOn]; relaxes to [SecureFlagPolicy.SecureOff] only when
+ * opt-in Windows Phone Link Mode is enabled.
+ */
+@Composable
+fun rememberSensitiveDialogSecurePolicy(requireSecure: Boolean = true): SecureFlagPolicy {
+    val allowMirroring = LocalAllowScreenMirroring.current
+    val basePolicy = LocalSecureDialogPolicy.current
+    return when {
+        allowMirroring -> SecureFlagPolicy.SecureOff
+        requireSecure -> SecureFlagPolicy.SecureOn
+        else -> basePolicy
+    }
+}
 
 /**
  * Tracks whether `MainScreen` has already mounted the root-level global modal hosts
@@ -420,19 +444,21 @@ object WindowSecurityGuard {
 fun SecureScreenEffect(enabled: Boolean = true) {
     val context = LocalContext.current
     val view = LocalView.current
-    DisposableEffect(enabled, context, view) {
+    val allowMirroring = LocalAllowScreenMirroring.current
+    val effectiveEnabled = enabled && !allowMirroring
+    DisposableEffect(effectiveEnabled, context, view) {
         val activityWindow = WindowSecurityGuard.findActivityWindow(context)
         val dialogWindow = generateSequence(view.parent) { it.parent }
             .filterIsInstance<DialogWindowProvider>()
             .firstOrNull()
             ?.window
             ?.takeIf { it !== activityWindow }
-        if (enabled) {
+        if (effectiveEnabled) {
             WindowSecurityGuard.acquire(activityWindow)
             WindowSecurityGuard.acquire(dialogWindow)
         }
         onDispose {
-            if (enabled) {
+            if (effectiveEnabled) {
                 WindowSecurityGuard.release(dialogWindow)
                 WindowSecurityGuard.release(activityWindow)
             }
@@ -674,10 +700,13 @@ fun copySensitiveToClipboardSafe(
     autoClearMs: Long = DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS
 ): Boolean {
     if (secret.length > maxChars) return false
+    val allowPhoneLinkSync = AppPrivacyAndLockStore.isPhoneLinkModeEnabled(context)
     val copied = runCatching {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
         val clip = ClipData.newPlainText(label, secret)
-        clip.description.extras = buildSensitiveExtras()
+        if (!allowPhoneLinkSync) {
+            clip.description.extras = buildSensitiveExtras()
+        }
         cm.setPrimaryClip(clip)
         true
     }.getOrDefault(false)
