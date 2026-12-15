@@ -31,6 +31,43 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Cache Robolectric Maven SDK artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-robolectric-4.16.1-sdk33-34-36-v1
+          restore-keys: |
+            ${{ runner.os }}-robolectric-4.16.1-
+
+      - name: Pre-fetch Robolectric SDK jars from Google Maven Central mirror
+        run: |
+          set -euo pipefail
+          BASE_URL="https://maven-central.storage-download.googleapis.com/maven2/org/robolectric/android-all-instrumented"
+          M2_ROOT="${HOME}/.m2/repository/org/robolectric/android-all-instrumented"
+          for VER in \
+            13-robolectric-9030017-i7 \
+            14-robolectric-10818077-i7 \
+            16-robolectric-13921718-i7
+          do
+            DIR="${M2_ROOT}/${VER}"
+            mkdir -p "${DIR}"
+            for EXT in .jar .jar.sha512 .pom .pom.sha512; do
+              FILE="${DIR}/android-all-instrumented-${VER}${EXT}"
+              if [ ! -s "${FILE}" ]; then
+                curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+                  "${BASE_URL}/${VER}/android-all-instrumented-${VER}${EXT}" \
+                  -o "${FILE}"
+              fi
+            done
+            EXPECTED_SHA="$(tr -d '[:space:]' < "${DIR}/android-all-instrumented-${VER}.jar.sha512")"
+            ACTUAL_SHA="$(sha512sum "${DIR}/android-all-instrumented-${VER}.jar" | awk '{print $1}')"
+            if [ "${EXPECTED_SHA}" != "${ACTUAL_SHA}" ]; then
+              echo "SHA-512 mismatch for android-all-instrumented-${VER}.jar" >&2
+              rm -f "${DIR}/android-all-instrumented-${VER}.jar"
+              exit 1
+            fi
+          done
+
       - name: Install Android SDK 36.1 & accept licenses
         run: |
           SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
