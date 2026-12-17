@@ -5,7 +5,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.annotation.VisibleForTesting
 import androidx.fragment.app.FragmentActivity
@@ -61,7 +60,6 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.local.AppPrivacyAndLockStore
 import com.example.ui.components.AppLockGateOverlay
-import com.example.ui.components.SecureScreenEffect
 import com.example.ui.theme.MyApplicationTheme
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -115,7 +113,6 @@ internal fun validateOwnedWidgetTarget(
  * Security invariants (P1-12):
  *  - Verifies `appWidgetId` ownership against `AppWidgetManager.getAppWidgetInfo(appWidgetId)`
  *    and ignores caller-supplied `EXTRA_IS_POOLOPS_WIDGET`.
- *  - Applies `FLAG_SECURE` whenever App Lock or Hide Balances is enabled.
  *  - Gates live widget preview and financial panel toggles behind `BiometricPrompt`
  *    (`AppLockGateOverlay`) whenever App Lock is enabled.
  */
@@ -152,16 +149,11 @@ class MintlayerWidgetConfigActivity : FragmentActivity() {
         val maskSensitive = hideBalances || appLockEnabled
         isLockedState.value = appLockEnabled
 
-        if (maskSensitive) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
-
         val defaultPreset = if (isPoolOpsWidget) WidgetPreset.POOLOPS else WidgetPreset.BASIC
         val initialConfig = MintlayerWidgetConfigStore.load(this, appWidgetId, defaultPreset)
 
         setContent {
             val isLocked by isLockedState
-            SecureScreenEffect(enabled = isLocked || maskSensitive)
             MyApplicationTheme {
                 if (isLocked) {
                     AppLockGateOverlay(

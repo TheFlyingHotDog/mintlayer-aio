@@ -7,6 +7,8 @@ import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.os.Bundle
 import android.os.Looper
 import android.view.View
@@ -17,6 +19,7 @@ import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppPrivacyAndLockStore
 import com.example.ui.components.InAppAuthPromptGuard
+import com.example.ui.theme.ActiveVisualThemeState
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
 import com.example.wallet.BitcoinAddressType
 import com.example.wallet.BitcoinFeeRecommendations
@@ -58,7 +61,7 @@ import org.robolectric.annotation.Config
 /**
  * Wave 2 Mainnet-Readiness Security Regression Suite covering:
  *  - AIO P1-12: Home-screen widget & MintlayerWidgetConfigActivity App Lock redaction,
- *               FLAG_SECURE, BiometricPrompt lock gate, and AppWidgetManager ownership verification
+ *               BiometricPrompt lock gate, screenshot allowance, and AppWidgetManager ownership verification
  *  - AIO P1-5:  ViewModel App Lock prompt-background bypass defense
  *  - AIO P1-4:  ViewModel local PendingSpentUtxoTracker immediate snapshot eviction (BTC RBF & ML mempool)
  *  - AIO P1-1:  ViewModel watch-only sync (no silent seed decrypt) & CryptoObject delegation
@@ -354,7 +357,7 @@ class Wave2WidgetAndLockAuditTest {
     }
 
     // -------------------------------------------------------------------------
-    // P1-12: MintlayerWidgetConfigActivity Ownership, Extra Spoofing, FLAG_SECURE & Lock Gate
+    // P1-12: MintlayerWidgetConfigActivity Ownership, Extra Spoofing, Screenshot Allowance & Lock Gate
     // -------------------------------------------------------------------------
 
     @Test
@@ -416,7 +419,7 @@ class Wave2WidgetAndLockAuditTest {
     }
 
     @Test
-    fun p1_12_widgetConfigActivity_ignoresSpoofedExtra_setsFlagSecure_andLocksUnderAppLock() {
+    fun p1_12_widgetConfigActivity_ignoresSpoofedExtra_allowsScreenshots_andLocksUnderAppLock() {
         val basicWidgetId = 501
         val poolOpsWidgetId = 502
         MintlayerAioWidgetStore.save(ctx, sampleSensitiveSnapshot())
@@ -438,31 +441,36 @@ class Wave2WidgetAndLockAuditTest {
         }
         val basicController = Robolectric.buildActivity(MintlayerWidgetConfigActivity::class.java, spoofedBasicIntent)
             .create()
+            .start()
+            .resume()
+            .visible()
         var basicStopped = false
         try {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
             val basicActivity = basicController.get()
             assertFalse("Owned widget activity should remain open", basicActivity.isFinishing)
             assertFalse("Must ignore caller-supplied EXTRA_IS_POOLOPS_WIDGET=true for Basic widget", basicActivity.isPoolOpsWidget)
             assertTrue("Must engage App Lock gate before revealing widget config", basicActivity.isLockedState.value)
-            assertTrue(
-                "FLAG_SECURE must be set when App Lock is enabled",
-                (basicActivity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+            assertEquals(
+                "FLAG_SECURE must not be set after resume/composition so screenshots and mirroring work",
+                0,
+                basicActivity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE
             )
 
             // Unlocking and then stopping the activity MUST re-lock immediately
             basicActivity.isLockedState.value = false
-            basicController.start().resume().pause().stop()
+            basicController.pause().stop()
             basicStopped = true
             assertTrue("onStop must re-lock MintlayerWidgetConfigActivity when App Lock is enabled", basicActivity.isLockedState.value)
         } finally {
             if (!basicStopped) {
-                runCatching { basicController.start().resume().pause().stop() }
+                runCatching { basicController.pause().stop() }
             }
             basicController.destroy()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
         }
 
-        // Owned PoolOps widget with Hide Balances ON (App Lock OFF) -> derives isPoolOpsWidget=true & sets FLAG_SECURE
+        // Owned PoolOps widget with Hide Balances ON (App Lock OFF) -> derives isPoolOpsWidget=true & does not set FLAG_SECURE
         AppPrivacyAndLockStore.setAppLockEnabled(ctx, false)
         AppPrivacyAndLockStore.setHideBalancesEnabled(ctx, true)
         val spoofedPoolOpsIntent = Intent(ctx, MintlayerWidgetConfigActivity::class.java).apply {
@@ -471,18 +479,200 @@ class Wave2WidgetAndLockAuditTest {
         }
         val poolOpsController = Robolectric.buildActivity(MintlayerWidgetConfigActivity::class.java, spoofedPoolOpsIntent)
             .create()
+            .start()
+            .resume()
+            .visible()
         try {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
             val poolOpsActivity = poolOpsController.get()
             assertFalse(poolOpsActivity.isFinishing)
             assertTrue("Must derive isPoolOpsWidget=true from AppWidgetManager provider", poolOpsActivity.isPoolOpsWidget)
             assertFalse("Should not be locked when App Lock is OFF", poolOpsActivity.isLockedState.value)
-            assertTrue(
-                "FLAG_SECURE must be set when Hide Balances is enabled",
-                (poolOpsActivity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+            assertEquals(
+                "FLAG_SECURE must not be set after resume/composition when Hide Balances is enabled",
+                0,
+                poolOpsActivity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE
             )
         } finally {
-            runCatching { poolOpsController.start().resume().pause().stop() }
+            runCatching { poolOpsController.pause().stop() }
             poolOpsController.destroy()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun mainActivity_allowsScreenshotsUnderAppLockAndHideBalances() {
+        AppPrivacyAndLockStore.setAppLockEnabled(ctx, true)
+        AppPrivacyAndLockStore.setHideBalancesEnabled(ctx, true)
+        // Simulate an upgrade from v2.1.11 with a leftover phone_link_mode_enabled key
+        ctx.getSharedPreferences("mintlayer_aio_privacy_prefs_v1", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("phone_link_mode_enabled", true)
+            .commit()
+
+        val controller = Robolectric.buildActivity(MainActivity::class.java)
+            .create()
+            .start()
+            .resume()
+            .visible()
+        try {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            val activity = controller.get()
+            assertFalse("MainActivity should remain active", activity.isFinishing)
+            assertEquals(
+                "MainActivity must not set FLAG_SECURE even when App Lock and Hide Balances are ON",
+                0,
+                activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE
+            )
+        } finally {
+            runCatching { controller.pause().stop() }
+            runCatching { controller.destroy() }
+            ctx.getSharedPreferences("mintlayer_aio_privacy_prefs_v1", Context.MODE_PRIVATE)
+                .edit()
+                .remove("phone_link_mode_enabled")
+                .commit()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun mainActivity_handlesPhoneLinkDisplayAndInputConfigChangesWithoutRecreation() {
+        val requiredFlags = ActivityInfo.CONFIG_ORIENTATION or
+            ActivityInfo.CONFIG_SCREEN_SIZE or
+            ActivityInfo.CONFIG_SCREEN_LAYOUT or
+            ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE or
+            ActivityInfo.CONFIG_DENSITY or
+            ActivityInfo.CONFIG_KEYBOARD or
+            ActivityInfo.CONFIG_KEYBOARD_HIDDEN or
+            ActivityInfo.CONFIG_NAVIGATION or
+            ActivityInfo.CONFIG_TOUCHSCREEN or
+            ActivityInfo.CONFIG_UI_MODE or
+            ActivityInfo.CONFIG_FONT_SCALE or
+            ActivityInfo.CONFIG_COLOR_MODE or
+            ActivityInfo.CONFIG_LAYOUT_DIRECTION
+
+        val mainInfo = ctx.packageManager.getActivityInfo(
+            ComponentName(ctx, MainActivity::class.java),
+            0
+        )
+        assertEquals(
+            "MainActivity must declare Phone Link virtual-display & PC input configChanges to prevent activity recreation",
+            requiredFlags,
+            mainInfo.configChanges and requiredFlags
+        )
+
+        val widgetConfigInfo = ctx.packageManager.getActivityInfo(
+            ComponentName(ctx, MintlayerWidgetConfigActivity::class.java),
+            0
+        )
+        assertEquals(
+            "MintlayerWidgetConfigActivity must declare Phone Link virtual-display & PC input configChanges",
+            requiredFlags,
+            widgetConfigInfo.configChanges and requiredFlags
+        )
+
+        // 1. MainActivity survives simulated Phone Link virtual-display + colorMode + uiMode + DPI
+        //    changes in-place AND actually updates live configuration & dark/light theme state.
+        val controller = Robolectric.buildActivity(MainActivity::class.java)
+            .create()
+            .start()
+            .resume()
+            .visible()
+        try {
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+            val originalActivity = controller.get()
+            val phoneLinkDarkConfig = Configuration(originalActivity.resources.configuration).apply {
+                densityDpi = 320
+                keyboard = Configuration.KEYBOARD_QWERTY
+                hardKeyboardHidden = Configuration.HARDKEYBOARDHIDDEN_NO
+                navigation = Configuration.NAVIGATION_NONAV
+                screenWidthDp = 540
+                screenHeightDp = 960
+                uiMode = Configuration.UI_MODE_TYPE_DESK or Configuration.UI_MODE_NIGHT_YES
+                fontScale = 1.15f
+                colorMode = Configuration.COLOR_MODE_WIDE_COLOR_GAMUT_NO or Configuration.COLOR_MODE_HDR_NO
+            }
+            controller.configurationChange(phoneLinkDarkConfig)
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+
+            assertTrue(
+                "MainActivity instance must be preserved across Phone Link configChanges without teardown",
+                controller.get() === originalActivity
+            )
+            assertFalse("MainActivity must not finish on Phone Link configChange", originalActivity.isFinishing)
+            assertFalse("MainActivity must not be destroyed on Phone Link configChange", originalActivity.isDestroyed)
+            assertEquals(320, originalActivity.resources.configuration.densityDpi)
+            assertEquals(1.15f, originalActivity.resources.configuration.fontScale, 0.001f)
+            assertTrue(
+                "ActiveVisualThemeState.isSystemDark must reactively switch to dark on in-place uiMode change",
+                ActiveVisualThemeState.isSystemDark
+            )
+            assertEquals(
+                "MainActivity must still omit FLAG_SECURE after Phone Link virtual-display configChange",
+                0,
+                originalActivity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE
+            )
+
+            // Switching back to physical-phone light mode must also update live without recreating.
+            val lightPhoneConfig = Configuration(originalActivity.resources.configuration).apply {
+                densityDpi = 420
+                uiMode = Configuration.UI_MODE_TYPE_NORMAL or Configuration.UI_MODE_NIGHT_NO
+                colorMode = Configuration.COLOR_MODE_WIDE_COLOR_GAMUT_YES or Configuration.COLOR_MODE_HDR_NO
+            }
+            controller.configurationChange(lightPhoneConfig)
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+            assertTrue("MainActivity must still be preserved returning to physical display", controller.get() === originalActivity)
+            assertFalse(
+                "ActiveVisualThemeState.isSystemDark must reactively switch to light on in-place uiMode change",
+                ActiveVisualThemeState.isSystemDark
+            )
+        } finally {
+            runCatching { controller.pause().stop() }
+            runCatching { controller.destroy() }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+
+        // 2. MintlayerWidgetConfigActivity survives Phone Link configChange without re-locking or recreation.
+        val ownedWidgetId = 515
+        MintlayerWidgetConfigActivity.providerLookupOverrideForTest = { id ->
+            if (id == ownedWidgetId) ComponentName(ctx, MintlayerAioWidgetProvider::class.java) else null
+        }
+        AppPrivacyAndLockStore.setAppLockEnabled(ctx, true)
+        val widgetIntent = Intent(ctx, MintlayerWidgetConfigActivity::class.java).apply {
+            putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, ownedWidgetId)
+        }
+        val widgetController = Robolectric.buildActivity(MintlayerWidgetConfigActivity::class.java, widgetIntent)
+            .create()
+            .start()
+            .resume()
+            .visible()
+        try {
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+            val widgetActivity = widgetController.get()
+            widgetActivity.isLockedState.value = false
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+
+            val widgetPhoneLinkConfig = Configuration(widgetActivity.resources.configuration).apply {
+                densityDpi = 320
+                screenWidthDp = 500
+                screenHeightDp = 820
+                uiMode = Configuration.UI_MODE_TYPE_DESK or Configuration.UI_MODE_NIGHT_YES
+                colorMode = Configuration.COLOR_MODE_WIDE_COLOR_GAMUT_NO or Configuration.COLOR_MODE_HDR_NO
+            }
+            widgetController.configurationChange(widgetPhoneLinkConfig)
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+
+            assertTrue(
+                "MintlayerWidgetConfigActivity must not recreate on Phone Link configChange",
+                widgetController.get() === widgetActivity
+            )
+            assertFalse(
+                "Unlocked MintlayerWidgetConfigActivity must remain unlocked across in-place Phone Link configChange",
+                widgetActivity.isLockedState.value
+            )
+        } finally {
+            runCatching { widgetController.pause().stop() }
+            runCatching { widgetController.destroy() }
             Shadows.shadowOf(Looper.getMainLooper()).idle()
         }
     }

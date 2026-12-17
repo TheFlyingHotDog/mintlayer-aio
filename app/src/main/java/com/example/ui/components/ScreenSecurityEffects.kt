@@ -1,69 +1,30 @@
 package com.example.ui.components
 
-import android.app.Activity
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.ContextWrapper
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
 import android.os.SystemClock
-import android.view.Window
-import android.view.WindowManager
 import androidx.biometric.BiometricPrompt
+import androidx.core.text.HtmlCompat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.data.local.AppPrivacyAndLockStore
 import java.io.File
 import java.security.MessageDigest
-import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
-
-/**
- * CompositionLocal propagating `SecureFlagPolicy.SecureOn` into modal bottom sheets and dialogs
- * whenever App Lock or Hide Balances privacy mode is enabled, because Android Dialog windows do
- * not inherit `FLAG_SECURE` from the host Activity window.
- */
-val LocalSecureDialogPolicy = compositionLocalOf { SecureFlagPolicy.Inherit }
-
-/**
- * CompositionLocal indicating whether opt-in Windows Phone Link Mode is active (default `false`).
- * When `true`, `SecureScreenEffect` and sensitive modal dialogs relax `FLAG_SECURE` so Windows
- * Phone Link screen mirroring renders visibly instead of a black screen.
- */
-val LocalAllowScreenMirroring = compositionLocalOf { false }
-
-/**
- * Resolves the effective [SecureFlagPolicy] for a sensitive dialog or bottom sheet.
- * Defaults to [SecureFlagPolicy.SecureOn]; relaxes to [SecureFlagPolicy.SecureOff] only when
- * opt-in Windows Phone Link Mode is enabled.
- */
-@Composable
-fun rememberSensitiveDialogSecurePolicy(requireSecure: Boolean = true): SecureFlagPolicy {
-    val allowMirroring = LocalAllowScreenMirroring.current
-    val basePolicy = LocalSecureDialogPolicy.current
-    return when {
-        allowMirroring -> SecureFlagPolicy.SecureOff
-        requireSecure -> SecureFlagPolicy.SecureOn
-        else -> basePolicy
-    }
-}
 
 /**
  * Tracks whether `MainScreen` has already mounted the root-level global modal hosts
@@ -376,97 +337,6 @@ object InAppAuthPromptGuard {
 }
 
 /**
- * Reference-counted `FLAG_SECURE` manager so overlapping sensitive dialogs or privacy states
- * never prematurely strip screenshot / screen-recording / Recents-thumbnail protection — AND
- * never strip a pre-existing `FLAG_SECURE` that was already set on the window before the first
- * `acquire()` (e.g. from `DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)` or App Lock)
- * (P2-1).
- */
-object WindowSecurityGuard {
-    private data class WindowSecureState(
-        val refCount: Int,
-        val hadPreExistingSecureFlag: Boolean
-    )
-
-    private val windowStates = WeakHashMap<Window, WindowSecureState>()
-
-    @Synchronized
-    fun acquire(window: Window?) {
-        if (window == null) return
-        val existing = windowStates[window]
-        if (existing == null) {
-            val preExisting = ((window.attributes?.flags ?: 0) and WindowManager.LayoutParams.FLAG_SECURE) != 0
-            windowStates[window] = WindowSecureState(
-                refCount = 1,
-                hadPreExistingSecureFlag = preExisting
-            )
-            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        } else {
-            windowStates[window] = existing.copy(refCount = existing.refCount + 1)
-        }
-    }
-
-    @Synchronized
-    fun release(window: Window?) {
-        if (window == null) return
-        val existing = windowStates[window] ?: return
-        val next = (existing.refCount - 1).coerceAtLeast(0)
-        if (next == 0) {
-            windowStates.remove(window)
-            if (!existing.hadPreExistingSecureFlag) {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            }
-        } else {
-            windowStates[window] = existing.copy(refCount = next)
-        }
-    }
-
-    @Synchronized
-    internal fun resetForTests() {
-        windowStates.clear()
-    }
-
-    fun findActivityWindow(context: Context): Window? {
-        var cur: Context? = context
-        while (cur is ContextWrapper) {
-            if (cur is Activity) return cur.window
-            cur = cur.baseContext
-        }
-        return null
-    }
-}
-
-/**
- * Applies `WindowManager.LayoutParams.FLAG_SECURE` to both the current dialog window (if inside
- * a ModalBottomSheet/Dialog) and the host Activity window while [enabled] is true.
- */
-@Composable
-fun SecureScreenEffect(enabled: Boolean = true) {
-    val context = LocalContext.current
-    val view = LocalView.current
-    val allowMirroring = LocalAllowScreenMirroring.current
-    val effectiveEnabled = enabled && !allowMirroring
-    DisposableEffect(effectiveEnabled, context, view) {
-        val activityWindow = WindowSecurityGuard.findActivityWindow(context)
-        val dialogWindow = generateSequence(view.parent) { it.parent }
-            .filterIsInstance<DialogWindowProvider>()
-            .firstOrNull()
-            ?.window
-            ?.takeIf { it !== activityWindow }
-        if (effectiveEnabled) {
-            WindowSecurityGuard.acquire(activityWindow)
-            WindowSecurityGuard.acquire(dialogWindow)
-        }
-        onDispose {
-            if (effectiveEnabled) {
-                WindowSecurityGuard.release(dialogWindow)
-                WindowSecurityGuard.release(activityWindow)
-            }
-        }
-    }
-}
-
-/**
  * Immediately invokes [onBackground] whenever the host lifecycle enters `ON_PAUSE` or `ON_STOP`
  * (e.g., screen turns off, user switches apps, or an overlay interrupts), ensuring transiently
  * revealed recovery phrases or secret inputs do not remain in UI state while backgrounded.
@@ -488,16 +358,54 @@ fun ClearSecretsOnBackgroundEffect(onBackground: () -> Unit) {
     }
 }
 
+internal fun sanitizeClipboardText(raw: String): String {
+    // Strip invisible Windows/browser formatting characters (UTF-8 BOM, zero-width spaces),
+    // normalize CRLF/CR line endings and HTML/Unicode non-breaking spaces (&nbsp; / \u00A0, \u2007,
+    // \u202F, \u3000) to ASCII spaces so Windows Phone Link / Edge / Electron clips parse cleanly
+    // as addresses, URIs, mnemonics, and JSON, then trim outer whitespace.
+    return raw
+        .replace("\uFEFF", "")
+        .replace("\u200B", "")
+        .replace("\u200C", "")
+        .replace("\u200D", "")
+        .replace("\u2060", "")
+        .replace("\r\n", "\n")
+        .replace('\r', '\n')
+        .replace('\u00A0', ' ')
+        .replace('\u2007', ' ')
+        .replace('\u202F', ' ')
+        .replace('\u3000', ' ')
+        .trim()
+}
+
 /**
  * Safely reads plain text from the Android system clipboard, guarding against empty `ClipData`
- * (`itemCount == 0`) and OEM binder exceptions.
+ * (`itemCount == 0`), HTML-only Windows Phone Link clips (`item.text == null && item.htmlText != null`),
+ * rich HTML+URI clips, multi-item clips, invisible BOM/NBSP padding, and OEM binder exceptions.
  */
 fun safeReadClipboardText(context: Context): String? {
     return runCatching {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
         val clip = cm.primaryClip ?: return null
-        if (clip.itemCount <= 0) return null
-        clip.getItemAt(0)?.coerceToText(context)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        val count = clip.itemCount
+        if (count <= 0) return null
+        for (i in 0 until count) {
+            val item = clip.getItemAt(i) ?: continue
+            val plainText = item.text?.toString()?.let(::sanitizeClipboardText)
+            if (!plainText.isNullOrEmpty()) return plainText
+            val fromHtml = item.htmlText
+                ?.takeIf { it.isNotBlank() }
+                ?.let { html ->
+                    runCatching {
+                        HtmlCompat.fromHtml(html, HtmlCompat.FROM_HTML_MODE_LEGACY).toString()
+                    }.getOrNull()
+                }
+                ?.let(::sanitizeClipboardText)
+            if (!fromHtml.isNullOrEmpty()) return fromHtml
+            val coerced = item.coerceToText(context)?.toString()?.let(::sanitizeClipboardText)
+            if (!coerced.isNullOrEmpty()) return coerced
+        }
+        null
     }.getOrNull()
 }
 
@@ -669,6 +577,32 @@ fun purgeTempQrCaptureFiles(context: Context, specificFilePath: String? = null):
 }
 
 /**
+ * Bounded, exception-safe plain-text clipboard writer that explicitly omits `EXTRA_IS_SENSITIVE`
+ * so public identifiers, PoolOps watchlist JSON, alert reports, and unsigned transaction hex sync
+ * reliably across Windows Phone Link without risking `TransactionTooLargeException` or binder crashes.
+ * Optionally schedules a local timed auto-clear when [autoClearMs] > 0.
+ */
+fun copyPlainTextToClipboardSafe(
+    context: Context,
+    label: String,
+    text: String,
+    maxChars: Int = 512_000,
+    autoClearMs: Long = 0L
+): Boolean {
+    if (text.length > maxChars) return false
+    val copied = runCatching {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+        val clip = ClipData.newPlainText(label, text)
+        cm.setPrimaryClip(clip)
+        true
+    }.getOrDefault(false)
+    if (copied && autoClearMs > 0L && text.isNotEmpty()) {
+        SensitiveClipboardGuard.scheduleAutoClear(context, text, autoClearMs)
+    }
+    return copied
+}
+
+/**
  * Copies a cryptographic secret (such as an HTLC preimage) to the Android clipboard marked
  * sensitive (`EXTRA_IS_SENSITIVE = true`) and schedules a timed auto-clear (default 45s) that
  * re-checks clipboard contents before clearing so unrelated later copies are preserved (P2-2).
@@ -700,13 +634,10 @@ fun copySensitiveToClipboardSafe(
     autoClearMs: Long = DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS
 ): Boolean {
     if (secret.length > maxChars) return false
-    val allowPhoneLinkSync = AppPrivacyAndLockStore.isPhoneLinkModeEnabled(context)
     val copied = runCatching {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
         val clip = ClipData.newPlainText(label, secret)
-        if (!allowPhoneLinkSync) {
-            clip.description.extras = buildSensitiveExtras()
-        }
+        clip.description.extras = buildSensitiveExtras()
         cm.setPrimaryClip(clip)
         true
     }.getOrDefault(false)

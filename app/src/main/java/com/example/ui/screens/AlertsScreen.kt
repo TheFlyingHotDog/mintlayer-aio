@@ -2,8 +2,6 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -1546,10 +1544,17 @@ fun AlertCard(
                                         appendLine("Counterparty: ${alert.counterpartyAddress}")
                                     }
                                 }.trim()
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                clipboard.setPrimaryClip(ClipData.newPlainText("Mintlayer Alert Report", report))
-                                Toast.makeText(context, "Copied alert report to clipboard!", Toast.LENGTH_SHORT).show()
-                                triggerAlertReportHighlight()
+                                val copied = com.example.ui.components.copyPlainTextToClipboardSafe(
+                                    context,
+                                    "Mintlayer Alert Report",
+                                    report
+                                )
+                                Toast.makeText(
+                                    context,
+                                    if (copied) "Copied alert report to clipboard!" else "Unable to copy alert report",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                if (copied) triggerAlertReportHighlight()
                             }
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                             .testTag("copy_alert_report_${alert.id}")

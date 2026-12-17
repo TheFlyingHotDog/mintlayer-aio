@@ -1,22 +1,25 @@
 package com.example.ui.components
 
-import android.widget.Toast
-import androidx.biometric.BiometricManager
-import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
@@ -40,9 +43,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
-import androidx.fragment.app.FragmentActivity
-import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
@@ -87,6 +87,7 @@ fun AppLockGateOverlay(
         modifier = modifier
             .fillMaxSize()
             .background(ObsidianBackground)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(24.dp)
             .testTag("app_lock_gate_overlay"),
         contentAlignment = Alignment.Center
@@ -95,10 +96,15 @@ fun AppLockGateOverlay(
             color = SurfaceDark,
             shape = RoundedCornerShape(16.dp),
             border = BorderStroke(1.dp, MintlayerGreen.copy(alpha = 0.55f)),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .widthIn(max = 440.dp)
+                .fillMaxWidth()
+                .testTag("app_lock_gate_card")
         ) {
             Column(
-                modifier = Modifier.padding(24.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {

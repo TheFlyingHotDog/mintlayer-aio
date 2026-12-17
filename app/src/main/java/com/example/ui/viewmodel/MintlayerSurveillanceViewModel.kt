@@ -907,20 +907,6 @@ class MintlayerSurveillanceViewModel internal constructor(
     )
     val isAppLocked: StateFlow<Boolean> = _isAppLocked.asStateFlow()
 
-    private val _phoneLinkModeEnabled = MutableStateFlow(
-        com.example.data.local.AppPrivacyAndLockStore.isPhoneLinkModeEnabled(application)
-    )
-    val phoneLinkModeEnabled: StateFlow<Boolean> = _phoneLinkModeEnabled.asStateFlow()
-
-    fun setPhoneLinkModeEnabled(enabled: Boolean) {
-        _phoneLinkModeEnabled.value = enabled
-        com.example.data.local.AppPrivacyAndLockStore.setPhoneLinkModeEnabled(getApplication(), enabled)
-    }
-
-    fun togglePhoneLinkMode() {
-        setPhoneLinkModeEnabled(!_phoneLinkModeEnabled.value)
-    }
-
     fun toggleHideBalances() {
         val next = !_hideBalances.value
         _hideBalances.value = next

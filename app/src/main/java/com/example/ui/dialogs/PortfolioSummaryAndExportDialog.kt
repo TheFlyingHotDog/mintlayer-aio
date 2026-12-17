@@ -1,7 +1,5 @@
 package com.example.ui.dialogs
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
@@ -55,8 +53,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.DialogProperties
-import com.example.ui.components.LocalSecureDialogPolicy
 import com.example.ui.components.copySensitiveToClipboardSafe
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
@@ -120,7 +116,6 @@ fun PortfolioSummaryAndExportDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(securePolicy = LocalSecureDialogPolicy.current),
         containerColor = SurfaceDark,
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -92,6 +92,14 @@ object Bip39MnemonicEngine {
     fun normalizePhrase(raw: String): String {
         val nfkd = Normalizer.normalize(raw, Normalizer.Form.NFKD)
         return nfkd
+            .replace("\uFEFF", "")
+            .replace("\u200B", "")
+            .replace("\u200C", "")
+            .replace("\u200D", "")
+            .replace("\u2060", "")
+            .replace('\u00A0', ' ')
+            .replace('\u2007', ' ')
+            .replace('\u202F', ' ')
             .replace('\u3000', ' ')
             .trim()
             .lowercase(Locale.US)

@@ -1,7 +1,5 @@
 package com.example.ui.dialogs
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
@@ -112,9 +110,6 @@ fun ExplorerEntityDetailSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        properties = androidx.compose.material3.ModalBottomSheetProperties(
-            securePolicy = com.example.ui.components.LocalSecureDialogPolicy.current
-        ),
         containerColor = SurfaceDark,
         contentColor = TextPrimary,
         modifier = Modifier.testTag("explorer_entity_detail_sheet")
@@ -166,9 +161,12 @@ fun ExplorerEntityDetailSheet(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText(title, primaryId))
-                                Toast.makeText(context, "Copied identifier", Toast.LENGTH_SHORT).show()
+                                val copied = com.example.ui.components.copyPlainTextToClipboardSafe(context, title, primaryId)
+                                Toast.makeText(
+                                    context,
+                                    if (copied) "Copied identifier" else "Unable to copy identifier",
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             },
                             border = BorderStroke(1.dp, accent),
                             modifier = Modifier.weight(1f).defaultMinSize(minHeight = 42.dp).testTag("explorer_entity_copy_btn")

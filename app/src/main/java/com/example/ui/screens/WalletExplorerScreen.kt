@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.ContentPaste
@@ -637,9 +639,6 @@ fun AddWalletDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(
-            securePolicy = com.example.ui.components.LocalSecureDialogPolicy.current
-        ),
         title = {
             Text(
                 text = "SAVE ADDRESS OR POOL",
@@ -650,7 +649,12 @@ fun AddWalletDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 OutlinedTextField(
                     value = address,
                     onValueChange = { address = it },
@@ -659,7 +663,11 @@ fun AddWalletDialog(
                     trailingIcon = {
                         IconButton(onClick = {
                             val clip = com.example.ui.components.safeReadClipboardText(context)
-                            if (!clip.isNullOrBlank()) address = clip
+                            if (!clip.isNullOrBlank()) {
+                                address = clip
+                            } else {
+                                android.widget.Toast.makeText(context, "Clipboard is empty", android.widget.Toast.LENGTH_SHORT).show()
+                            }
                         }) {
                             Icon(Icons.Default.ContentPaste, contentDescription = "Paste", tint = NeonCyan)
                         }

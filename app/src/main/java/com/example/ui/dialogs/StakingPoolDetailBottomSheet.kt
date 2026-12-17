@@ -1,7 +1,5 @@
 package com.example.ui.dialogs
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -78,9 +76,12 @@ import com.example.ui.theme.WhaleGold
 import java.util.Locale
 
 private fun copyRawBech32mToClipboard(context: Context, label: String, rawValue: String) {
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    clipboard.setPrimaryClip(ClipData.newPlainText(label, rawValue))
-    Toast.makeText(context, "Copied full $label", Toast.LENGTH_SHORT).show()
+    val copied = com.example.ui.components.copyPlainTextToClipboardSafe(context, label, rawValue)
+    Toast.makeText(
+        context,
+        if (copied) "Copied full $label" else "Unable to copy $label",
+        Toast.LENGTH_SHORT
+    ).show()
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -108,9 +109,6 @@ fun StakingPoolDetailBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        properties = androidx.compose.material3.ModalBottomSheetProperties(
-            securePolicy = com.example.ui.components.LocalSecureDialogPolicy.current
-        ),
         containerColor = SurfaceDark,
         contentColor = TextPrimary,
         modifier = Modifier.testTag("staking_pool_detail_bottom_sheet")

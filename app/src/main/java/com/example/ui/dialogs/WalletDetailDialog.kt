@@ -1,8 +1,6 @@
 package com.example.ui.dialogs
 import androidx.compose.ui.text.style.TextOverflow
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -144,9 +142,6 @@ fun WalletDetailBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        properties = androidx.compose.material3.ModalBottomSheetProperties(
-            securePolicy = com.example.ui.components.LocalSecureDialogPolicy.current
-        ),
         containerColor = SurfaceDark,
         dragHandle = null,
         modifier = modifier.testTag("wallet_detail_bottom_sheet")

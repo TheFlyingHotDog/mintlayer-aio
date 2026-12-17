@@ -244,21 +244,40 @@ class PrivacyLockAndWidgetTest {
     }
 
     @Test
-    fun windowSecurityGuard_referenceCountsFlagSecureWithoutPrematureClear() {
-        val activity = org.robolectric.Robolectric.buildActivity(androidx.fragment.app.FragmentActivity::class.java)
-            .create().get()
-        val window = activity.window
-        assertEquals(0, window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE)
-
-        com.example.ui.components.WindowSecurityGuard.acquire(window)
-        assertTrue((window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0)
-
-        com.example.ui.components.WindowSecurityGuard.acquire(window)
-        com.example.ui.components.WindowSecurityGuard.release(window)
-        assertTrue("FLAG_SECURE must remain set while a second holder is active", (window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0)
-
-        com.example.ui.components.WindowSecurityGuard.release(window)
-        assertEquals(0, window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE)
+    fun nonCustodialWalletCard_omitsPhoneLinkToggleAndKeepsPrivacyControls() {
+        val profile = com.example.wallet.NonCustodialVaultProfile(
+            walletName = "Main Vault",
+            primaryReceiveAddress = "mtc1qprimaryvaultaddress00000000000000000000",
+            accountPubKeyHex = "02".repeat(33),
+            wordCount = 12,
+            hasPassphrase = false,
+            createdAtMs = 1_700_000_000_000L
+        )
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                com.example.ui.components.NonCustodialWalletCard(
+                    profile = profile,
+                    snapshot = null,
+                    txHistory = emptyList(),
+                    spotPriceUsd = 0.05,
+                    isSyncing = false,
+                    statusMessage = null,
+                    onOpenCreateWallet = {},
+                    onOpenImportWallet = {},
+                    onSyncNow = {},
+                    onOpenSend = {},
+                    onOpenReceive = {},
+                    onOpenSecurity = {},
+                    onSelectTransaction = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("wallet_hide_balances_btn").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("wallet_app_lock_toggle_btn").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("wallet_vault_security_btn").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("wallet_hd_sync_btn").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("wallet_phone_link_toggle_btn").assertDoesNotExist()
     }
 
     @Test

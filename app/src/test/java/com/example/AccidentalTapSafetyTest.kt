@@ -11,6 +11,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.MouseButton
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -18,6 +20,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
@@ -154,6 +157,120 @@ class AccidentalTapSafetyTest {
         composeTestRule.onNodeWithTag("test_hold_btn").performSemanticsAction(SemanticsActions.OnLongClick)
         composeTestRule.waitForIdle()
         assertEquals("Accessibility OnLongClick must trigger onConfirmed", 2, confirmedCount)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun holdToConfirmButton_phoneLinkMousePrimaryConfirmsAndSecondaryRejected() {
+        var confirmedCount = 0
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                HoldToConfirmButton(
+                    text = "HOLD TO BROADCAST",
+                    holdDurationMs = 500L,
+                    containerColor = MintlayerGreen,
+                    contentColor = ObsidianBackground,
+                    onConfirmed = { confirmedCount++ },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("mouse_hold_btn")
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Right-click (Secondary) hold over Windows Phone Link mouse MUST NOT confirm
+        composeTestRule.onNodeWithTag("mouse_hold_btn").performMouseInput {
+            moveTo(center)
+            press(MouseButton.Secondary)
+            advanceEventTime(650L)
+            release(MouseButton.Secondary)
+        }
+        composeTestRule.waitForIdle()
+        assertEquals("Right-click mouse hold must never confirm HoldToConfirmButton", 0, confirmedCount)
+
+        // 2. Middle-click (Tertiary) hold MUST NOT confirm
+        composeTestRule.onNodeWithTag("mouse_hold_btn").performMouseInput {
+            moveTo(center)
+            press(MouseButton.Tertiary)
+            advanceEventTime(650L)
+            release(MouseButton.Tertiary)
+        }
+        composeTestRule.waitForIdle()
+        assertEquals("Middle-click mouse hold must never confirm HoldToConfirmButton", 0, confirmedCount)
+
+        // 3. Left-click (Primary) hold >= holdDurationMs confirms cleanly ONCE
+        composeTestRule.onNodeWithTag("mouse_hold_btn").performMouseInput {
+            moveTo(center)
+            press(MouseButton.Primary)
+            advanceEventTime(650L)
+            release(MouseButton.Primary)
+        }
+        composeTestRule.waitForIdle()
+        assertEquals("Left-click mouse hold must confirm HoldToConfirmButton exactly once", 1, confirmedCount)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun holdToConfirmButton_phoneLinkMouseSideButtonsAndPrimaryReleaseWhileSecondaryHeldRejected() {
+        var confirmedCount = 0
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                HoldToConfirmButton(
+                    text = "HOLD TO BROADCAST",
+                    holdDurationMs = 500L,
+                    containerColor = MintlayerGreen,
+                    contentColor = ObsidianBackground,
+                    onConfirmed = { confirmedCount++ },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("mouse_hold_edge_btn")
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Mouse Back thumb button hold over Windows Phone Link MUST NOT confirm
+        val backButton = MouseButton(android.view.MotionEvent.BUTTON_BACK)
+        composeTestRule.onNodeWithTag("mouse_hold_edge_btn").performMouseInput {
+            moveTo(center)
+            press(backButton)
+            advanceEventTime(650L)
+            release(backButton)
+        }
+        composeTestRule.waitForIdle()
+        assertEquals("Mouse Back button hold must never confirm HoldToConfirmButton", 0, confirmedCount)
+
+        // 2. Mouse Forward thumb button hold over Windows Phone Link MUST NOT confirm
+        val forwardButton = MouseButton(android.view.MotionEvent.BUTTON_FORWARD)
+        composeTestRule.onNodeWithTag("mouse_hold_edge_btn").performMouseInput {
+            moveTo(center)
+            press(forwardButton)
+            advanceEventTime(650L)
+            release(forwardButton)
+        }
+        composeTestRule.waitForIdle()
+        assertEquals("Mouse Forward button hold must never confirm HoldToConfirmButton", 0, confirmedCount)
+
+        // 3. Releasing Primary left-click while Secondary right-click stays down MUST cancel hold
+        composeTestRule.onNodeWithTag("mouse_hold_edge_btn").performMouseInput {
+            moveTo(center)
+            press(MouseButton.Primary)
+            advanceEventTime(200L)
+            press(MouseButton.Secondary)
+            release(MouseButton.Primary)
+            moveBy(Offset(1f, 0f))
+            advanceEventTime(550L)
+            release(MouseButton.Secondary)
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(
+            "Releasing Primary mouse button while Secondary remains pressed must cancel hold",
+            0,
+            confirmedCount
+        )
     }
 
     @Test

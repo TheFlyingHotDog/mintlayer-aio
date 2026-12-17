@@ -80,7 +80,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -665,7 +664,7 @@ fun PoolOpsMonitorHost(
                     OutlinedButton(
                         onClick = {
                             val json = viewModel.exportPoolOpsWatchlistJson()
-                            val copied = copySensitiveToClipboardSafe(context, "ML PoolOps Watchlist JSON", json)
+                            val copied = copyPlainTextToClipboardSafe(context, "ML PoolOps Watchlist JSON", json)
                             Toast.makeText(
                                 context,
                                 if (copied) "Copied PoolOps watchlist JSON" else "Unable to copy watchlist JSON (too large)",
@@ -746,7 +745,6 @@ fun PoolOpsMonitorHost(
         var jsonInput by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showImportJsonDialog = false },
-            properties = DialogProperties(securePolicy = LocalSecureDialogPolicy.current),
             containerColor = SurfaceDark,
             title = {
                 Text(
@@ -758,7 +756,12 @@ fun PoolOpsMonitorHost(
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
                         text = "Paste an ml-poolops v1 watchlist JSON bundle to merge pools, delegations, and addresses into your Saved Addresses.",
                         color = TextSecondary,
@@ -783,7 +786,11 @@ fun PoolOpsMonitorHost(
                     TextButton(
                         onClick = {
                             val clip = safeReadClipboardText(context)
-                            if (!clip.isNullOrBlank()) jsonInput = clip
+                            if (!clip.isNullOrBlank()) {
+                                jsonInput = clip
+                            } else {
+                                Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     ) {
                         Icon(Icons.Default.ContentPaste, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(16.dp))
@@ -828,7 +835,6 @@ fun PoolOpsMonitorHost(
                 }
             },
             properties = DialogProperties(
-                securePolicy = LocalSecureDialogPolicy.current,
                 dismissOnBackPress = !isDisconnecting,
                 dismissOnClickOutside = !isDisconnecting
             ),
@@ -1187,8 +1193,7 @@ internal fun ColdDecommissionReturnDialog(
         }
     }
 
-    // P2-1: Enforce FLAG_SECURE unconditionally on the Cold Decommission signing modal, and purge temp QR files on genuine ON_STOP/dispose.
-    SecureScreenEffect(enabled = true)
+    // Purge temp QR files on genuine ON_STOP/dispose.
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP && !MainActivity.isAwaitingCameraCapture()) {
@@ -1300,11 +1305,9 @@ internal fun ColdDecommissionReturnDialog(
         !poolIdMismatch &&
         feeValid
 
-    val dialogSecurePolicy = rememberSensitiveDialogSecurePolicy()
     AlertDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
         properties = DialogProperties(
-            securePolicy = dialogSecurePolicy,
             dismissOnBackPress = !isSubmitting,
             dismissOnClickOutside = !isSubmitting
         ),
@@ -1442,6 +1445,8 @@ internal fun ColdDecommissionReturnDialog(
                                 val clip = safeReadClipboardText(context)
                                 if (!clip.isNullOrBlank()) {
                                     applyScannedOrPastedColdInput(clip, fromQr = false)
+                                } else {
+                                    Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         ) {
@@ -1846,10 +1851,11 @@ internal fun ColdDecommissionReturnDialog(
                     if (unsignedHexInput.isNotBlank()) {
                         OutlinedButton(
                             onClick = {
-                                val copied = copySensitiveToClipboardSafe(
+                                val copied = copyPlainTextToClipboardSafe(
                                     context = context,
                                     label = "Unsigned Cold Decommission Hex",
-                                    secret = unsignedHexInput.trim()
+                                    text = unsignedHexInput.trim(),
+                                    autoClearMs = DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS
                                 )
                                 Toast.makeText(
                                     context,
@@ -1898,6 +1904,8 @@ internal fun ColdDecommissionReturnDialog(
                                 if (!clip.isNullOrBlank()) {
                                     signedHexInput = clip
                                     manualBroadcastError = null
+                                } else {
+                                    Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         ) {
@@ -2250,10 +2258,9 @@ internal fun PoolOpsPairingDialog(
         )
     }
 
-    // P1-24 + P3-6: Secure PoolOps bearer token / pairing URI inputs & coordinate temp QR camera
+    // P1-24 + P3-6: Clear PoolOps bearer token / pairing URI inputs on background & coordinate temp QR camera
     // captures with MainActivity.isAwaitingCameraCapture() so App Lock does not break QR scanning
     // while genuine ON_STOP / dispose ALWAYS purges temp QR photos unconditionally.
-    SecureScreenEffect(enabled = true)
     ClearSecretsOnBackgroundEffect {
         if (!MainActivity.isAwaitingCameraCapture()) {
             rawUri = ""
@@ -2285,11 +2292,9 @@ internal fun PoolOpsPairingDialog(
     }
 
     val pairingBusy = isExchangingCode || isPairingBusy
-    val dialogSecurePolicy = rememberSensitiveDialogSecurePolicy()
     AlertDialog(
         onDismissRequest = { if (!pairingBusy) onDismiss() },
         properties = DialogProperties(
-            securePolicy = dialogSecurePolicy,
             dismissOnBackPress = !pairingBusy,
             dismissOnClickOutside = !pairingBusy
         ),
@@ -2479,6 +2484,8 @@ internal fun PoolOpsPairingDialog(
                                     } else {
                                         rawUri = clip
                                     }
+                                } else {
+                                    Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         ) {

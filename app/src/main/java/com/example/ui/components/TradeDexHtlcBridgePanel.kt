@@ -1,7 +1,5 @@
 package com.example.ui.components
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
@@ -141,7 +139,6 @@ fun TradeDexHtlcBridgeCard(
     var isAuthenticatingSecret by remember { mutableStateOf(false) }
     var pendingCopySecretSwap by remember { mutableStateOf<PersistedHtlcSwapRecord?>(null) }
     var pendingDismissSwap by remember { mutableStateOf<PersistedHtlcSwapRecord?>(null) }
-    SecureScreenEffect(enabled = revealedSecretIds.isNotEmpty())
     ClearSecretsOnBackgroundEffect {
         if (!InAppAuthPromptGuard.isPromptActive()) {
             revealedSecretIds = emptySet()
@@ -693,9 +690,12 @@ fun TradeDexHtlcBridgeCard(
                                             if (rec.fundingOutpoint.isNotBlank()) {
                                                 OutlinedButton(
                                                     onClick = {
-                                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                        cm?.setPrimaryClip(ClipData.newPlainText("HTLC Outpoint", rec.fundingOutpoint))
-                                                        Toast.makeText(context, "Copied funding outpoint", Toast.LENGTH_SHORT).show()
+                                                        val copied = copyPlainTextToClipboardSafe(context, "HTLC Outpoint", rec.fundingOutpoint)
+                                                        Toast.makeText(
+                                                            context,
+                                                            if (copied) "Copied funding outpoint" else "Unable to copy funding outpoint",
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
                                                     },
                                                     border = BorderStroke(1.dp, BorderSubtle),
                                                     modifier = Modifier
@@ -939,7 +939,6 @@ fun TradeDexHtlcBridgeCard(
             confirmLabel = "Authenticate & Copy",
             accentColor = FieryRed,
             confirmContentColor = TextPrimary,
-            secureWindow = true,
             confirmTestTag = "htlc_recovery_confirm_copy_secret_btn",
             onConfirm = {
                 pendingCopySecretSwap = null

@@ -1,7 +1,5 @@
 package com.example.ui.dialogs
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
@@ -65,7 +63,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -76,9 +73,6 @@ import com.example.ui.components.ClearSecretsOnBackgroundEffect
 import com.example.ui.components.DestructiveTypedConfirmDialog
 import com.example.ui.components.HoldToConfirmButton
 import com.example.ui.components.InAppAuthPromptGuard
-import com.example.ui.components.LocalSecureDialogPolicy
-import com.example.ui.components.SecureScreenEffect
-import com.example.ui.components.rememberSensitiveDialogSecurePolicy
 import com.example.ui.components.SimpleConfirmDialog
 import com.example.ui.components.rememberDebouncedAction
 import com.example.ui.components.rememberTapDebounceGate
@@ -138,8 +132,6 @@ fun CreateWalletBottomSheet(
         onResult: (Result<Unit>) -> Unit
     ) -> Unit
 ) {
-    SecureScreenEffect(enabled = true)
-
     var wordCount by remember { mutableIntStateOf(12) }
     var generatedPhrase by remember {
         mutableStateOf(Bip39MnemonicEngine.generateMnemonic(12))
@@ -207,7 +199,6 @@ fun CreateWalletBottomSheet(
         onDismissRequest = { requestSafeDismiss() },
         sheetState = sheetState,
         properties = ModalBottomSheetProperties(
-            securePolicy = rememberSensitiveDialogSecurePolicy(),
             shouldDismissOnBackPress = false
         ),
         containerColor = SurfaceDark,
@@ -476,7 +467,6 @@ fun CreateWalletBottomSheet(
             body = "Generating a new recovery phrase will permanently replace the words currently displayed. Any words you already wrote down will no longer match.",
             confirmLabel = if (isSwitchCount) "SWITCH & GENERATE" else "GENERATE NEW PHRASE",
             accentColor = WhaleGold,
-            secureWindow = true,
             confirmTestTag = "create_wallet_confirm_regenerate_btn",
             onConfirm = {
                 val targetCount = if (isSwitchCount) action else wordCount
@@ -498,7 +488,6 @@ fun CreateWalletBottomSheet(
             confirmLabel = "DISCARD",
             accentColor = FieryRed,
             confirmContentColor = Color.White,
-            secureWindow = true,
             confirmTestTag = "create_wallet_confirm_discard_btn",
             onConfirm = {
                 showDiscardConfirm = false
@@ -524,8 +513,6 @@ fun ImportWalletBottomSheet(
         onResult: (Result<Unit>) -> Unit
     ) -> Unit
 ) {
-    SecureScreenEffect(enabled = true)
-
     var rawMnemonic by remember { mutableStateOf("") }
     var passphrase by remember { mutableStateOf("") }
     var showImportPassphrase by remember { mutableStateOf(false) }
@@ -576,7 +563,6 @@ fun ImportWalletBottomSheet(
         onDismissRequest = { requestSafeDismiss() },
         sheetState = sheetState,
         properties = ModalBottomSheetProperties(
-            securePolicy = rememberSensitiveDialogSecurePolicy(),
             shouldDismissOnBackPress = false
         ),
         containerColor = SurfaceDark,
@@ -729,7 +715,6 @@ fun ImportWalletBottomSheet(
             body = "Closing now will clear the recovery phrase you entered.",
             confirmLabel = "DISCARD",
             accentColor = WhaleGold,
-            secureWindow = true,
             confirmTestTag = "import_wallet_confirm_discard_btn",
             onConfirm = {
                 showDiscardConfirm = false
@@ -757,7 +742,6 @@ fun ReceiveAddressBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        properties = ModalBottomSheetProperties(securePolicy = LocalSecureDialogPolicy.current),
         containerColor = SurfaceDark,
         contentColor = TextPrimary,
         modifier = Modifier.testTag("receive_address_bottom_sheet")
@@ -835,9 +819,16 @@ fun ReceiveAddressBottomSheet(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
                     onClick = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("Mintlayer Receive Address", address))
-                        Toast.makeText(context, "Copied full Mainnet address", Toast.LENGTH_SHORT).show()
+                        val copied = com.example.ui.components.copyPlainTextToClipboardSafe(
+                            context,
+                            "Mintlayer Receive Address",
+                            address
+                        )
+                        Toast.makeText(
+                            context,
+                            if (copied) "Copied full Mainnet address" else "Unable to copy address",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentSecondary),
                     modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("receive_copy_btn")
@@ -908,7 +899,6 @@ fun SendAssetBottomSheet(
     var broadcastRecord by remember { mutableStateOf<TransactionDetailRecord?>(null) }
 
     BackHandler { if (!isWorking) onDismiss() }
-    SecureScreenEffect(enabled = true)
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
         confirmValueChange = { target -> !isWorking || target != SheetValue.Hidden }
@@ -926,7 +916,6 @@ fun SendAssetBottomSheet(
         onDismissRequest = { if (!isWorking) onDismiss() },
         sheetState = sheetState,
         properties = ModalBottomSheetProperties(
-            securePolicy = rememberSensitiveDialogSecurePolicy(),
             shouldDismissOnBackPress = !isWorking
         ),
         containerColor = SurfaceDark,
@@ -1347,7 +1336,6 @@ fun WalletSecurityBottomSheet(
     onPrepareEncryptCipher: (() -> Result<Cipher>)? = null,
     onUpgradeToHardwareAuth: ((unlockedEncryptCipher: Cipher, onResult: (Result<String>) -> Unit) -> Unit)? = null
 ) {
-    SecureScreenEffect(enabled = true)
     val context = LocalContext.current
     var revealedMnemonic by remember { mutableStateOf<String?>(null) }
     var revealError by remember { mutableStateOf<String?>(null) }
@@ -1392,7 +1380,6 @@ fun WalletSecurityBottomSheet(
         onDismissRequest = { if (!anyAuthBusy) onDismiss() },
         sheetState = sheetState,
         properties = ModalBottomSheetProperties(
-            securePolicy = rememberSensitiveDialogSecurePolicy(),
             shouldDismissOnBackPress = !anyAuthBusy
         ),
         containerColor = SurfaceDark,

@@ -18,20 +18,24 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.window.SecureFlagPolicy
-import androidx.fragment.app.FragmentActivity
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
+import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
-import com.example.data.local.AppPrivacyAndLockStore
 import com.example.data.model.AlertTransactionType
 import com.example.data.model.ExchangeFlow
 import com.example.data.model.ExchangeType
@@ -40,29 +44,35 @@ import com.example.data.model.NetworkType
 import com.example.data.model.SurveillanceAlert
 import com.example.data.model.WalletLabelType
 import com.example.poolops.ParsedColdDecommissionUri
+import com.example.poolops.PoolOpsCompanionClient
 import com.example.poolops.PoolOpsSseEvent
+import com.example.ui.components.AppLockGateOverlay
 import com.example.ui.components.ColdDecommissionReturnDialog
 import com.example.ui.components.DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS
-import com.example.ui.components.LocalAllowScreenMirroring
+import com.example.ui.components.DestructiveTypedConfirmDialog
 import com.example.ui.components.PoolOpsLiveEventsSection
 import com.example.ui.components.PoolOpsPairingDialog
-import com.example.ui.components.SecureScreenEffect
 import com.example.ui.components.SensitiveClipboardGuard
-import com.example.ui.components.WindowSecurityGuard
+import com.example.ui.components.copyPlainTextToClipboardSafe
+import com.example.ui.components.copyRawIdentifierToClipboard
 import com.example.ui.components.copySensitiveToClipboard
 import com.example.ui.components.copySensitiveToClipboardSafe
 import com.example.ui.components.formatPoolOpsEventTimestamp
 import com.example.ui.components.purgeTempQrCaptureFiles
-import com.example.ui.components.rememberSensitiveDialogSecurePolicy
+import com.example.ui.components.safeReadClipboardText
 import com.example.ui.dialogs.ActiveTradeSheetRequest
+import com.example.ui.dialogs.CreateWalletBottomSheet
 import com.example.ui.dialogs.TradeActionBottomSheet
 import com.example.ui.dialogs.computeFeeSafeMlAmountText
 import com.example.ui.dialogs.formatExactBridgeDecimal
+import com.example.ui.screens.AddWalletDialog
 import com.example.ui.screens.CreatePoolOperatorWalletDialog
 import com.example.ui.screens.NATIVE_ONCHAIN_ALERT_FILTER_TYPES
+import com.example.ui.screens.PoolOperatorHubScreen
 import com.example.ui.screens.isNativeOnChainAlertVisible
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
+import com.example.wallet.Bip39MnemonicEngine
 import com.example.wallet.BitcoinWalletSyncAndTxEngine
 import com.example.wallet.DecodedColdDecommissionOutput
 import com.example.wallet.DecodedColdDecommissionRequest
@@ -85,9 +95,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 import java.io.File
 import java.math.BigDecimal
 import java.math.BigInteger
@@ -104,37 +114,27 @@ class Wave3UiSecurityAndWidgetTest {
 
     @After
     fun tearDown() {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
-        AppPrivacyAndLockStore.setPhoneLinkModeEnabled(ctx, false)
-        WindowSecurityGuard.resetForTests()
         SensitiveClipboardGuard.resetForTests()
         MintlayerAioWidgetProvider.resetRefreshThrottleForTests()
     }
 
     @Test
-    fun p2_1_windowSecurityGuard_preservesPreExistingFlagSecureOnFinalRelease() {
-        val activity = Robolectric.buildActivity(FragmentActivity::class.java).create().get()
-        val window = activity.window
-
-        // Simulate App Lock or DialogProperties(SecureOn) setting FLAG_SECURE before acquire()
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        assertTrue((window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0)
-
-        WindowSecurityGuard.acquire(window)
-        WindowSecurityGuard.acquire(window)
-        WindowSecurityGuard.release(window)
-        assertTrue((window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0)
-
-        // Final release hits refCount == 0: MUST NOT strip pre-existing FLAG_SECURE
-        WindowSecurityGuard.release(window)
-        assertTrue(
-            "Pre-existing FLAG_SECURE must never be stripped when WindowSecurityGuard refCount reaches 0",
-            (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
-        )
-
-        // Unmatched release on an untracked window also never strips FLAG_SECURE
-        WindowSecurityGuard.release(window)
-        assertTrue((window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0)
+    fun poolOperatorHubScreen_omitsWindowsPhoneLinkModeCardAndToggle() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+        try {
+            composeTestRule.setContent {
+                MyApplicationTheme {
+                    PoolOperatorHubScreen(viewModel = vm)
+                }
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("pool_operator_hub_screen").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("pool_operator_phone_link_card").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("pool_operator_phone_link_toggle").assertDoesNotExist()
+        } finally {
+            vm.closeForTest()
+        }
     }
 
     @Test
@@ -651,7 +651,7 @@ class Wave3UiSecurityAndWidgetTest {
     }
 
     @Test
-    fun windowsPhoneLinkMode_relaxesFlagSecureAndClipboardSensitiveFlagWhilePreservingAutoClear() {
+    fun sensitiveDialogsAndClipboard_allowScreenshotsWhilePreservingSensitiveClipboardAutoClear() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         var fakeClockMs = 20_000L
@@ -663,40 +663,255 @@ class Wave3UiSecurityAndWidgetTest {
             if (scheduledClearTask === task) scheduledClearTask = null
         }
 
-        // 1. Default OFF: sensitive dialogs stay SecureOn and clipboard marks EXTRA_IS_SENSITIVE = true
-        assertFalse(AppPrivacyAndLockStore.isPhoneLinkModeEnabled(ctx))
-        var resolvedDefaultPolicy: SecureFlagPolicy? = null
-        var resolvedPhoneLinkPolicy: SecureFlagPolicy? = null
+        // 1. Sensitive dialogs must NOT apply FLAG_SECURE to the host or dialog window.
+        //    Capture the Activity reference during composition and read window.attributes.flags
+        //    AFTER waitForIdle() so any DisposableEffect/SideEffect mutations are observed.
+        var hostActivity: android.app.Activity? = null
         composeTestRule.setContent {
-            CompositionLocalProvider(LocalAllowScreenMirroring provides false) {
-                resolvedDefaultPolicy = rememberSensitiveDialogSecurePolicy()
+            val view = LocalView.current
+            MyApplicationTheme {
+                DestructiveTypedConfirmDialog(
+                    title = "TEST WIPE",
+                    warningBody = "Testing screenshot allowance without FLAG_SECURE.",
+                    acknowledgeCheckboxText = "I understand",
+                    confirmButtonLabel = "CONFIRM",
+                    onConfirm = {},
+                    onDismiss = {}
+                )
             }
-            CompositionLocalProvider(LocalAllowScreenMirroring provides true) {
-                resolvedPhoneLinkPolicy = rememberSensitiveDialogSecurePolicy()
-            }
+            hostActivity = generateSequence(view.context) { (it as? android.content.ContextWrapper)?.baseContext }
+                .filterIsInstance<android.app.Activity>()
+                .firstOrNull()
         }
         composeTestRule.waitForIdle()
-        assertEquals(SecureFlagPolicy.SecureOn, resolvedDefaultPolicy)
-        assertEquals(SecureFlagPolicy.SecureOff, resolvedPhoneLinkPolicy)
-
-        // 2. Enable Windows Phone Link Mode: clipboard omits EXTRA_IS_SENSITIVE so Phone Link syncs it,
-        //    while STILL scheduling the 45s local auto-clear timer.
-        AppPrivacyAndLockStore.setPhoneLinkModeEnabled(ctx, true)
-        assertTrue(AppPrivacyAndLockStore.isPhoneLinkModeEnabled(ctx))
-        val secret = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
-        assertTrue(copySensitiveToClipboardSafe(ctx, "Cold Decommission Vault Recovery Phrase", secret))
-        val clip = cm.primaryClip
-        assertNotNull(clip)
-        assertEquals(secret, clip!!.getItemAt(0)?.text?.toString())
-        assertFalse(
-            "Phone Link Mode must omit EXTRA_IS_SENSITIVE so Windows Phone Link cross-device clipboard can sync",
-            clip.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
+        assertNotNull("Host activity should be observable", hostActivity)
+        assertEquals(
+            "Host activity window must not set FLAG_SECURE after effects commit when sensitive dialog is shown",
+            0,
+            hostActivity!!.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE
         )
-        assertNotNull("45s local auto-clear timer must still be armed in Phone Link Mode", scheduledClearTask)
+        val latestDialogWindow = ShadowDialog.getLatestDialog()?.window
+        assertNotNull("AlertDialog should create a live Dialog window", latestDialogWindow)
+        assertEquals(
+            "Sensitive dialog window must not set FLAG_SECURE",
+            0,
+            latestDialogWindow!!.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE
+        )
+
+        // 2. Even if an upgraded install has a legacy phone_link_mode_enabled=true key left in
+        //    SharedPreferences from v2.1.11, sensitive clipboard writes MUST still mark
+        //    EXTRA_IS_SENSITIVE = true and auto-clear after 45s.
+        val legacyPrefs = ctx.getSharedPreferences("mintlayer_aio_privacy_prefs_v1", Context.MODE_PRIVATE)
+        legacyPrefs.edit().putBoolean("phone_link_mode_enabled", true).commit()
+        try {
+            val secret = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+            assertTrue(copySensitiveToClipboardSafe(ctx, "Cold Decommission Vault Recovery Phrase", secret))
+            val clip = cm.primaryClip
+            assertNotNull(clip)
+            assertEquals(secret, clip!!.getItemAt(0)?.text?.toString())
+            assertTrue(
+                "Sensitive clipboard write must still set EXTRA_IS_SENSITIVE = true",
+                clip.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
+            )
+            assertNotNull("45s local auto-clear timer must still be armed", scheduledClearTask)
+            fakeClockMs += DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS
+            scheduledClearTask!!.run()
+            val afterClear = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString().orEmpty()
+            assertTrue("Local clipboard must still auto-clear after 45s", afterClear.isEmpty())
+        } finally {
+            legacyPrefs.edit().remove("phone_link_mode_enabled").commit()
+        }
+    }
+
+    @Test
+    fun sensitiveModalBottomSheet_allowsScreenshotsAndClearsSecretsOnBackground() {
+        val owner = object : LifecycleOwner {
+            val reg = LifecycleRegistry(this)
+            override val lifecycle: Lifecycle get() = reg
+        }
+        owner.reg.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+
+        var hostActivity: android.app.Activity? = null
+        var dismissed = false
+        composeTestRule.setContent {
+            val view = LocalView.current
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                    CreateWalletBottomSheet(
+                        onDismiss = { dismissed = true },
+                        onConfirmCreate = { _, _, _, _, onResult -> onResult(Result.success(Unit)) }
+                    )
+                }
+            }
+            hostActivity = generateSequence(view.context) { (it as? android.content.ContextWrapper)?.baseContext }
+                .filterIsInstance<android.app.Activity>()
+                .firstOrNull()
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("create_wallet_bottom_sheet").assertIsDisplayed()
+
+        assertNotNull("Host activity should be observable", hostActivity)
+        assertEquals(
+            "Host activity window must not set FLAG_SECURE when CreateWalletBottomSheet is open",
+            0,
+            hostActivity!!.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE
+        )
+        val sheetDialogWindow = ShadowDialog.getLatestDialog()?.window
+        assertNotNull("ModalBottomSheet should create a live Dialog window", sheetDialogWindow)
+        assertEquals(
+            "ModalBottomSheet window must not set FLAG_SECURE",
+            0,
+            sheetDialogWindow!!.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE
+        )
+
+        // Removing FLAG_SECURE must NOT disturb ClearSecretsOnBackgroundEffect
+        composeTestRule.runOnIdle {
+            owner.reg.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+        }
+        assertTrue(
+            "CreateWalletBottomSheet must still clear & dismiss on background ON_PAUSE",
+            dismissed
+        )
+    }
+
+    @Test
+    fun phoneLinkPublicClipboardAndPairingDialog_syncCleanlyAndAllowScreenMirroring() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+
+        // 1. Public Mintlayer addresses copied via copyRawIdentifierToClipboard must NOT set
+        //    EXTRA_IS_SENSITIVE so Windows Phone Link cross-device clipboard sync works out of the box.
+        val sampleAddr = "mtc1qexamplepublicaddress0000000000000000000000"
+        copyRawIdentifierToClipboard(ctx, sampleAddr, "Mintlayer Address")
+        val publicClip = cm.primaryClip
+        assertNotNull(publicClip)
+        assertEquals(sampleAddr, publicClip!!.getItemAt(0)?.text?.toString())
+        assertFalse(
+            "Public address copy must omit EXTRA_IS_SENSITIVE so Phone Link cross-device clipboard sync works",
+            publicClip.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
+        )
+
+        // 2. Pasting text synced from Windows clipboard:
+        //    - standard HTML clip with plain text + whitespace
+        //    - HTML-only clip where item.text == null (Edge/Electron/Phone Link rich-text clip)
+        //    - Windows UTF-8 BOM (\uFEFF), NBSP (\u00A0), and zero-width space (\u200B) padding
+        //    - multi-item clip where item 0 is blank and item 1 carries the address
+        //    - blank clips safely return null
+        cm.setPrimaryClip(ClipData.newHtmlText("Windows Clip", "  $sampleAddr \r\n ", "<span>$sampleAddr</span>"))
+        assertEquals(sampleAddr, safeReadClipboardText(ctx))
+
+        val htmlOnlyClip = ClipData(
+            "Windows HTML Only",
+            arrayOf(ClipDescription.MIMETYPE_TEXT_HTML),
+            ClipData.Item("", "<div>&nbsp;<span>$sampleAddr</span>&nbsp;</div>")
+        )
+        cm.setPrimaryClip(htmlOnlyClip)
+        assertEquals(
+            "safeReadClipboardText must recover text from HTML clips with blank plain-text fallback",
+            sampleAddr,
+            safeReadClipboardText(ctx)
+        )
+
+        cm.setPrimaryClip(ClipData.newPlainText("Windows BOM/NBSP", "\uFEFF\u00A0 $sampleAddr\u200B\u00A0"))
+        assertEquals(
+            "safeReadClipboardText must strip Windows UTF-8 BOM, NBSP, and zero-width formatting characters",
+            sampleAddr,
+            safeReadClipboardText(ctx)
+        )
+
+        val multiItemClip = ClipData.newPlainText("Multi", "   ").apply {
+            addItem(ClipData.Item("  $sampleAddr  "))
+        }
+        cm.setPrimaryClip(multiItemClip)
+        assertEquals(
+            "safeReadClipboardText must scan past leading empty ClipData items",
+            sampleAddr,
+            safeReadClipboardText(ctx)
+        )
+
+        cm.setPrimaryClip(ClipData.newPlainText("Blank", " \u00A0\uFEFF\u200B\n\t "))
+        assertNull(safeReadClipboardText(ctx))
+
+        // 2b. copyPlainTextToClipboardSafe (used for PoolOps Watchlist JSON & Unsigned Cold Decomm Hex)
+        //     omits EXTRA_IS_SENSITIVE so Phone Link syncs cleanly to Windows, enforces maxChars bounds,
+        //     and supports optional 45s local auto-clear.
+        var fakeClockMs = 50_000L
+        var scheduledClearTask: Runnable? = null
+        SensitiveClipboardGuard.elapsedClockMs = { fakeClockMs }
+        SensitiveClipboardGuard.scheduleDelayed = { _, task -> scheduledClearTask = task }
+        SensitiveClipboardGuard.cancelScheduled = { task ->
+            if (scheduledClearTask === task) scheduledClearTask = null
+        }
+
+        val sampleWatchlistJson = """{"schema_version":1,"entries":[{"identifier":"$sampleAddr"}]}"""
+        assertTrue(copyPlainTextToClipboardSafe(ctx, "ML PoolOps Watchlist JSON", sampleWatchlistJson))
+        val watchlistClip = cm.primaryClip
+        assertNotNull(watchlistClip)
+        assertEquals(sampleWatchlistJson, watchlistClip!!.getItemAt(0)?.text?.toString())
+        assertFalse(
+            "PoolOps Watchlist JSON must omit EXTRA_IS_SENSITIVE so Phone Link syncs it to Windows ML-PoolOps",
+            watchlistClip.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
+        )
+        assertNull("Watchlist JSON copy without autoClearMs must not arm an auto-clear timer", scheduledClearTask)
+
+        assertFalse(
+            "Oversized clipboard writes must fail closed without throwing TransactionTooLargeException",
+            copyPlainTextToClipboardSafe(ctx, "Huge", "x".repeat(64), maxChars = 32)
+        )
+
+        val sampleUnsignedHex = "01020304deadbeef"
+        assertTrue(
+            copyPlainTextToClipboardSafe(
+                context = ctx,
+                label = "Unsigned Cold Decommission Hex",
+                text = sampleUnsignedHex,
+                autoClearMs = DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS
+            )
+        )
+        val hexClip = cm.primaryClip
+        assertNotNull(hexClip)
+        assertFalse(
+            "Unsigned decommission hex must omit EXTRA_IS_SENSITIVE so Phone Link syncs to PC/external signer",
+            hexClip!!.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
+        )
+        assertNotNull("Unsigned hex copy with 45s TTL must arm local auto-clear", scheduledClearTask)
         fakeClockMs += DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS
         scheduledClearTask!!.run()
-        val afterClear = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString().orEmpty()
-        assertTrue("Local clipboard must still auto-clear after 45s in Phone Link Mode", afterClear.isEmpty())
+        val afterHexClear = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString().orEmpty()
+        assertTrue("Unsigned hex must auto-clear locally after 45s", afterHexClear.isEmpty())
+
+        // 3. PoolOpsPairingDialog renders without FLAG_SECURE on both host and dialog windows.
+        var hostActivity: android.app.Activity? = null
+        composeTestRule.setContent {
+            val view = LocalView.current
+            MyApplicationTheme {
+                PoolOpsPairingDialog(
+                    initialPairingUri = "",
+                    isExternalUntrustedOrigin = false,
+                    isPairingBusy = false,
+                    onDismiss = {},
+                    onConfirmPair = { _, _, _, _, _ -> },
+                    onConfirmCodePair = { _, _, _, _ -> }
+                )
+            }
+            hostActivity = generateSequence(view.context) { (it as? android.content.ContextWrapper)?.baseContext }
+                .filterIsInstance<android.app.Activity>()
+                .firstOrNull()
+        }
+        composeTestRule.waitForIdle()
+        assertNotNull("Host activity should be observable", hostActivity)
+        assertEquals(
+            "Host activity must not set FLAG_SECURE when PoolOpsPairingDialog is open",
+            0,
+            hostActivity!!.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE
+        )
+        val pairingWindow = ShadowDialog.getLatestDialog()?.window
+        assertNotNull("PoolOpsPairingDialog should create a live Dialog window", pairingWindow)
+        assertEquals(
+            "PoolOpsPairingDialog window must not set FLAG_SECURE",
+            0,
+            pairingWindow!!.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE
+        )
     }
 
     @Test
@@ -764,5 +979,208 @@ class Wave3UiSecurityAndWidgetTest {
 
         assertTrue("Events list must be cleared when CLEAR is tapped", currentEvents.isEmpty())
         composeTestRule.onNodeWithTag("poolops_live_events_section").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w800dp-h600dp-xhdpi")
+    fun appLockGateOverlay_capsCardWidthAndCentersInWidePhoneLinkViewport() {
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                AppLockGateOverlay(onUnlocked = {})
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val overlayBounds = composeTestRule.onNodeWithTag("app_lock_gate_overlay").getBoundsInRoot()
+        val cardBounds = composeTestRule.onNodeWithTag("app_lock_gate_card").getBoundsInRoot()
+
+        assertTrue(
+            "Expected wide Phone Link test viewport (>= 740.dp inner width), got ${overlayBounds.width}",
+            overlayBounds.width >= 740.dp
+        )
+        assertTrue(
+            "AppLockGateOverlay card width must be capped at <= 440.dp on wide Phone Link windows, got ${cardBounds.width}",
+            cardBounds.width <= 440.5.dp
+        )
+        assertTrue(
+            "AppLockGateOverlay card should still fill up to 440.dp on wide windows, got ${cardBounds.width}",
+            cardBounds.width >= 439.dp
+        )
+
+        val leftMargin = cardBounds.left - overlayBounds.left
+        val rightMargin = overlayBounds.right - cardBounds.right
+        val horizontalSkew = kotlin.math.abs((leftMargin - rightMargin).value)
+        assertTrue(
+            "AppLockGateOverlay card must remain horizontally centered (left=$leftMargin, right=$rightMargin)",
+            horizontalSkew <= 1.5f
+        )
+
+        composeTestRule.onNodeWithTag("app_lock_unlock_btn").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp-xxhdpi")
+    fun appLockGateOverlay_fillsAvailableWidthOnNarrowPhoneViewport() {
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                AppLockGateOverlay(onUnlocked = {})
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val overlayBounds = composeTestRule.onNodeWithTag("app_lock_gate_overlay").getBoundsInRoot()
+        val cardBounds = composeTestRule.onNodeWithTag("app_lock_gate_card").getBoundsInRoot()
+
+        assertTrue(
+            "Expected narrow phone viewport (< 440.dp inner width), got ${overlayBounds.width}",
+            overlayBounds.width in 300.dp..330.dp
+        )
+        val widthDiff = kotlin.math.abs((overlayBounds.width - cardBounds.width).value)
+        assertTrue(
+            "AppLockGateOverlay card should fill available width on narrow phone screens (overlay=${overlayBounds.width}, card=${cardBounds.width})",
+            widthDiff <= 1.5f
+        )
+        composeTestRule.onNodeWithTag("app_lock_unlock_btn").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w800dp-h240dp-land-xhdpi")
+    fun appLockGateOverlay_keepsUnlockButtonReachableInShortLandscapeViewport() {
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                AppLockGateOverlay(onUnlocked = {})
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val overlayBounds = composeTestRule.onNodeWithTag("app_lock_gate_overlay").getBoundsInRoot()
+        val cardBounds = composeTestRule.onNodeWithTag("app_lock_gate_card").getBoundsInRoot()
+        assertTrue(
+            "AppLockGateOverlay card width must remain <= 440.dp in short landscape Phone Link windows, got ${cardBounds.width}",
+            cardBounds.width <= 440.5.dp
+        )
+        assertTrue(
+            "AppLockGateOverlay card must fit within the 240.dp viewport height (overlay=${overlayBounds.height}, card=${cardBounds.height})",
+            cardBounds.height <= 240.5.dp && cardBounds.height <= overlayBounds.height + 0.5.dp
+        )
+
+        composeTestRule
+            .onNodeWithTag("app_lock_unlock_btn")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .performClick()
+        composeTestRule.waitForIdle()
+    }
+
+    @Test
+    fun phoneLinkClipboardAndParsers_handleHtmlNbspJsonUriAndWindowsBom() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val sampleAddr = "mtc1qexamplepublicaddress0000000000000000000000"
+
+        // 1. HTML-only Phone Link clip containing internal &nbsp; inside Watchlist JSON must
+        //    normalize NBSP to ASCII space so JSONObject parsing succeeds cleanly.
+        val nbspHtmlJson = "<pre>{&nbsp;&nbsp;\"schema_version\":&nbsp;1,&nbsp;\"entries\":&nbsp;[{\"identifier\":&nbsp;\"$sampleAddr\"}]}</pre>"
+        cm.setPrimaryClip(
+            ClipData(
+                "Windows Edge HTML JSON",
+                arrayOf(ClipDescription.MIMETYPE_TEXT_HTML),
+                ClipData.Item("", nbspHtmlJson)
+            )
+        )
+        val extractedJson = safeReadClipboardText(ctx)
+        assertNotNull("safeReadClipboardText must recover Watchlist JSON from HTML clip", extractedJson)
+        val parsedFromHtml = PoolOpsCompanionClient.parseWatchlistJson(extractedJson!!)
+        assertEquals(1, parsedFromHtml.entries.size)
+        assertEquals(sampleAddr, parsedFromHtml.entries.first().identifier)
+
+        // 2. Rich Phone Link clip carrying htmlText + content:// URI with blank plain text must
+        //    recover text from htmlText instead of leaking the content:// URI string.
+        val htmlWithUriClip = ClipData(
+            "Phone Link Rich Clip",
+            arrayOf(ClipDescription.MIMETYPE_TEXT_HTML),
+            ClipData.Item(
+                "   ",
+                "<span>$sampleAddr</span>",
+                null,
+                Uri.parse("content://com.microsoft.appmanager/clip/1")
+            )
+        )
+        cm.setPrimaryClip(htmlWithUriClip)
+        assertEquals(
+            "safeReadClipboardText must prefer htmlText over content:// URI fallback when text is blank",
+            sampleAddr,
+            safeReadClipboardText(ctx)
+        )
+
+        // 2b. URI-only clip (no plain text or HTML) still falls back to coerceToText cleanly.
+        val uriOnlyClip = ClipData.newRawUri("PoolOps Deep Link", Uri.parse("mintlayeraio://pair-poolops?v=1"))
+        cm.setPrimaryClip(uriOnlyClip)
+        assertEquals(
+            "safeReadClipboardText must preserve URI-only clipboard fallback",
+            "mintlayeraio://pair-poolops?v=1",
+            safeReadClipboardText(ctx)
+        )
+
+        // 3. Direct Ctrl+V into Watchlist JSON dialog (bypassing safeReadClipboardText) with
+        //    Windows UTF-8 BOM + NBSP + zero-width space must still parse cleanly.
+        val rawWindowsBomJson = "\uFEFF{\"schema_version\":\u00A01,\u00A0\"entries\":\u00A0[{\"identifier\":\"$sampleAddr\u200B\"}]}"
+        val parsedFromCtrlV = PoolOpsCompanionClient.parseWatchlistJson(rawWindowsBomJson)
+        assertEquals(1, parsedFromCtrlV.entries.size)
+        assertEquals(sampleAddr, parsedFromCtrlV.entries.first().identifier)
+
+        // 4. Direct Ctrl+V of a BIP-39 recovery phrase copied from Windows Notepad (UTF-8 BOM)
+        //    or browser (ZWSP / NBSP) must normalize and validate cleanly.
+        val validMnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+        val windowsDirtyMnemonic = "\uFEFFabandon\u00A0abandon\u200B abandon\u2060 abandon abandon abandon abandon abandon abandon abandon abandon about\uFEFF"
+        val validation = Bip39MnemonicEngine.validateMnemonic(windowsDirtyMnemonic)
+        assertTrue(
+            "Bip39MnemonicEngine must accept Windows BOM/ZWSP/NBSP pasted phrase, got: ${validation.errorMessage}",
+            validation.isValid
+        )
+        assertEquals(validMnemonic, validation.normalizedPhrase)
+    }
+
+    @Test
+    @Config(qualifiers = "w800dp-h600dp-xhdpi")
+    fun addWalletDialog_isScrollableAndPastesPhoneLinkHtmlClipboard() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val sampleAddr = "mtc1qexamplepublicaddress0000000000000000000000"
+        cm.setPrimaryClip(
+            ClipData(
+                "Windows Phone Link HTML",
+                arrayOf(ClipDescription.MIMETYPE_TEXT_HTML),
+                ClipData.Item("", "<div>&nbsp;\uFEFF<span>$sampleAddr</span>\u200B&nbsp;</div>")
+            )
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                AddWalletDialog(
+                    onDismiss = {},
+                    onAdd = { _, _, _, _, _ -> }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // performScrollTo() asserts the dialog body has a real verticalScroll container.
+        composeTestRule
+            .onNodeWithTag("add_dialog_notes")
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        // Tapping Paste pulls and sanitizes the HTML-only Phone Link clip into the address input.
+        composeTestRule
+            .onNodeWithContentDescription("Paste")
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule
+            .onNodeWithTag("add_dialog_address")
+            .assertTextContains(sampleAddr, substring = true)
     }
 }

@@ -50,11 +50,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.DialogProperties
 import com.example.ui.components.AccidentalTapGuardDefaults
 import com.example.ui.components.DestructiveTypedConfirmDialog
 import com.example.ui.components.InAppAuthPromptGuard
-import com.example.ui.components.LocalSecureDialogPolicy
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
@@ -92,7 +90,6 @@ fun WalletAccountSwitcherDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(securePolicy = LocalSecureDialogPolicy.current),
         containerColor = SurfaceDark,
         title = {
             Row(
@@ -306,7 +303,6 @@ fun WalletAccountSwitcherDialog(
     if (renamingAccount != null) {
         AlertDialog(
             onDismissRequest = { renamingAccount = null },
-            properties = DialogProperties(securePolicy = LocalSecureDialogPolicy.current),
             containerColor = SurfaceDark,
             title = {
                 Text(

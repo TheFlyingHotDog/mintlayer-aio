@@ -228,7 +228,7 @@ fun MyApplicationTheme(
     val systemDark = isSystemDarkOverride ?: isSystemInDarkTheme()
     val context = LocalContext.current
 
-    val dynamicDark = remember(context) {
+    val dynamicDark = remember(context, systemDark) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             runCatching {
                 buildDynamicVisualPaletteFromM3(dynamicDarkColorScheme(context), isLight = false)
@@ -237,7 +237,7 @@ fun MyApplicationTheme(
             null
         }
     }
-    val dynamicLight = remember(context) {
+    val dynamicLight = remember(context, systemDark) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             runCatching {
                 buildDynamicVisualPaletteFromM3(dynamicLightColorScheme(context), isLight = true)

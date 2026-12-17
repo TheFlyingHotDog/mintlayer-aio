@@ -1,7 +1,5 @@
 package com.example.ui.dialogs
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -69,15 +67,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.SecureFlagPolicy
 import com.example.data.model.formatBech32mIdentifier
 import com.example.ui.components.AccidentalTapGuardDefaults
 import com.example.ui.components.HoldToConfirmButton
 import com.example.ui.components.InAppAuthPromptGuard
 import com.example.ui.components.LocalBech32mDisplayMode
-import com.example.ui.components.LocalSecureDialogPolicy
-import com.example.ui.components.SecureScreenEffect
-import com.example.ui.components.rememberSensitiveDialogSecurePolicy
 import com.example.ui.components.rememberTapDebounceGate
 import com.example.ui.components.rememberTransitionArmGuard
 import com.example.ui.theme.BitcoinOnOrangeInk
@@ -173,7 +167,6 @@ fun TransactionDetailBottomSheet(
     var rbfOutcome by remember(tx.txId) { mutableStateOf<BroadcastBitcoinOutcome?>(null) }
 
     BackHandler { if (!isRbfWorking) onDismiss() }
-    SecureScreenEffect(enabled = canShowRbf && (preparedRbfPlan != null || rbfOutcome != null))
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
         confirmValueChange = { target -> !isRbfWorking || target != SheetValue.Hidden }
@@ -202,7 +195,6 @@ fun TransactionDetailBottomSheet(
         onDismissRequest = { if (!isRbfWorking) onDismiss() },
         sheetState = sheetState,
         properties = ModalBottomSheetProperties(
-            securePolicy = rememberSensitiveDialogSecurePolicy(requireSecure = canShowRbf),
             shouldDismissOnBackPress = !isRbfWorking
         ),
         containerColor = SurfaceDark,
@@ -1149,7 +1141,10 @@ private fun TxOutputRow(
 }
 
 private fun copyTextToClipboard(context: Context, label: String, text: String) {
-    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    cm.setPrimaryClip(ClipData.newPlainText(label, text))
-    Toast.makeText(context, "Copied $label", Toast.LENGTH_SHORT).show()
+    val copied = com.example.ui.components.copyPlainTextToClipboardSafe(context, label, text)
+    Toast.makeText(
+        context,
+        if (copied) "Copied $label" else "Unable to copy $label",
+        Toast.LENGTH_SHORT
+    ).show()
 }

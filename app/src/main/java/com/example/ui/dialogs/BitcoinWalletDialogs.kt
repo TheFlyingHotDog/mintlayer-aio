@@ -1,7 +1,5 @@
 package com.example.ui.dialogs
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -74,14 +72,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.SecureFlagPolicy
 import com.example.ui.components.AccidentalTapGuardDefaults
 import com.example.ui.components.ClearSecretsOnBackgroundEffect
 import com.example.ui.components.HoldToConfirmButton
 import com.example.ui.components.InAppAuthPromptGuard
-import com.example.ui.components.LocalSecureDialogPolicy
-import com.example.ui.components.SecureScreenEffect
-import com.example.ui.components.rememberSensitiveDialogSecurePolicy
 import com.example.ui.components.copySensitiveToClipboard
 import com.example.ui.components.rememberTapDebounceGate
 import com.example.ui.components.rememberTransitionArmGuard
@@ -175,7 +169,6 @@ fun BitcoinReceiveBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        properties = ModalBottomSheetProperties(securePolicy = LocalSecureDialogPolicy.current),
         containerColor = SurfaceDark,
         contentColor = TextPrimary,
         modifier = Modifier.testTag("btc_receive_bottom_sheet")
@@ -292,9 +285,16 @@ fun BitcoinReceiveBottomSheet(
                     enabled = activeAddress.isNotBlank(),
                     onClick = {
                         if (activeAddress.isBlank()) return@Button
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText("Bitcoin Address", activeAddress))
-                        Toast.makeText(context, "Copied ${selectedType.shortBadge} address", Toast.LENGTH_SHORT).show()
+                        val copied = com.example.ui.components.copyPlainTextToClipboardSafe(
+                            context,
+                            "Bitcoin Address",
+                            activeAddress
+                        )
+                        Toast.makeText(
+                            context,
+                            if (copied) "Copied ${selectedType.shortBadge} address" else "Unable to copy address",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = BitcoinOrange, contentColor = BitcoinOnOrangeInk),
                     modifier = Modifier
@@ -424,7 +424,6 @@ fun BitcoinSendBottomSheet(
     }
 
     BackHandler { if (!isWorking) onDismiss() }
-    SecureScreenEffect(enabled = true)
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
         confirmValueChange = { target -> !isWorking || target != SheetValue.Hidden }
@@ -434,7 +433,6 @@ fun BitcoinSendBottomSheet(
         onDismissRequest = { if (!isWorking) onDismiss() },
         sheetState = sheetState,
         properties = ModalBottomSheetProperties(
-            securePolicy = rememberSensitiveDialogSecurePolicy(),
             shouldDismissOnBackPress = !isWorking
         ),
         containerColor = SurfaceDark,
@@ -1175,7 +1173,6 @@ fun BitcoinHtlcBottomSheet(
         confirmValueChange = { target -> !isWorking || target != SheetValue.Hidden }
     )
 
-    SecureScreenEffect(enabled = true)
     ClearSecretsOnBackgroundEffect {
         preimageInput = ""
         // Preserve in-flight confirmation snapshot ONLY while an active biometric/PIN signing prompt is running (P1-18).
@@ -1194,7 +1191,6 @@ fun BitcoinHtlcBottomSheet(
         onDismissRequest = { if (!isWorking) onDismiss() },
         sheetState = sheetState,
         properties = ModalBottomSheetProperties(
-            securePolicy = rememberSensitiveDialogSecurePolicy(),
             shouldDismissOnBackPress = !isWorking
         ),
         containerColor = SurfaceDark,
@@ -1224,9 +1220,16 @@ fun BitcoinHtlcBottomSheet(
                     .background(ObsidianBackground)
                     .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
                     .clickable {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText("BTC Swap Public Key", snapshot.primarySegwitPubKeyHex))
-                        Toast.makeText(context, "Copied BTC Swap Public Key", Toast.LENGTH_SHORT).show()
+                        val copied = com.example.ui.components.copyPlainTextToClipboardSafe(
+                            context,
+                            "BTC Swap Public Key",
+                            snapshot.primarySegwitPubKeyHex
+                        )
+                        Toast.makeText(
+                            context,
+                            if (copied) "Copied BTC Swap Public Key" else "Unable to copy public key",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
                     .padding(horizontal = 10.dp, vertical = 7.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1296,9 +1299,16 @@ fun BitcoinHtlcBottomSheet(
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 OutlinedButton(
                                     onClick = {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                        cm?.setPrimaryClip(ClipData.newPlainText("BTC P2WSH Address", spec.p2wshAddress))
-                                        Toast.makeText(context, "Copied P2WSH address", Toast.LENGTH_SHORT).show()
+                                        val copied = com.example.ui.components.copyPlainTextToClipboardSafe(
+                                            context,
+                                            "BTC P2WSH Address",
+                                            spec.p2wshAddress
+                                        )
+                                        Toast.makeText(
+                                            context,
+                                            if (copied) "Copied P2WSH address" else "Unable to copy P2WSH address",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
                                     },
                                     border = BorderStroke(1.dp, BitcoinOrange),
                                     modifier = Modifier.weight(1f).defaultMinSize(minHeight = 40.dp)

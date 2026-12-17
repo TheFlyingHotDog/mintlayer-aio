@@ -81,7 +81,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -93,7 +92,6 @@ import com.example.ui.components.DropdownOverlayHost
 import com.example.ui.components.LocalBech32mDisplayMode
 import com.example.ui.components.LocalCardDisplayMode
 import com.example.ui.components.LocalGlobalModalsMounted
-import com.example.ui.components.LocalSecureDialogPolicy
 import com.example.ui.components.PoolOpsGlobalDialogsHost
 import com.example.ui.components.StakingAndTxGlobalDialogsHost
 import com.example.ui.components.ThemeStudioScreen
@@ -771,7 +769,6 @@ private fun WalletAndTxSearchDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(securePolicy = LocalSecureDialogPolicy.current),
         containerColor = SurfaceDark,
         modifier = Modifier.testTag("wallet_search_dialog"),
         title = {
@@ -844,6 +841,8 @@ private fun WalletAndTxSearchDialog(
                                     val clip = safeReadClipboardText(context)
                                     if (!clip.isNullOrBlank()) {
                                         query = clip
+                                    } else {
+                                        android.widget.Toast.makeText(context, "Clipboard is empty", android.widget.Toast.LENGTH_SHORT).show()
                                     }
                                 },
                                 modifier = Modifier

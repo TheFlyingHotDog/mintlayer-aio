@@ -63,13 +63,10 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.SecureFlagPolicy
 import com.example.data.model.StakingPoolLeaderboardEntry
 import com.example.ui.components.AccidentalTapGuardDefaults
 import com.example.ui.components.HoldToConfirmButton
 import com.example.ui.components.InAppAuthPromptGuard
-import com.example.ui.components.SecureScreenEffect
-import com.example.ui.components.rememberSensitiveDialogSecurePolicy
 import com.example.ui.components.rememberDebouncedAction
 import com.example.ui.components.rememberTapDebounceGate
 import com.example.ui.components.rememberTransitionArmGuard
@@ -210,7 +207,6 @@ fun StakingActionBottomSheet(
     var broadcastRecord by remember(request) { mutableStateOf<TransactionDetailRecord?>(null) }
 
     BackHandler { if (!isWorking) onDismiss() }
-    SecureScreenEffect(enabled = true)
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
         confirmValueChange = { target -> !isWorking || target != SheetValue.Hidden }
@@ -232,7 +228,6 @@ fun StakingActionBottomSheet(
         onDismissRequest = { if (!isWorking) onDismiss() },
         sheetState = sheetState,
         properties = ModalBottomSheetProperties(
-            securePolicy = rememberSensitiveDialogSecurePolicy(),
             shouldDismissOnBackPress = !isWorking
         ),
         containerColor = SurfaceDark,

@@ -1,7 +1,5 @@
 package com.example.ui.dialogs
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -71,14 +69,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.SecureFlagPolicy
 import com.example.data.model.AtomicSwapOrder
 import com.example.ui.components.AccidentalTapGuardDefaults
 import com.example.ui.components.ClearSecretsOnBackgroundEffect
 import com.example.ui.components.HoldToConfirmButton
 import com.example.ui.components.InAppAuthPromptGuard
-import com.example.ui.components.SecureScreenEffect
-import com.example.ui.components.rememberSensitiveDialogSecurePolicy
 import com.example.ui.components.SimpleConfirmDialog
 import com.example.ui.components.rememberTapDebounceGate
 import com.example.ui.components.rememberTransitionArmGuard
@@ -387,8 +382,6 @@ fun TradeActionBottomSheet(
         is ActiveTradeSheetRequest.BridgeTransfer -> "PERMANENT EVM BRIDGE (/api/v1)"
     }
 
-    // P2-1: Enforce FLAG_SECURE unconditionally on ALL DEX, HTLC, and EVM Bridge signing sheets.
-    SecureScreenEffect(enabled = true)
     ClearSecretsOnBackgroundEffect {
         val prevGenerated = generatedPair
         if (!isWorking && !InAppAuthPromptGuard.isPromptActive()) {
@@ -420,7 +413,6 @@ fun TradeActionBottomSheet(
         onDismissRequest = { if (!isWorking) onDismiss() },
         sheetState = sheetState,
         properties = ModalBottomSheetProperties(
-            securePolicy = rememberSensitiveDialogSecurePolicy(),
             shouldDismissOnBackPress = !isWorking
         ),
         containerColor = SurfaceDark,
@@ -1854,7 +1846,6 @@ fun TradeActionBottomSheet(
             confirmLabel = "Replace Secret",
             accentColor = WhaleGold,
             confirmContentColor = OnAccentWarning,
-            secureWindow = true,
             confirmTestTag = "htlc_confirm_regenerate_secret_btn",
             onConfirm = {
                 showRegenerateSecretConfirm = false

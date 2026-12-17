@@ -1,7 +1,5 @@
 package com.example.ui.components
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -334,9 +332,12 @@ fun copyRawIdentifierToClipboard(
 ) {
     val clean = rawValue.trim()
     if (clean.isEmpty()) return
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    clipboard.setPrimaryClip(ClipData.newPlainText(label, clean))
-    Toast.makeText(context, "Copied $label", Toast.LENGTH_SHORT).show()
+    val copied = copyPlainTextToClipboardSafe(context, label, clean)
+    Toast.makeText(
+        context,
+        if (copied) "Copied $label" else "Unable to copy $label",
+        Toast.LENGTH_SHORT
+    ).show()
 }
 
 @Composable

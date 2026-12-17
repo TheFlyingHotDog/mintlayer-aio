@@ -939,7 +939,20 @@ class PoolOpsCompanionClient(
         }
 
         fun parseWatchlistJson(rawJson: String): PoolOpsWatchlistBundle {
-            val root = JSONObject(rawJson)
+            // Tolerate UTF-8 BOM, zero-width spaces, and HTML/Unicode NBSP carried by Windows
+            // Notepad / Edge / Phone Link Ctrl+V pastes into the watchlist JSON text field.
+            val sanitizedJson = rawJson
+                .replace("\uFEFF", "")
+                .replace("\u200B", "")
+                .replace("\u200C", "")
+                .replace("\u200D", "")
+                .replace("\u2060", "")
+                .replace('\u00A0', ' ')
+                .replace('\u2007', ' ')
+                .replace('\u202F', ' ')
+                .replace('\u3000', ' ')
+                .trim()
+            val root = JSONObject(sanitizedJson)
             val arr = root.optJSONArray("entries") ?: JSONArray()
             val entries = buildList {
                 for (i in 0 until arr.length()) {

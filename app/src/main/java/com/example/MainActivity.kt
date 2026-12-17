@@ -16,15 +16,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Surface
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.components.AppStabilityMonitor
 import com.example.ui.components.InAppAuthPromptGuard
-import com.example.ui.components.LocalSecureDialogPolicy
 import com.example.ui.components.SensitiveClipboardGuard
 import com.example.ui.components.purgeTempQrCaptureFiles
 import com.example.ui.screens.MainScreen
@@ -147,52 +144,36 @@ class MainActivity : FragmentActivity() {
             // Collect isAppLocked directly (not lifecycle-suspended) so onStop() immediately renders
             // AppLockGateOverlay without a 1-frame unlocked flash on resume.
             val isAppLocked by viewModel.isAppLocked.collectAsState()
-            val appLockEnabled by viewModel.appLockEnabled.collectAsStateWithLifecycle()
-            val hideBalances by viewModel.hideBalances.collectAsStateWithLifecycle()
-            val phoneLinkModeEnabled by viewModel.phoneLinkModeEnabled.collectAsStateWithLifecycle()
             val view = androidx.compose.ui.platform.LocalView.current
             val sysDark = (androidx.compose.ui.platform.LocalConfiguration.current.uiMode and
                 Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
             val isLight = prefs.visualTheme.effectiveIsLight(sysDark)
-            val secureDialogPolicy = when {
-                phoneLinkModeEnabled -> SecureFlagPolicy.SecureOff
-                isAppLocked || appLockEnabled || hideBalances -> SecureFlagPolicy.SecureOn
-                else -> SecureFlagPolicy.Inherit
-            }
             androidx.compose.runtime.SideEffect {
                 androidx.core.view.WindowCompat.getInsetsController(window, view).apply {
                     isAppearanceLightStatusBars = isLight
                     isAppearanceLightNavigationBars = isLight
                 }
             }
-            CompositionLocalProvider(
-                com.example.ui.components.LocalAllowScreenMirroring provides phoneLinkModeEnabled,
-                LocalSecureDialogPolicy provides secureDialogPolicy
-            ) {
-                com.example.ui.components.SecureScreenEffect(
-                    enabled = isAppLocked || appLockEnabled || hideBalances
-                )
-                MyApplicationTheme(visualTheme = prefs.visualTheme) {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(ObsidianBackground)
-                            .windowInsetsPadding(WindowInsets.safeDrawing),
-                        color = ObsidianBackground
-                    ) {
-                        if (isAppLocked) {
-                            com.example.ui.components.AppLockGateOverlay(
-                                onUnlocked = {
-                                    InAppAuthPromptGuard.clearPendingLock()
-                                    viewModel.unlockApp()
-                                    viewModel.consumeDeferredLockedIntent()?.let { pending ->
-                                        consumeAlertWalletIntent(pending)
-                                    }
+            MyApplicationTheme(visualTheme = prefs.visualTheme) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(ObsidianBackground)
+                        .windowInsetsPadding(WindowInsets.safeDrawing),
+                    color = ObsidianBackground
+                ) {
+                    if (isAppLocked) {
+                        com.example.ui.components.AppLockGateOverlay(
+                            onUnlocked = {
+                                InAppAuthPromptGuard.clearPendingLock()
+                                viewModel.unlockApp()
+                                viewModel.consumeDeferredLockedIntent()?.let { pending ->
+                                    consumeAlertWalletIntent(pending)
                                 }
-                            )
-                        } else {
-                            MainScreen(viewModel = viewModel)
-                        }
+                            }
+                        )
+                    } else {
+                        MainScreen(viewModel = viewModel)
                     }
                 }
             }

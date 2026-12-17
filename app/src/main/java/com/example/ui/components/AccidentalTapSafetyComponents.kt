@@ -55,6 +55,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.areAnyPressed
+import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -71,7 +74,6 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import com.example.ui.theme.ActiveVisualThemeState
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
@@ -310,11 +312,20 @@ fun HoldToConfirmButton(
                     }
                 }
             }
-            .pointerInput(isInteractive, holdDurationMs) {
+            .pointerInput(isInteractive, holdDurationMs, density) {
                 if (!isInteractive) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (!currentInteractive) return@awaitEachGesture
+                    // Over Windows Phone Link / desktop mouse input, reject all non-primary buttons
+                    // (right-click, middle-click, back/forward thumb buttons) so only primary press
+                    // (touch or left-click) can arm an irreversible action.
+                    if (down.type == PointerType.Mouse &&
+                        currentEvent.buttons.areAnyPressed &&
+                        !currentEvent.buttons.isPrimaryPressed
+                    ) {
+                        return@awaitEachGesture
+                    }
                     val startPos = down.position
                     val confirmedFlag = AtomicBoolean(false)
                     val cancelledFlag = AtomicBoolean(false)
@@ -341,6 +352,12 @@ fun HoldToConfirmButton(
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == down.id }
                             if (change == null || !change.pressed || change.isConsumed) {
+                                break
+                            }
+                            if (down.type == PointerType.Mouse &&
+                                event.buttons.areAnyPressed &&
+                                !event.buttons.isPrimaryPressed
+                            ) {
                                 break
                             }
                             val pos = change.position
@@ -447,7 +464,7 @@ fun HoldToConfirmButton(
 
 /**
  * High-friction confirmation dialog for irreversible key/vault/credential destruction.
- * Enforces `FLAG_SECURE`, non-dismissible outside touch, explicit backup/risk checkbox,
+ * Enforces non-dismissible outside touch, explicit backup/risk checkbox,
  * optional typed keyword (e.g. `"WIPE"` or `"REMOVE"`), and press-and-hold confirmation.
  */
 @Composable
@@ -475,13 +492,9 @@ fun DestructiveTypedConfirmDialog(
         typedKeyword.trim().equals(normalizedExpected, ignoreCase = true)
     val canConfirm = !isBusy && acknowledged && keywordMatches
 
-    SecureScreenEffect(enabled = true)
-
-    val dialogSecurePolicy = rememberSensitiveDialogSecurePolicy()
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
         properties = DialogProperties(
-            securePolicy = dialogSecurePolicy,
             dismissOnBackPress = !isBusy,
             dismissOnClickOutside = false
         ),
@@ -679,17 +692,11 @@ fun SimpleConfirmDialog(
         MintlayerGreen -> OnAccentSecondary
         else -> OnAccentPrimary
     },
-    secureWindow: Boolean = false,
     confirmTestTag: String = "simple_confirm_dialog_ok_btn"
 ) {
-    val securePolicy = rememberSensitiveDialogSecurePolicy(requireSecure = secureWindow)
-    if (secureWindow) {
-        SecureScreenEffect(enabled = true)
-    }
     AlertDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
-            securePolicy = securePolicy,
             dismissOnBackPress = true,
             dismissOnClickOutside = false
         ),
