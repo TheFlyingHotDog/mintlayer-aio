@@ -67,15 +67,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.password
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.components.AccidentalTapGuardDefaults
-import com.example.ui.components.ClearSecretsOnBackgroundEffect
 import com.example.ui.components.HoldToConfirmButton
 import com.example.ui.components.InAppAuthPromptGuard
+import com.example.ui.components.SecretInputSecurityScope
+import com.example.ui.components.SecretScreenLifecycleEffect
 import com.example.ui.components.copySensitiveToClipboard
 import com.example.ui.components.rememberTapDebounceGate
 import com.example.ui.components.rememberTransitionArmGuard
@@ -1173,13 +1176,43 @@ fun BitcoinHtlcBottomSheet(
         confirmValueChange = { target -> !isWorking || target != SheetValue.Hidden }
     )
 
-    ClearSecretsOnBackgroundEffect {
-        preimageInput = ""
-        // Preserve in-flight confirmation snapshot ONLY while an active biometric/PIN signing prompt is running (P1-18).
-        if (!isWorking && !InAppAuthPromptGuard.isPromptActive()) {
+    var pendingClearIfAuthFails by remember { mutableStateOf(false) }
+    var screenOffDuringAuth by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isWorking, screenOffDuringAuth) {
+        if (!isWorking && screenOffDuringAuth) {
+            screenOffDuringAuth = false
+            pendingClearIfAuthFails = false
+            preimageInput = ""
             pendingSpendReview = null
         }
     }
+
+    SecretScreenLifecycleEffect(
+        onPause = {
+            preimageInput = ""
+            // Preserve in-flight confirmation snapshot ONLY while an active biometric/PIN signing prompt is running (P1-18).
+            if (!isWorking && !InAppAuthPromptGuard.isPromptActive()) {
+                pendingSpendReview = null
+            }
+        },
+        onStop = {
+            preimageInput = ""
+            if (isWorking || InAppAuthPromptGuard.isPromptActive()) {
+                pendingClearIfAuthFails = true
+            } else {
+                pendingSpendReview = null
+            }
+        },
+        onScreenOff = {
+            preimageInput = ""
+            if (isWorking || InAppAuthPromptGuard.isPromptActive()) {
+                screenOffDuringAuth = true
+            } else {
+                pendingSpendReview = null
+            }
+        }
+    )
     DisposableEffect(Unit) {
         onDispose {
             preimageInput = ""
@@ -1197,6 +1230,7 @@ fun BitcoinHtlcBottomSheet(
         contentColor = TextPrimary,
         modifier = Modifier.testTag("btc_htlc_bottom_sheet")
     ) {
+        SecretInputSecurityScope {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1420,6 +1454,8 @@ fun BitcoinHtlcBottomSheet(
                             if (isWorking) return@HoldToConfirmButton
                             // P1-20: Lock button BEFORE launching biometric/PIN prompt to block double-tap race.
                             isWorking = true
+                            pendingClearIfAuthFails = false
+                            screenOffDuringAuth = false
                             errorMsg = null
                             InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
                                 context = context,
@@ -1431,6 +1467,7 @@ fun BitcoinHtlcBottomSheet(
                                         ?: Result.failure(IllegalStateException("Hardware decryption cipher provider is not configured."))
                                 },
                                 onSuccess = { unlockedCipher ->
+                                    pendingClearIfAuthFails = false
                                     val handleResult: (Result<BroadcastBitcoinOutcome>) -> Unit = { r ->
                                         isWorking = false
                                         r.onSuccess { outcome = it }.onFailure { errorMsg = it.message }
@@ -1443,6 +1480,12 @@ fun BitcoinHtlcBottomSheet(
                                 },
                                 onError = { err ->
                                     isWorking = false
+                                    if (screenOffDuringAuth || pendingClearIfAuthFails) {
+                                        screenOffDuringAuth = false
+                                        pendingClearIfAuthFails = false
+                                        preimageInput = ""
+                                        pendingSpendReview = null
+                                    }
                                     errorMsg = err
                                 }
                             )
@@ -1540,6 +1583,8 @@ fun BitcoinHtlcBottomSheet(
                             val feeRateSnap = review.feeRateSatPerVb
                             val isClaimSnap = review.isClaim
                             isWorking = true
+                            pendingClearIfAuthFails = false
+                            screenOffDuringAuth = false
                             errorMsg = null
                             InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
                                 context = context,
@@ -1551,6 +1596,7 @@ fun BitcoinHtlcBottomSheet(
                                         ?: Result.failure(IllegalStateException("Hardware decryption cipher provider is not configured."))
                                 },
                                 onSuccess = { unlockedCipher ->
+                                    pendingClearIfAuthFails = false
                                     if (isClaimSnap) {
                                         val handleClaim: (Result<BroadcastBitcoinOutcome>) -> Unit = { r ->
                                             isWorking = false
@@ -1602,6 +1648,12 @@ fun BitcoinHtlcBottomSheet(
                                 },
                                 onError = { err ->
                                     isWorking = false
+                                    if (screenOffDuringAuth || pendingClearIfAuthFails) {
+                                        screenOffDuringAuth = false
+                                        pendingClearIfAuthFails = false
+                                        preimageInput = ""
+                                        pendingSpendReview = null
+                                    }
                                     errorMsg = err
                                 }
                             )
@@ -1968,6 +2020,7 @@ fun BitcoinHtlcBottomSheet(
                 }
             }
         }
+        }
     }
 }
 
@@ -1998,6 +2051,8 @@ private fun BtcField(
             focusedContainerColor = ObsidianBackground,
             unfocusedContainerColor = ObsidianBackground
         ),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (isSensitive) Modifier.semantics { password() } else Modifier)
     )
 }

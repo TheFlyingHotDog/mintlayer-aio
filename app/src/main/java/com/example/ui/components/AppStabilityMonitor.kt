@@ -92,6 +92,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
@@ -120,6 +121,14 @@ object AppStabilityMonitor {
     private val isForegroundActive = MutableStateFlow(true)
     private val startElapsedRealtimeMs = SystemClock.elapsedRealtime()
     private val monitorScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    @Volatile
+    private var monitorJob: Job? = null
+    @Volatile
+    private var registeredApp: Application? = null
+    @Volatile
+    private var registeredLifecycleCallbacks: Application.ActivityLifecycleCallbacks? = null
+    @Volatile
+    private var previousUncaughtExceptionHandler: Thread.UncaughtExceptionHandler? = null
 
     private val _snapshot = MutableStateFlow(AppStabilitySnapshot())
     val snapshot: StateFlow<AppStabilitySnapshot> = _snapshot.asStateFlow()
@@ -143,32 +152,36 @@ object AppStabilityMonitor {
         if (!isInstalled.compareAndSet(false, true)) return
         val appContext = context.applicationContext
         MemoryGuardRegistry.installComponentCallbacks(appContext)
-        (appContext as? Application)?.registerActivityLifecycleCallbacks(
-            object : Application.ActivityLifecycleCallbacks {
-                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
-                override fun onActivityStarted(activity: Activity) {
-                    if (startedActivitiesCount.incrementAndGet() > 0) {
-                        isForegroundActive.value = true
-                    }
-                }
-                override fun onActivityResumed(activity: Activity) {
+        val callbacks = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityStarted(activity: Activity) {
+                if (startedActivitiesCount.incrementAndGet() > 0) {
                     isForegroundActive.value = true
                 }
-                override fun onActivityPaused(activity: Activity) = Unit
-                override fun onActivityStopped(activity: Activity) {
-                    val remaining = startedActivitiesCount.decrementAndGet().coerceAtLeast(0)
-                    if (remaining == 0) {
-                        startedActivitiesCount.set(0)
-                        isForegroundActive.value = false
-                    }
-                }
-                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
-                override fun onActivityDestroyed(activity: Activity) = Unit
             }
-        )
+            override fun onActivityResumed(activity: Activity) {
+                isForegroundActive.value = true
+            }
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) {
+                val remaining = startedActivitiesCount.decrementAndGet().coerceAtLeast(0)
+                if (remaining == 0) {
+                    startedActivitiesCount.set(0)
+                    isForegroundActive.value = false
+                }
+            }
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        }
+        (appContext as? Application)?.let { app ->
+            registeredApp = app
+            registeredLifecycleCallbacks = callbacks
+            app.registerActivityLifecycleCallbacks(callbacks)
+        }
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
         val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        previousUncaughtExceptionHandler = previousHandler
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {
                 if (throwable is OutOfMemoryError) {
@@ -189,7 +202,7 @@ object AppStabilityMonitor {
             }
         }
 
-        monitorScope.launch {
+        monitorJob = monitorScope.launch {
             while (isActive) {
                 if (!isForegroundActive.value) {
                     isForegroundActive.first { it }
@@ -219,6 +232,27 @@ object AppStabilityMonitor {
                 delay(3_000L)
             }
         }
+    }
+
+    internal fun resetForTests() {
+        monitorJob?.cancel()
+        monitorJob = null
+        val app = registeredApp
+        val cb = registeredLifecycleCallbacks
+        if (app != null && cb != null) {
+            runCatching { app.unregisterActivityLifecycleCallbacks(cb) }
+        }
+        registeredApp = null
+        registeredLifecycleCallbacks = null
+        previousUncaughtExceptionHandler?.let { prev ->
+            Thread.setDefaultUncaughtExceptionHandler(prev)
+        }
+        previousUncaughtExceptionHandler = null
+        startedActivitiesCount.set(0)
+        isForegroundActive.value = false
+        _isUiLatencyElevated.value = false
+        _snapshot.value = AppStabilitySnapshot()
+        isInstalled.set(false)
     }
 
     fun runSelfTest() {

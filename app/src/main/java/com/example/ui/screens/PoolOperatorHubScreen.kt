@@ -55,6 +55,7 @@ import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -78,24 +79,30 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.password
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.MintlayerNetwork
 import com.example.data.remote.MintlayerApiV2Client
 import com.example.ui.components.AccidentalTapGuardDefaults
-import com.example.ui.components.ClearSecretsOnBackgroundEffect
 import com.example.ui.components.DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS
 import com.example.ui.components.DestructiveTypedConfirmDialog
 import com.example.ui.components.HoldToConfirmButton
 import com.example.ui.components.InAppAuthPromptGuard
 import com.example.ui.components.PoolOpsMonitorHost
+import com.example.ui.components.SecretInputSecurityScope
+import com.example.ui.components.SecretScreenLifecycleEffect
 import com.example.ui.components.SimpleConfirmDialog
 import com.example.ui.components.copyPlainTextToClipboardSafe
 import com.example.ui.components.copySensitiveToClipboardSafe
@@ -126,11 +133,13 @@ import com.example.util.QrBitmapUtil
 import com.example.wallet.BiometricAuthHelper
 import com.example.wallet.Bip39MnemonicEngine
 import com.example.wallet.MintlayerTransactionBuilder
+import com.example.wallet.PassphraseInputPolicy
 import com.example.wallet.PoolOperatorRoleWalletUiState
 import com.example.wallet.PoolOperatorWalletRole
 import com.example.wallet.PoolPayoutsDestinationUiState
 import com.example.wallet.PreparedSendTransactionPlan
 import com.example.wallet.PreparedVaultDecryptCipher
+import com.example.wallet.RevealedVaultSecret
 import java.math.BigInteger
 import java.util.Locale
 import javax.crypto.Cipher
@@ -197,6 +206,12 @@ fun PoolOperatorHubScreen(
         }
 
         item(key = "pool_operator_cold_decomm_wallet") {
+            val canUpgradeColdHw = coldDecommState.profile?.let { prof ->
+                viewModel.canUpgradePoolOperatorToHardwareAuth(
+                    role = PoolOperatorWalletRole.COLD_DECOMMISSION,
+                    expectedAccountId = prof.accountId
+                )
+            } == true
             PoolOperatorRoleWalletCard(
                 state = coldDecommState,
                 accentColor = WhaleGold,
@@ -204,6 +219,7 @@ fun PoolOperatorHubScreen(
                 sweepButtonLabel = "SEND MATURED FUNDS",
                 hideBalances = hideBalances,
                 cardTestTag = "pool_operator_cold_card",
+                canUpgradeHardwareAuth = canUpgradeColdHw,
                 onCreateWallet = { createDialogRole = PoolOperatorWalletRole.COLD_DECOMMISSION },
                 onImportWallet = { importDialogRole = PoolOperatorWalletRole.COLD_DECOMMISSION },
                 onRefresh = { viewModel.syncPoolOperatorWallet(PoolOperatorWalletRole.COLD_DECOMMISSION) },
@@ -224,7 +240,7 @@ fun PoolOperatorHubScreen(
             role = PoolOperatorWalletRole.PAYOUTS,
             isMainWalletSubAccount = true,
             generateMnemonic = { words -> viewModel.generateFreshPoolOperatorMnemonic(words) },
-            onConfirmSave = { phrase, verified, onDone ->
+            onConfirmSaveWithPassphrase = { phrase, passphrase, verified, onDone ->
                 InAppAuthPromptGuard.authenticateForVaultEncryptGuarded(
                     context = context,
                     title = "Secure Pool Payouts Account",
@@ -234,6 +250,7 @@ fun PoolOperatorHubScreen(
                     onSuccess = { unlockedEncryptCipher, hardwareAuthEnabled ->
                         viewModel.createDedicatedPoolPayoutsMainAccount(
                             rawMnemonic = phrase,
+                            passphrase = passphrase,
                             walletName = "Pool Payouts",
                             backupVerified = verified,
                             requireHardwareUserAuth = hardwareAuthEnabled,
@@ -258,17 +275,19 @@ fun PoolOperatorHubScreen(
         CreatePoolOperatorWalletDialog(
             role = role,
             generateMnemonic = { words -> viewModel.generateFreshPoolOperatorMnemonic(words) },
-            onConfirmSave = { phrase, verified, onDone ->
+            onConfirmSaveWithPassphrase = { phrase, passphrase, verified, onDone ->
                 InAppAuthPromptGuard.authenticateForVaultEncryptGuarded(
                     context = context,
                     title = "Secure ${role.title} in Hardware Keystore",
                     subtitle = "Bind your isolated ${role.title} to hardware biometric/PIN authentication",
                     prepareEncryptCipher = { viewModel.preparePoolOperatorEncryptCipher(role) },
-                    allowUnauthenticatedFallbackWhenNoDeviceLock = true,
+                    // F-4: Never permit unauthenticated fallback for Cold Decommission Vault creation.
+                    allowUnauthenticatedFallbackWhenNoDeviceLock = false,
                     onSuccess = { unlockedEncryptCipher, hardwareAuthEnabled ->
                         viewModel.createOrImportPoolOperatorWallet(
                             role = role,
                             rawMnemonic = phrase,
+                            passphrase = passphrase,
                             walletName = role.title,
                             backupVerified = verified,
                             requireHardwareUserAuth = hardwareAuthEnabled,
@@ -298,7 +317,8 @@ fun PoolOperatorHubScreen(
                     title = "Secure Imported ${role.title}",
                     subtitle = "Bind your isolated ${role.title} to hardware biometric/PIN authentication",
                     prepareEncryptCipher = { viewModel.preparePoolOperatorEncryptCipher(role) },
-                    allowUnauthenticatedFallbackWhenNoDeviceLock = true,
+                    // F-4: Never permit unauthenticated fallback for Cold Decommission Vault import.
+                    allowUnauthenticatedFallbackWhenNoDeviceLock = false,
                     onSuccess = { unlockedEncryptCipher, hardwareAuthEnabled ->
                         viewModel.createOrImportPoolOperatorWallet(
                             role = role,
@@ -338,7 +358,13 @@ fun PoolOperatorHubScreen(
                 role = role,
                 profile = prof,
                 hasNonZeroBalance = hasNonZeroBalance,
-                onRevealPhrase = { cb -> viewModel.revealPoolOperatorRecoveryPhrase(role, cb) },
+                onRevealPhrase = { cb ->
+                    viewModel.revealPoolOperatorRecoveryPhrase(
+                        role = role,
+                        onResult = cb,
+                        expectedAccountId = prof.accountId
+                    )
+                },
                 onMarkVerified = { viewModel.markPoolOperatorBackupVerified(role) },
                 onWipeWallet = {
                     viewModel.wipePoolOperatorWallet(role)
@@ -350,6 +376,15 @@ fun PoolOperatorHubScreen(
                 onRevealPhraseWithCipher = { unlockedCipher, cb ->
                     viewModel.revealPoolOperatorRecoveryPhrase(
                         role = role,
+                        onResult = cb,
+                        unlockedCipher = unlockedCipher,
+                        expectedAccountId = prof.accountId
+                    )
+                },
+                onRevealSecretWithCipher = { unlockedCipher, cb ->
+                    viewModel.revealPoolOperatorRecoverySecret(
+                        role = role,
+                        expectedAccountId = prof.accountId,
                         onResult = cb,
                         unlockedCipher = unlockedCipher
                     )
@@ -413,9 +448,26 @@ fun PoolOperatorHubScreen(
     }
 
     if (showMigrateLegacyConfirm) {
+        val legacyHasPass = payoutsDestState.legacyIsolatedPayoutsHasPassphrase
+        val migrateBody = if (legacyHasPass) {
+            "This will authenticate with biometrics/PIN and move your legacy isolated Pool Payouts recovery phrase AND BIP-39 passphrase (${payoutsDestState.legacyIsolatedPayoutsAddress.orEmpty()}) into a dedicated hardware-backed Main Wallet sub-account, then wipe the legacy isolated slot once verified."
+        } else {
+            "This will authenticate with biometrics/PIN and move your legacy isolated Pool Payouts recovery phrase (${payoutsDestState.legacyIsolatedPayoutsAddress.orEmpty()}) into a dedicated hardware-backed Main Wallet sub-account. Make sure you have an offline backup of its seed phrase before continuing."
+        }
         SimpleConfirmDialog(
             title = "IMPORT LEGACY POOL PAYOUTS WALLET?",
-            body = "This will authenticate with biometrics/PIN and move your legacy isolated Pool Payouts recovery phrase (${payoutsDestState.legacyIsolatedPayoutsAddress.orEmpty()}) into a dedicated hardware-backed Main Wallet sub-account. Make sure you have an offline backup of its seed phrase before continuing.",
+            body = migrateBody,
+            warningBanner = if (legacyHasPass) {
+                "PASSPHRASE-PROTECTED LEGACY VAULT: Your BIP-39 passphrase is preserved during migration, and the legacy slot is wiped after verification. Restoring this wallet offline requires BOTH its seed phrase AND exact BIP-39 passphrase."
+            } else {
+                null
+            },
+            requireAcknowledgeCheckboxText = if (legacyHasPass) {
+                "I have backed up BOTH my legacy Pool Payouts recovery phrase AND exact BIP-39 passphrase offline."
+            } else {
+                null
+            },
+            acknowledgeCheckboxTestTag = "pool_operator_migrate_passphrase_ack_checkbox",
             confirmLabel = "Authenticate & Import",
             accentColor = WhaleGold,
             confirmContentColor = OnAccentWarning,
@@ -482,7 +534,8 @@ fun PoolOperatorHubScreen(
                         title = "Import Legacy Pool Payouts Wallet",
                         subtitle = "Move your legacy Pool Payouts phrase into hardware-protected Main Wallet",
                         prepareEncryptCipher = { viewModel.prepareVaultEncryptCipher() },
-                        allowUnauthenticatedFallbackWhenNoDeviceLock = true,
+                        // F-4: Never permit unauthenticated fallback for legacy vault decrypt/migrate/wipe.
+                        allowUnauthenticatedFallbackWhenNoDeviceLock = false,
                         onSuccess = { unlockedEncryptCipher, hardwareAuthEnabled ->
                             viewModel.migrateLegacyIsolatedPayoutsVaultToMainWallet(
                                 requireHardwareUserAuth = hardwareAuthEnabled,
@@ -1108,7 +1161,8 @@ private fun PoolOperatorRoleWalletCard(
     onShowQr: (String) -> Unit,
     onOpenKeys: () -> Unit,
     onOpenSweep: () -> Unit,
-    onOpenColdSign: (() -> Unit)? = null
+    onOpenColdSign: (() -> Unit)? = null,
+    canUpgradeHardwareAuth: Boolean = false
 ) {
     val context = LocalContext.current
     val spacing = currentCardSpacing()
@@ -1201,6 +1255,23 @@ private fun PoolOperatorRoleWalletCard(
                                     fontSize = 10.5.sp
                                 )
                             }
+                            if (profile.hasPassphrase) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(WhaleGold.copy(alpha = 0.16f))
+                                        .border(1.dp, WhaleGold.copy(alpha = 0.65f), RoundedCornerShape(5.dp))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "PASSPHRASE PROTECTED",
+                                        color = WhaleGold,
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.5.sp
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1282,6 +1353,62 @@ private fun PoolOperatorRoleWalletCard(
                     }
                 }
             } else {
+                if (canUpgradeHardwareAuth) {
+                    Surface(
+                        color = MintlayerGreen.copy(alpha = 0.10f),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, MintlayerGreen.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("${cardTestTag}_hw_upgrade_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "HARDWARE KEYSTORE UPGRADE",
+                                    color = MintlayerGreen,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 10.5.sp
+                                )
+                                Text(
+                                    text = "Re-encrypt ${state.role.title} under a per-use hardware biometric/PIN key.",
+                                    color = TextSecondary,
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.5.sp
+                                )
+                            }
+                            Button(
+                                onClick = onOpenKeys,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MintlayerGreen,
+                                    contentColor = OnAccentSecondary
+                                ),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 36.dp)
+                                    .testTag("${cardTestTag}_hw_upgrade_btn")
+                            ) {
+                                Text(
+                                    text = "UPGRADE",
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 10.5.sp
+                                )
+                            }
+                        }
+                    }
+                }
                 // Public mtc1... Address & PoolOps Paste Guidance
                 Column(
                     modifier = Modifier
@@ -1555,7 +1682,10 @@ internal fun CreatePoolOperatorWalletDialog(
     role: PoolOperatorWalletRole,
     isMainWalletSubAccount: Boolean = false,
     generateMnemonic: (Int) -> String,
-    onConfirmSave: (String, Boolean, (Result<*>) -> Unit) -> Unit,
+    onConfirmSave: (String, Boolean, (Result<*>) -> Unit) -> Unit = { _, _, cb ->
+        cb(Result.failure<Unit>(IllegalStateException("Save handler not configured.")))
+    },
+    onConfirmSaveWithPassphrase: ((String, String?, Boolean, (Result<*>) -> Unit) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1564,19 +1694,73 @@ internal fun CreatePoolOperatorWalletDialog(
     var wordCount by remember(role) { mutableIntStateOf(defaultWords) }
     var phrase by remember(role, wordCount) { mutableStateOf(generateMnemonic(wordCount)) }
     val words = remember(phrase) { phrase.split(" ").filter { it.isNotBlank() } }
+    var step by remember(role, phrase) { mutableIntStateOf(0) } // 0 = show words & optional passphrase, 1 = verify randomized words
+    var passphrase by remember(role, phrase) { mutableStateOf("") }
+    var confirmPassphrase by remember(role, phrase) { mutableStateOf("") }
+    var showPassphrase by remember(role, phrase) { mutableStateOf(false) }
+    var showConfirmPassphrase by remember(role, phrase) { mutableStateOf(false) }
+    var passphraseControlNotice by remember(role, phrase) { mutableStateOf(false) }
     var acknowledgedOffline by remember(role, phrase) { mutableStateOf(false) }
+    val checkIndices = remember(words) { Bip39MnemonicEngine.pickRandomVerificationIndices(words.size) }
     var verifyWord1Input by remember(role, phrase) { mutableStateOf("") }
     var verifyWord2Input by remember(role, phrase) { mutableStateOf("") }
-    val verifyIndex1 = remember(words) { if (words.size >= 12) 2 else 0 }
-    val verifyIndex2 = remember(words) { if (words.size >= 12) words.size - 2 else 0 }
+    var verifyWord3Input by remember(role, phrase) { mutableStateOf("") }
     var isSaving by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var pendingWordCountSwitch by remember { mutableStateOf<Int?>(null) }
     var showDiscardConfirm by remember { mutableStateOf(false) }
+    var showColdCopyWarningConfirm by remember { mutableStateOf(false) }
     var seedCopied by remember(role, phrase) { mutableStateOf(false) }
+    var seedMaskedOnBackground by remember(role, phrase) { mutableStateOf(false) }
+    var pendingClearIfAuthFails by remember { mutableStateOf(false) }
+    var pendingClearAfterScreenOff by remember { mutableStateOf(false) }
     // Brief grace window after explicit "Copy Seed Phrase" so the operator can switch to a
     // password manager to paste the phrase and return to complete verification without losing it.
+    // Cancelled immediately on ACTION_SCREEN_OFF (F-6).
     var copyBackupGraceUntilMs by remember(role, phrase) { mutableLongStateOf(0L) }
+    val passphraseHazards = remember(passphrase) { PassphraseInputPolicy.detectHazards(passphrase) }
+    val passphraseConfirmed = passphrase.isEmpty() || confirmPassphrase == passphrase
+
+    fun clearAllSecrets() {
+        phrase = ""
+        passphrase = ""
+        confirmPassphrase = ""
+        showPassphrase = false
+        showConfirmPassphrase = false
+        passphraseControlNotice = false
+        verifyWord1Input = ""
+        verifyWord2Input = ""
+        verifyWord3Input = ""
+        copyBackupGraceUntilMs = 0L
+        seedMaskedOnBackground = false
+        showDiscardConfirm = false
+        showColdCopyWarningConfirm = false
+        pendingWordCountSwitch = null
+    }
+
+    fun performSeedClipboardCopy() {
+        val copied = copySensitiveToClipboardSafe(
+            context = context,
+            label = "${role.title} Recovery Phrase",
+            secret = phrase,
+            autoClearMs = DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS
+        )
+        if (copied) {
+            seedCopied = true
+            copyBackupGraceUntilMs = SystemClock.elapsedRealtime() + 60_000L
+            Toast.makeText(
+                context,
+                "Seed phrase copied (marked sensitive · auto-clears in 45s)",
+                Toast.LENGTH_LONG
+            ).show()
+        } else {
+            Toast.makeText(
+                context,
+                "Unable to copy seed phrase to clipboard",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
 
     LaunchedEffect(seedCopied) {
         if (seedCopied) {
@@ -1585,34 +1769,72 @@ internal fun CreatePoolOperatorWalletDialog(
         }
     }
 
-    // P0-11: Protect Cold Decommission / Pool Operator recovery phrases from background leaks.
-    // Guard against wiping during active biometric/PIN keystore auth or the brief 60s paste-to-vault grace window.
-    ClearSecretsOnBackgroundEffect {
-        val inCopyGrace = SystemClock.elapsedRealtime() <= copyBackupGraceUntilMs
-        if (!isSaving && !InAppAuthPromptGuard.isPromptActive() && !inCopyGrace) {
-            phrase = ""
-            verifyWord1Input = ""
-            verifyWord2Input = ""
+    LaunchedEffect(isSaving, pendingClearAfterScreenOff) {
+        if (!isSaving && pendingClearAfterScreenOff) {
+            pendingClearAfterScreenOff = false
+            pendingClearIfAuthFails = false
+            clearAllSecrets()
             onDismiss()
         }
     }
+
+    // F-6 & F-7: Mask seed grid on ON_PAUSE/ON_STOP, immediately cancel paste grace window on
+    // ACTION_SCREEN_OFF, and clear secrets when backgrounded or when an interrupted auth prompt ends.
+    SecretScreenLifecycleEffect(
+        onPause = {
+            showPassphrase = false
+            showConfirmPassphrase = false
+            seedMaskedOnBackground = true
+            val inCopyGrace = SystemClock.elapsedRealtime() <= copyBackupGraceUntilMs
+            if (!isSaving && !InAppAuthPromptGuard.isPromptActive() && !inCopyGrace) {
+                clearAllSecrets()
+                onDismiss()
+            }
+        },
+        onStop = {
+            showPassphrase = false
+            showConfirmPassphrase = false
+            seedMaskedOnBackground = true
+            val inCopyGrace = SystemClock.elapsedRealtime() <= copyBackupGraceUntilMs
+            if (isSaving || InAppAuthPromptGuard.isPromptActive()) {
+                pendingClearIfAuthFails = true
+            } else if (!inCopyGrace) {
+                clearAllSecrets()
+                onDismiss()
+            }
+        },
+        onScreenOff = {
+            copyBackupGraceUntilMs = 0L
+            showPassphrase = false
+            showConfirmPassphrase = false
+            seedMaskedOnBackground = true
+            if (isSaving || InAppAuthPromptGuard.isPromptActive()) {
+                pendingClearAfterScreenOff = true
+            } else {
+                clearAllSecrets()
+                onDismiss()
+            }
+        }
+    )
     DisposableEffect(Unit) {
         onDispose {
-            phrase = ""
-            verifyWord1Input = ""
-            verifyWord2Input = ""
+            clearAllSecrets()
         }
     }
 
-    val expectedWord1 = words.getOrNull(verifyIndex1).orEmpty()
-    val expectedWord2 = words.getOrNull(verifyIndex2).orEmpty()
-    val word1Passed = expectedWord1.isNotEmpty() && verifyWord1Input.trim().equals(expectedWord1, ignoreCase = true)
-    val word2Passed = expectedWord2.isNotEmpty() && verifyWord2Input.trim().equals(expectedWord2, ignoreCase = true)
-    val spotCheckPassed = word1Passed && word2Passed
+    val spotCheckPassed = checkIndices.isNotEmpty() && checkIndices.mapIndexed { slot, idx ->
+        val expected = words.getOrNull(idx).orEmpty()
+        val actual = when (slot) {
+            0 -> verifyWord1Input
+            1 -> verifyWord2Input
+            else -> verifyWord3Input
+        }
+        expected.isNotEmpty() && actual.trim().equals(expected, ignoreCase = true)
+    }.all { it }
 
     val requestSafeDismiss: () -> Unit = {
         if (!isSaving) {
-            if (words.isNotEmpty()) {
+            if (words.isNotEmpty() || passphrase.isNotEmpty()) {
                 showDiscardConfirm = true
             } else {
                 onDismiss()
@@ -1621,28 +1843,55 @@ internal fun CreatePoolOperatorWalletDialog(
     }
 
     val debouncedSave = rememberDebouncedAction {
-        if (isSaving || !acknowledgedOffline || !spotCheckPassed || words.size < 12) return@rememberDebouncedAction
+        if (isSaving || !acknowledgedOffline || !spotCheckPassed || !passphraseConfirmed || words.size < 12) {
+            return@rememberDebouncedAction
+        }
         isSaving = true
+        pendingClearIfAuthFails = false
+        pendingClearAfterScreenOff = false
         errorMsg = null
-        onConfirmSave(phrase, spotCheckPassed) { res ->
+        val phraseToSave = phrase
+        val passToSave = passphrase.ifEmpty { null }
+        val handleSaveDone: (Result<*>) -> Unit = { res ->
             isSaving = false
-            res.onFailure { e ->
-                errorMsg = e.message ?: "Failed to create wallet."
+            res.onSuccess {
+                pendingClearIfAuthFails = false
+                pendingClearAfterScreenOff = false
+                // F-12: Explicitly wipe transient secret inputs on success.
+                clearAllSecrets()
+            }.onFailure { e ->
+                if (pendingClearAfterScreenOff || pendingClearIfAuthFails) {
+                    pendingClearAfterScreenOff = false
+                    pendingClearIfAuthFails = false
+                    clearAllSecrets()
+                    onDismiss()
+                } else {
+                    errorMsg = e.message ?: "Failed to create wallet."
+                }
             }
+        }
+        if (onConfirmSaveWithPassphrase != null) {
+            onConfirmSaveWithPassphrase(phraseToSave, passToSave, spotCheckPassed, handleSaveDone)
+        } else {
+            onConfirmSave(phraseToSave, spotCheckPassed, handleSaveDone)
         }
     }
 
     AlertDialog(
         onDismissRequest = requestSafeDismiss,
         properties = DialogProperties(
-            dismissOnBackPress = !isSaving && words.isEmpty(),
+            dismissOnBackPress = !isSaving && words.isEmpty() && passphrase.isEmpty(),
             dismissOnClickOutside = false
         ),
         containerColor = SurfaceDark,
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "CREATE ${role.title.uppercase(Locale.US)}",
+                    text = if (step == 0) {
+                        "CREATE ${role.title.uppercase(Locale.US)}"
+                    } else {
+                        "VERIFY ${role.title.uppercase(Locale.US)} BACKUP"
+                    },
                     color = if (role == PoolOperatorWalletRole.COLD_DECOMMISSION) WhaleGold else NeonCyan,
                     fontFamily = RobotoMonoFontFamily,
                     fontWeight = FontWeight.Black,
@@ -1660,6 +1909,7 @@ internal fun CreatePoolOperatorWalletDialog(
             }
         },
         text = {
+            SecretInputSecurityScope {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1667,253 +1917,479 @@ internal fun CreatePoolOperatorWalletDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf(12 to "12 Words", 24 to "24 Words").forEach { (count, label) ->
-                        val selected = wordCount == count
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(if (selected) NeonCyan else ObsidianBackground)
-                                .border(1.dp, if (selected) NeonCyan else BorderSubtle, RoundedCornerShape(7.dp))
-                                .clickable(enabled = !isSaving) {
-                                    if (wordCount != count) {
-                                        pendingWordCountSwitch = count
+                if (step == 0) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(12 to "12 Words", 24 to "24 Words").forEach { (count, label) ->
+                            val selected = wordCount == count
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(if (selected) NeonCyan else ObsidianBackground)
+                                    .border(1.dp, if (selected) NeonCyan else BorderSubtle, RoundedCornerShape(7.dp))
+                                    .clickable(enabled = !isSaving) {
+                                        if (wordCount != count) {
+                                            pendingWordCountSwitch = count
+                                        }
                                     }
-                                }
-                                .padding(vertical = 8.dp)
-                        ) {
-                            Text(
-                                text = label,
-                                color = if (selected) OnAccentPrimary else TextSecondary,
-                                fontFamily = RobotoMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.5.sp
-                            )
+                                    .padding(vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (selected) OnAccentPrimary else TextSecondary,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.5.sp
+                                )
+                            }
                         }
                     }
-                }
 
-                Text(
-                    text = if (isMainWalletSubAccount) {
-                        "Write down these $wordCount words offline and label them \"${role.title}\". They are stored encrypted in your Main Wallet Keystore."
-                    } else {
-                        "Write down these $wordCount words offline and label them \"${role.title}\". They are stored ONLY inside Pool Operator's encrypted Keystore."
-                    },
-                    color = WhaleGold,
-                    fontSize = 11.5.sp,
-                    lineHeight = 16.sp
-                )
-                Text(
-                    text = "Screen-capture notice: screen recording/mirroring protection is off for Windows Phone Link convenience — pause screen sharing or recording while viewing these words.",
-                    color = FieryRed.copy(alpha = 0.9f),
-                    fontSize = 10.5.sp,
-                    lineHeight = 14.5.sp
-                )
+                    Text(
+                        text = if (isMainWalletSubAccount) {
+                            "Write down these $wordCount words offline and label them \"${role.title}\". They are stored encrypted in your Main Wallet Keystore."
+                        } else {
+                            "Write down these $wordCount words offline and label them \"${role.title}\". They are stored ONLY inside Pool Operator's encrypted Keystore."
+                        },
+                        color = WhaleGold,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
+                    )
+                    Text(
+                        text = "Screen-capture notice: screen recording/mirroring protection is off for Windows Phone Link convenience — pause screen sharing or recording while viewing these words.",
+                        color = FieryRed.copy(alpha = 0.9f),
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.5.sp
+                    )
 
-                // Numbered 2-column recovery word grid
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(ObsidianBackground)
-                        .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
-                        .padding(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    words.chunked(2).forEachIndexed { rowIdx, pair ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    // Numbered 2-column recovery word grid (masked automatically after ON_PAUSE/ON_STOP)
+                    if (seedMaskedOnBackground) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(ObsidianBackground)
+                                .border(1.dp, WhaleGold.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                                .padding(12.dp)
+                                .testTag("create_pool_operator_masked_seed_notice"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            pair.forEachIndexed { colIdx, w ->
-                                val num = rowIdx * 2 + colIdx + 1
+                            Text(
+                                text = "RECOVERY WORDS HIDDEN WHILE BACKGROUNDED",
+                                color = WhaleGold,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 11.sp,
+                                textAlign = TextAlign.Center
+                            )
+                            OutlinedButton(
+                                onClick = { seedMaskedOnBackground = false },
+                                border = BorderStroke(1.dp, accent.copy(alpha = 0.7f)),
+                                modifier = Modifier.testTag("create_pool_operator_unmask_seed_btn")
+                            ) {
+                                Icon(Icons.Default.Visibility, contentDescription = null, tint = accent, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("SHOW RECOVERY WORDS", color = accent, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(ObsidianBackground)
+                                .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
+                                .padding(8.dp)
+                                .testTag("create_pool_operator_seed_grid"),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            words.chunked(2).forEachIndexed { rowIdx, pair ->
                                 Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .background(SurfaceElevated)
-                                        .padding(horizontal = 7.dp, vertical = 5.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text(
-                                        text = "${String.format(Locale.US, "%02d", num)}.",
-                                        color = TextMuted,
-                                        fontFamily = RobotoMonoFontFamily,
-                                        fontSize = 11.sp
-                                    )
-                                    Text(
-                                        text = w,
-                                        color = TextPrimary,
-                                        fontFamily = RobotoMonoFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 11.5.sp
-                                    )
+                                    pair.forEachIndexed { colIdx, w ->
+                                        val num = rowIdx * 2 + colIdx + 1
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(SurfaceElevated)
+                                                .padding(horizontal = 7.dp, vertical = 5.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Text(
+                                                text = "${String.format(Locale.US, "%02d", num)}.",
+                                                color = TextMuted,
+                                                fontFamily = RobotoMonoFontFamily,
+                                                fontSize = 11.sp
+                                            )
+                                            Text(
+                                                text = w,
+                                                color = TextPrimary,
+                                                fontFamily = RobotoMonoFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 11.5.sp
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                // Copy seed phrase securely (EXTRA_IS_SENSITIVE + 45s auto-clear)
-                OutlinedButton(
-                    enabled = !isSaving && words.size >= 12,
-                    onClick = {
-                        val copied = copySensitiveToClipboardSafe(
-                            context = context,
-                            label = "${role.title} Recovery Phrase",
-                            secret = phrase,
-                            autoClearMs = DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS
+                    // Copy seed phrase securely (EXTRA_IS_SENSITIVE + 45s auto-clear; Cold Decommission gated behind warning)
+                    OutlinedButton(
+                        enabled = !isSaving && words.size >= 12,
+                        onClick = {
+                            if (role == PoolOperatorWalletRole.COLD_DECOMMISSION) {
+                                showColdCopyWarningConfirm = true
+                            } else {
+                                performSeedClipboardCopy()
+                            }
+                        },
+                        border = BorderStroke(1.dp, (if (seedCopied) MintlayerGreen else accent).copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("create_pool_operator_copy_seed_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (seedCopied) Icons.Default.CheckCircle else Icons.Default.ContentCopy,
+                            contentDescription = null,
+                            tint = if (seedCopied) MintlayerGreen else accent,
+                            modifier = Modifier.size(15.dp)
                         )
-                        if (copied) {
-                            seedCopied = true
-                            copyBackupGraceUntilMs = SystemClock.elapsedRealtime() + 60_000L
-                            Toast.makeText(
-                                context,
-                                "Seed phrase copied (marked sensitive · auto-clears in 45s)",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        } else {
-                            Toast.makeText(
-                                context,
-                                "Unable to copy seed phrase to clipboard",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    },
-                    border = BorderStroke(1.dp, (if (seedCopied) MintlayerGreen else accent).copy(alpha = 0.7f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("create_pool_operator_copy_seed_btn")
-                ) {
-                    Icon(
-                        imageVector = if (seedCopied) Icons.Default.CheckCircle else Icons.Default.ContentCopy,
-                        contentDescription = null,
-                        tint = if (seedCopied) MintlayerGreen else accent,
-                        modifier = Modifier.size(15.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (seedCopied) "COPIED · AUTO-CLEARS IN 45s" else "COPY SEED PHRASE (AUTO-CLEARS 45s)",
+                            color = if (seedCopied) MintlayerGreen else accent,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp
+                        )
+                    }
+
+                    // F-1: Optional BIP-39 Passphrase with confirmation & recovery warning
+                    OutlinedTextField(
+                        value = passphrase,
+                        onValueChange = { raw ->
+                            val sanitized = PassphraseInputPolicy.sanitizeInput(raw)
+                            passphrase = sanitized.value
+                            if (sanitized.strippedControlChars) {
+                                passphraseControlNotice = true
+                            } else if (sanitized.value.isEmpty()) {
+                                passphraseControlNotice = false
+                            }
+                            if (sanitized.value.isEmpty()) {
+                                confirmPassphrase = ""
+                            }
+                            errorMsg = null
+                        },
+                        enabled = !isSaving,
+                        label = { Text("Optional BIP-39 Passphrase (advanced)") },
+                        singleLine = true,
+                        visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            autoCorrectEnabled = false,
+                            keyboardType = KeyboardType.Password
+                        ),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassphrase = !showPassphrase }) {
+                                Icon(
+                                    imageVector = if (showPassphrase) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (showPassphrase) "Hide passphrase" else "Show passphrase",
+                                    tint = TextSecondary
+                                )
+                            }
+                        },
+                        colors = operatorFieldColors(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { password() }
+                            .testTag("create_pool_operator_passphrase_input")
                     )
-                    Spacer(Modifier.width(6.dp))
+
+                    if (passphrase.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(FieryRed.copy(alpha = 0.14f))
+                                .border(1.dp, FieryRed.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                                .padding(8.dp)
+                                .testTag("create_pool_operator_passphrase_warning")
+                        ) {
+                            Text(
+                                text = "PASSPHRASE RECOVERY WARNING: BIP-39 passphrases are case- and space-sensitive. Back up BOTH your $wordCount words AND this exact passphrase offline — losing either permanently locks your funds.",
+                                color = FieryRed,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                lineHeight = 15.sp
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = confirmPassphrase,
+                            onValueChange = { raw ->
+                                val sanitized = PassphraseInputPolicy.sanitizeInput(raw)
+                                confirmPassphrase = sanitized.value
+                                if (sanitized.strippedControlChars) {
+                                    passphraseControlNotice = true
+                                }
+                                errorMsg = null
+                            },
+                            enabled = !isSaving,
+                            label = { Text("Confirm BIP-39 Passphrase (required)") },
+                            singleLine = true,
+                            isError = confirmPassphrase.isNotEmpty() && confirmPassphrase != passphrase,
+                            visualTransformation = if (showConfirmPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(
+                                autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.Password
+                            ),
+                            trailingIcon = {
+                                IconButton(onClick = { showConfirmPassphrase = !showConfirmPassphrase }) {
+                                    Icon(
+                                        imageVector = if (showConfirmPassphrase) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = if (showConfirmPassphrase) "Hide confirm passphrase" else "Show confirm passphrase",
+                                        tint = TextSecondary
+                                    )
+                                }
+                            },
+                            colors = operatorFieldColors(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics { password() }
+                                .testTag("create_pool_operator_confirm_passphrase_input")
+                        )
+
+                        if (!passphraseConfirmed) {
+                            Text(
+                                text = if (confirmPassphrase.isEmpty()) {
+                                    "Re-enter your BIP-39 passphrase above to confirm."
+                                } else {
+                                    "Passphrases do not match (check capitalization and spaces)."
+                                },
+                                color = FieryRed,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (passphraseHazards.isNotEmpty() || passphraseControlNotice) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(WhaleGold.copy(alpha = 0.14f))
+                                .border(1.dp, WhaleGold.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                                .padding(8.dp)
+                                .testTag("create_pool_operator_passphrase_hazard_banner")
+                        ) {
+                            val lines = buildList {
+                                if (passphraseControlNotice) {
+                                    add("Line breaks and control characters were removed from the passphrase.")
+                                }
+                                addAll(passphraseHazards)
+                            }
+                            Text(
+                                text = lines.joinToString("\n"),
+                                color = WhaleGold,
+                                fontSize = 11.sp,
+                                lineHeight = 14.5.sp
+                            )
+                        }
+                    }
+                } else {
+                    // STEP 1 (F-10): Seed grid hidden while verifying randomized 2-3 backup words
+                    val labelsText = checkIndices.joinToString(", ") { "#${it + 1}" }
                     Text(
-                        text = if (seedCopied) "COPIED · AUTO-CLEARS IN 45s" else "COPY SEED PHRASE (AUTO-CLEARS 45s)",
-                        color = if (seedCopied) MintlayerGreen else accent,
+                        text = "BACKUP VERIFICATION (REQUIRED): Enter words $labelsText from your offline backup to confirm.",
+                        color = MintlayerGreen,
                         fontFamily = RobotoMonoFontFamily,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp
+                        fontSize = 11.sp,
+                        lineHeight = 15.5.sp
                     )
-                }
+                    if (passphrase.isNotEmpty()) {
+                        Text(
+                            text = "Passphrase protection enabled — make sure your exact BIP-39 passphrase is backed up offline alongside your $wordCount words.",
+                            color = WhaleGold,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 15.sp
+                        )
+                    }
 
-                Text(
-                    text = "BACKUP VERIFICATION (REQUIRED): Enter Word #${verifyIndex1 + 1} and Word #${verifyIndex2 + 1} from your saved copy.",
-                    color = MintlayerGreen,
-                    fontFamily = RobotoMonoFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 10.5.sp
-                )
+                    checkIndices.forEachIndexed { slot, wordIdx ->
+                        val currentInput = when (slot) {
+                            0 -> verifyWord1Input
+                            1 -> verifyWord2Input
+                            else -> verifyWord3Input
+                        }
+                        val slotTag = when (slot) {
+                            0 -> "create_pool_operator_verify_word1"
+                            1 -> "create_pool_operator_verify_word2"
+                            else -> "create_pool_operator_verify_word3"
+                        }
+                        OutlinedTextField(
+                            value = currentInput,
+                            onValueChange = { updated ->
+                                when (slot) {
+                                    0 -> verifyWord1Input = updated
+                                    1 -> verifyWord2Input = updated
+                                    else -> verifyWord3Input = updated
+                                }
+                                errorMsg = null
+                            },
+                            enabled = !isSaving,
+                            label = { Text("Word #${wordIdx + 1}") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.Password
+                            ),
+                            colors = operatorFieldColors(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics { password() }
+                                .testTag(slotTag)
+                        )
+                    }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = verifyWord1Input,
-                        onValueChange = {
-                            verifyWord1Input = it
-                            errorMsg = null
-                        },
-                        enabled = !isSaving,
-                        label = { Text("Word #${verifyIndex1 + 1}") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            autoCorrectEnabled = false,
-                            keyboardType = KeyboardType.Password
-                        ),
-                        colors = operatorFieldColors(),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("create_pool_operator_verify_word1")
-                    )
-                    OutlinedTextField(
-                        value = verifyWord2Input,
-                        onValueChange = {
-                            verifyWord2Input = it
-                            errorMsg = null
-                        },
-                        enabled = !isSaving,
-                        label = { Text("Word #${verifyIndex2 + 1}") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            autoCorrectEnabled = false,
-                            keyboardType = KeyboardType.Password
-                        ),
-                        colors = operatorFieldColors(),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("create_pool_operator_verify_word2")
-                    )
-                }
+                            .fillMaxWidth()
+                            .clickable(enabled = !isSaving) { acknowledgedOffline = !acknowledgedOffline }
+                    ) {
+                        Checkbox(
+                            checked = acknowledgedOffline,
+                            onCheckedChange = { if (!isSaving) acknowledgedOffline = it },
+                            enabled = !isSaving,
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = MintlayerGreen,
+                                checkmarkColor = OnAccentSecondary
+                            ),
+                            modifier = Modifier.testTag("create_pool_operator_ack_checkbox")
+                        )
+                        Text(
+                            text = if (passphrase.isNotEmpty()) {
+                                "I backed up BOTH this ${role.title} recovery phrase AND exact BIP-39 passphrase safely offline."
+                            } else {
+                                "I backed up this ${role.title} recovery phrase safely."
+                            },
+                            color = TextPrimary,
+                            fontSize = 12.sp
+                        )
+                    }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = !isSaving) { acknowledgedOffline = !acknowledgedOffline }
-                ) {
-                    Checkbox(
-                        checked = acknowledgedOffline,
-                        onCheckedChange = { if (!isSaving) acknowledgedOffline = it },
-                        enabled = !isSaving,
-                        colors = CheckboxDefaults.colors(
-                            checkedColor = MintlayerGreen,
-                            checkmarkColor = OnAccentSecondary
-                        ),
-                        modifier = Modifier.testTag("create_pool_operator_ack_checkbox")
-                    )
-                    Text(
-                        text = "I backed up this ${role.title} recovery phrase safely.",
-                        color = TextPrimary,
-                        fontSize = 12.sp
-                    )
+                    errorMsg?.let { err ->
+                        Text(text = err, color = FieryRed, fontSize = 12.sp)
+                    }
                 }
-
-                errorMsg?.let { err ->
-                    Text(text = err, color = FieryRed, fontSize = 12.sp)
-                }
+            }
             }
         },
         confirmButton = {
-            Button(
-                onClick = debouncedSave,
-                enabled = !isSaving && acknowledgedOffline && spotCheckPassed && words.size >= 12,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MintlayerGreen,
-                    contentColor = OnAccentSecondary
-                ),
-                modifier = Modifier.testTag("create_pool_operator_save_btn")
-            ) {
-                Text(if (isSaving) "Creating…" else "Save ${role.title}", fontWeight = FontWeight.Bold)
+            if (step == 0) {
+                Button(
+                    onClick = {
+                        if (!passphraseConfirmed) return@Button
+                        showPassphrase = false
+                        showConfirmPassphrase = false
+                        verifyWord1Input = ""
+                        verifyWord2Input = ""
+                        verifyWord3Input = ""
+                        errorMsg = null
+                        step = 1
+                    },
+                    enabled = !isSaving && words.size >= 12 && passphraseConfirmed,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MintlayerGreen,
+                        contentColor = OnAccentSecondary
+                    ),
+                    modifier = Modifier.testTag("create_pool_operator_continue_verify_btn")
+                ) {
+                    Text("Verify Backup", fontWeight = FontWeight.Bold)
+                }
+            } else {
+                Button(
+                    onClick = debouncedSave,
+                    enabled = !isSaving && acknowledgedOffline && spotCheckPassed && passphraseConfirmed && words.size >= 12,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MintlayerGreen,
+                        contentColor = OnAccentSecondary
+                    ),
+                    modifier = Modifier.testTag("create_pool_operator_save_btn")
+                ) {
+                    Text(if (isSaving) "Creating…" else "Save ${role.title}", fontWeight = FontWeight.Bold)
+                }
             }
         },
         dismissButton = {
-            TextButton(onClick = requestSafeDismiss, enabled = !isSaving) {
-                Text("Cancel", color = TextMuted)
+            if (step == 1) {
+                TextButton(
+                    onClick = {
+                        showPassphrase = false
+                        showConfirmPassphrase = false
+                        step = 0
+                    },
+                    enabled = !isSaving
+                ) {
+                    Text("Back", color = TextMuted)
+                }
+            } else {
+                TextButton(onClick = requestSafeDismiss, enabled = !isSaving) {
+                    Text("Cancel", color = TextMuted)
+                }
             }
         }
     )
 
+    if (showColdCopyWarningConfirm) {
+        SimpleConfirmDialog(
+            title = "COPY COLD DECOMMISSION SEED?",
+            body = "Copying your Cold Decommission recovery phrase (protecting 40,000+ ML pool pledges) to the Android clipboard exposes it to keyboard history, clipboard sync, and foreground apps on Android 11–12. Writing it directly on paper or metal is strongly recommended.\n\nIf you proceed, the clip is marked sensitive (Android 13+) and scheduled to auto-clear in 45 seconds.",
+            confirmLabel = "I Understand — Copy Seed",
+            accentColor = FieryRed,
+            confirmContentColor = TextPrimary,
+            confirmTestTag = "cold_decomm_confirm_copy_seed_btn",
+            onConfirm = {
+                showColdCopyWarningConfirm = false
+                performSeedClipboardCopy()
+            },
+            onDismiss = { showColdCopyWarningConfirm = false }
+        )
+    }
+
     pendingWordCountSwitch?.let { nextCount ->
         SimpleConfirmDialog(
             title = "SWITCH TO $nextCount WORDS?",
-            body = "Switching to $nextCount words will generate a brand-new ${role.title} recovery phrase and permanently discard the current $wordCount words.",
+            body = "Switching to $nextCount words will generate a brand-new ${role.title} recovery phrase, clear any typed passphrase, and permanently discard the current $wordCount words.",
             confirmLabel = "Switch & Regenerate",
             accentColor = WhaleGold,
             confirmContentColor = OnAccentWarning,
             confirmTestTag = "create_pool_operator_confirm_switch_words_btn",
             onConfirm = {
                 wordCount = nextCount
+                passphrase = ""
+                confirmPassphrase = ""
+                showPassphrase = false
+                showConfirmPassphrase = false
+                passphraseControlNotice = false
+                verifyWord1Input = ""
+                verifyWord2Input = ""
+                verifyWord3Input = ""
+                copyBackupGraceUntilMs = 0L
+                seedMaskedOnBackground = false
+                step = 0
                 errorMsg = null
                 pendingWordCountSwitch = null
             },
@@ -1930,10 +2406,7 @@ internal fun CreatePoolOperatorWalletDialog(
             confirmContentColor = TextPrimary,
             confirmTestTag = "create_pool_operator_confirm_discard_btn",
             onConfirm = {
-                showDiscardConfirm = false
-                phrase = ""
-                verifyWord1Input = ""
-                verifyWord2Input = ""
+                clearAllSecrets()
                 onDismiss()
             },
             onDismiss = { showDiscardConfirm = false }
@@ -1942,7 +2415,7 @@ internal fun CreatePoolOperatorWalletDialog(
 }
 
 @Composable
-private fun ImportPoolOperatorWalletDialog(
+internal fun ImportPoolOperatorWalletDialog(
     role: PoolOperatorWalletRole,
     onConfirmImport: (String, String, (Result<*>) -> Unit) -> Unit,
     onDismiss: () -> Unit
@@ -1950,31 +2423,73 @@ private fun ImportPoolOperatorWalletDialog(
     val context = LocalContext.current
     var mnemonicInput by remember(role) { mutableStateOf("") }
     var passphraseInput by remember(role) { mutableStateOf("") }
+    var showPassphrase by remember(role) { mutableStateOf(false) }
+    var passphraseControlNotice by remember(role) { mutableStateOf(false) }
     var isImporting by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var showDiscardConfirm by remember { mutableStateOf(false) }
+    var pendingClearIfAuthFails by remember { mutableStateOf(false) }
+    var pendingClearAfterScreenOff by remember { mutableStateOf(false) }
 
     val validation = remember(mnemonicInput) {
         if (mnemonicInput.isBlank()) null else Bip39MnemonicEngine.validateMnemonic(mnemonicInput)
     }
+    val passphraseHazards = remember(passphraseInput) { PassphraseInputPolicy.detectHazards(passphraseInput) }
 
-    // P0-11: Clear imported Cold Decommission / Pool Operator mnemonic & passphrase inputs on background.
-    ClearSecretsOnBackgroundEffect {
-        if (!isImporting && !InAppAuthPromptGuard.isPromptActive()) {
-            mnemonicInput = ""
-            passphraseInput = ""
+    fun clearAllImportSecrets() {
+        mnemonicInput = ""
+        passphraseInput = ""
+        showPassphrase = false
+        passphraseControlNotice = false
+        showDiscardConfirm = false
+    }
+
+    LaunchedEffect(isImporting, pendingClearAfterScreenOff) {
+        if (!isImporting && pendingClearAfterScreenOff) {
+            pendingClearAfterScreenOff = false
+            pendingClearIfAuthFails = false
+            clearAllImportSecrets()
+            onDismiss()
         }
     }
+
+    // F-7: Clear imported Cold Decommission / Pool Operator mnemonic & passphrase inputs on background/screen-off.
+    SecretScreenLifecycleEffect(
+        onPause = {
+            showPassphrase = false
+            if (!isImporting && !InAppAuthPromptGuard.isPromptActive()) {
+                clearAllImportSecrets()
+                onDismiss()
+            }
+        },
+        onStop = {
+            showPassphrase = false
+            if (isImporting || InAppAuthPromptGuard.isPromptActive()) {
+                pendingClearIfAuthFails = true
+            } else {
+                clearAllImportSecrets()
+                onDismiss()
+            }
+        },
+        onScreenOff = {
+            showPassphrase = false
+            if (isImporting || InAppAuthPromptGuard.isPromptActive()) {
+                pendingClearAfterScreenOff = true
+            } else {
+                clearAllImportSecrets()
+                onDismiss()
+            }
+        }
+    )
     DisposableEffect(Unit) {
         onDispose {
-            mnemonicInput = ""
-            passphraseInput = ""
+            clearAllImportSecrets()
         }
     }
 
     val requestSafeDismiss: () -> Unit = {
         if (!isImporting) {
-            if (mnemonicInput.isNotBlank() || passphraseInput.isNotBlank()) {
+            if (mnemonicInput.isNotBlank() || passphraseInput.isNotEmpty()) {
                 showDiscardConfirm = true
             } else {
                 onDismiss()
@@ -1985,13 +2500,28 @@ private fun ImportPoolOperatorWalletDialog(
     val debouncedImport = rememberDebouncedAction {
         if (isImporting || validation?.isValid != true) return@rememberDebouncedAction
         isImporting = true
+        pendingClearIfAuthFails = false
+        pendingClearAfterScreenOff = false
         errorMsg = null
-        onConfirmImport(validation.normalizedPhrase, passphraseInput) { res ->
+        val phraseToImport = validation.normalizedPhrase
+        val passToImport = passphraseInput
+        onConfirmImport(phraseToImport, passToImport) { res ->
             isImporting = false
             res.onSuccess {
+                pendingClearIfAuthFails = false
+                pendingClearAfterScreenOff = false
+                // F-12: Explicitly wipe transient secret inputs on success.
+                clearAllImportSecrets()
                 Toast.makeText(context, "Imported ${role.title}", Toast.LENGTH_SHORT).show()
             }.onFailure { e ->
-                errorMsg = e.message ?: "Import failed."
+                if (pendingClearAfterScreenOff || pendingClearIfAuthFails) {
+                    pendingClearAfterScreenOff = false
+                    pendingClearIfAuthFails = false
+                    clearAllImportSecrets()
+                    onDismiss()
+                } else {
+                    errorMsg = e.message ?: "Import failed."
+                }
             }
         }
     }
@@ -1999,7 +2529,7 @@ private fun ImportPoolOperatorWalletDialog(
     AlertDialog(
         onDismissRequest = requestSafeDismiss,
         properties = DialogProperties(
-            dismissOnBackPress = !isImporting && mnemonicInput.isBlank() && passphraseInput.isBlank(),
+            dismissOnBackPress = !isImporting && mnemonicInput.isBlank() && passphraseInput.isEmpty(),
             dismissOnClickOutside = false
         ),
         containerColor = SurfaceDark,
@@ -2013,6 +2543,7 @@ private fun ImportPoolOperatorWalletDialog(
             )
         },
         text = {
+            SecretInputSecurityScope {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2048,6 +2579,7 @@ private fun ImportPoolOperatorWalletDialog(
                     colors = operatorFieldColors(),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .semantics { password() }
                         .testTag("import_pool_operator_mnemonic_input")
                 )
                 validation?.let { v ->
@@ -2066,21 +2598,70 @@ private fun ImportPoolOperatorWalletDialog(
                 }
                 OutlinedTextField(
                     value = passphraseInput,
-                    onValueChange = { passphraseInput = it },
+                    onValueChange = { raw ->
+                        val sanitized = PassphraseInputPolicy.sanitizeInput(raw)
+                        passphraseInput = sanitized.value
+                        if (sanitized.strippedControlChars) {
+                            passphraseControlNotice = true
+                        } else if (sanitized.value.isEmpty()) {
+                            passphraseControlNotice = false
+                        }
+                        errorMsg = null
+                    },
                     enabled = !isImporting,
                     label = { Text("Optional BIP-39 Passphrase") },
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         autoCorrectEnabled = false,
                         keyboardType = KeyboardType.Password
                     ),
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { showPassphrase = !showPassphrase },
+                            modifier = Modifier.testTag("import_pool_operator_toggle_passphrase_btn")
+                        ) {
+                            Icon(
+                                imageVector = if (showPassphrase) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = if (showPassphrase) "Hide passphrase" else "Show passphrase",
+                                tint = TextSecondary
+                            )
+                        }
+                    },
                     colors = operatorFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { password() }
+                        .testTag("import_pool_operator_passphrase_input")
                 )
+                if (passphraseHazards.isNotEmpty() || passphraseControlNotice) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(WhaleGold.copy(alpha = 0.14f))
+                            .border(1.dp, WhaleGold.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                            .padding(8.dp)
+                            .testTag("import_pool_operator_passphrase_hazard_banner")
+                    ) {
+                        val lines = buildList {
+                            if (passphraseControlNotice) {
+                                add("Line breaks and control characters were removed from the passphrase.")
+                            }
+                            addAll(passphraseHazards)
+                        }
+                        Text(
+                            text = lines.joinToString("\n"),
+                            color = WhaleGold,
+                            fontSize = 11.sp,
+                            lineHeight = 14.5.sp
+                        )
+                    }
+                }
                 errorMsg?.let { err ->
                     Text(text = err, color = FieryRed, fontSize = 12.sp)
                 }
+            }
             }
         },
         confirmButton = {
@@ -2112,9 +2693,7 @@ private fun ImportPoolOperatorWalletDialog(
             confirmContentColor = TextPrimary,
             confirmTestTag = "import_pool_operator_confirm_discard_btn",
             onConfirm = {
-                showDiscardConfirm = false
-                mnemonicInput = ""
-                passphraseInput = ""
+                clearAllImportSecrets()
                 onDismiss()
             },
             onDismiss = { showDiscardConfirm = false }
@@ -2134,24 +2713,66 @@ internal fun PoolOperatorKeysAndPhraseDialog(
     requiresHardwareCryptoObject: Boolean = false,
     onPrepareDecryptCipher: (() -> Result<PreparedVaultDecryptCipher>)? = null,
     onRevealPhraseWithCipher: ((Cipher?, (Result<String>) -> Unit) -> Unit)? = null,
+    onRevealSecretWithCipher: ((Cipher?, (Result<RevealedVaultSecret>) -> Unit) -> Unit)? = null,
     canUpgradeHardwareAuth: Boolean = false,
     onPrepareEncryptCipher: (() -> Result<Cipher>)? = null,
     onUpgradeToHardwareAuth: ((Cipher, (Result<String>) -> Unit) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val accent = if (role == PoolOperatorWalletRole.COLD_DECOMMISSION) WhaleGold else NeonCyan
-    var revealedPhrase by remember(role) { mutableStateOf<String?>(null) }
-    var spotInput by remember(role) { mutableStateOf("") }
-    var confirmRemove by remember(role) { mutableStateOf(false) }
-    var isRevealing by remember(role) { mutableStateOf(false) }
-    var isWiping by remember(role) { mutableStateOf(false) }
-    var isUpgradingHw by remember(role) { mutableStateOf(false) }
+    var revealedPhrase by remember(role, profile.accountId) { mutableStateOf<String?>(null) }
+    var revealedPassphrase by remember(role, profile.accountId) { mutableStateOf<String?>(null) }
+    var showRevealedPassphrase by remember(role, profile.accountId) { mutableStateOf(false) }
+    var verifyPassphraseInput by remember(role, profile.accountId) { mutableStateOf("") }
+    var isVerifyingBackupStep by remember(role, profile.accountId) { mutableStateOf(false) }
+    var spotInput1 by remember(role, profile.accountId) { mutableStateOf("") }
+    var spotInput2 by remember(role, profile.accountId) { mutableStateOf("") }
+    var spotInput3 by remember(role, profile.accountId) { mutableStateOf("") }
+    var confirmRemove by remember(role, profile.accountId) { mutableStateOf(false) }
+    var showColdCopyWarningConfirm by remember(role, profile.accountId) { mutableStateOf(false) }
+    var isRevealing by remember(role, profile.accountId) { mutableStateOf(false) }
+    var isWiping by remember(role, profile.accountId) { mutableStateOf(false) }
+    var isUpgradingHw by remember(role, profile.accountId) { mutableStateOf(false) }
     var hwUpgradedLocally by remember(role, profile.accountId) { mutableStateOf(false) }
     var hwUpgradeStatus by remember(role, profile.accountId) { mutableStateOf<String?>(null) }
-    var statusErr by remember(role) { mutableStateOf<String?>(null) }
-    var wipeErr by remember(role) { mutableStateOf<String?>(null) }
-    var revealedSeedCopied by remember(role, revealedPhrase) { mutableStateOf(false) }
+    var statusErr by remember(role, profile.accountId) { mutableStateOf<String?>(null) }
+    var wipeErr by remember(role, profile.accountId) { mutableStateOf<String?>(null) }
+    var revealedSeedCopied by remember(role, profile.accountId, revealedPhrase) { mutableStateOf(false) }
+    var pendingClearIfAuthFails by remember(role, profile.accountId) { mutableStateOf(false) }
+    var screenOffDuringAuth by remember(role, profile.accountId) { mutableStateOf(false) }
     val anyAuthBusy = isRevealing || isWiping || isUpgradingHw
+
+    fun clearRevealedSecrets() {
+        revealedPhrase = null
+        revealedPassphrase = null
+        showRevealedPassphrase = false
+        verifyPassphraseInput = ""
+        isVerifyingBackupStep = false
+        spotInput1 = ""
+        spotInput2 = ""
+        spotInput3 = ""
+        showColdCopyWarningConfirm = false
+    }
+
+    fun performRevealedSeedCopy() {
+        val phraseToCopy = revealedPhrase.orEmpty()
+        if (phraseToCopy.isBlank()) return
+        val copied = copySensitiveToClipboardSafe(
+            context = context,
+            label = "${role.title} Recovery Phrase",
+            secret = phraseToCopy,
+            autoClearMs = DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS
+        )
+        if (copied) {
+            revealedSeedCopied = true
+            Toast.makeText(
+                context,
+                "Seed phrase copied (marked sensitive · auto-clears in 45s)",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
 
     LaunchedEffect(revealedSeedCopied) {
         if (revealedSeedCopied) {
@@ -2163,36 +2784,64 @@ internal fun PoolOperatorKeysAndPhraseDialog(
     val revealedWords = remember(revealedPhrase) {
         revealedPhrase?.split(" ")?.filter { it.isNotBlank() }.orEmpty()
     }
-    val checkIdx = remember(revealedWords) { if (revealedWords.size >= 4) revealedWords.size - 1 else 0 }
+    val verifyIndices = remember(revealedPhrase) {
+        Bip39MnemonicEngine.pickRandomVerificationIndices(revealedWords.size)
+    }
 
-    // Auto-hide revealed phrase after 60 seconds to prevent shoulder-surfing exposure.
+    // Auto-hide revealed phrase & passphrase after 60 seconds to prevent shoulder-surfing exposure.
     LaunchedEffect(revealedPhrase) {
         if (revealedPhrase != null) {
             delay(60_000L)
-            revealedPhrase = null
-            spotInput = ""
+            clearRevealedSecrets()
         }
     }
 
-    // P0-11: Protect Cold Decommission phrase reveal against background leaks.
-    ClearSecretsOnBackgroundEffect {
-        if (!InAppAuthPromptGuard.isPromptActive()) {
-            revealedPhrase = null
-            spotInput = ""
+    LaunchedEffect(anyAuthBusy, screenOffDuringAuth) {
+        if (!anyAuthBusy && screenOffDuringAuth) {
+            screenOffDuringAuth = false
+            pendingClearIfAuthFails = false
+            clearRevealedSecrets()
+            confirmRemove = false
         }
     }
+
+    // F-7: Unconditionally clear revealed secrets on ON_PAUSE/ON_STOP/ACTION_SCREEN_OFF, reset
+    // confirmRemove on backgrounding, and close modals when interrupted auth prompts finish.
+    SecretScreenLifecycleEffect(
+        onPause = {
+            clearRevealedSecrets()
+            if (!anyAuthBusy && !InAppAuthPromptGuard.isPromptActive()) {
+                confirmRemove = false
+            }
+        },
+        onStop = {
+            clearRevealedSecrets()
+            if (anyAuthBusy || InAppAuthPromptGuard.isPromptActive()) {
+                pendingClearIfAuthFails = true
+            } else {
+                confirmRemove = false
+            }
+        },
+        onScreenOff = {
+            clearRevealedSecrets()
+            if (anyAuthBusy || InAppAuthPromptGuard.isPromptActive()) {
+                screenOffDuringAuth = true
+            } else {
+                confirmRemove = false
+            }
+        }
+    )
     DisposableEffect(Unit) {
         onDispose {
-            revealedPhrase = null
-            spotInput = ""
+            clearRevealedSecrets()
+            confirmRemove = false
         }
     }
 
     AlertDialog(
         onDismissRequest = {
             if (!anyAuthBusy) {
-                revealedPhrase = null
-                spotInput = ""
+                clearRevealedSecrets()
                 onDismiss()
             }
         },
@@ -2218,6 +2867,7 @@ internal fun PoolOperatorKeysAndPhraseDialog(
             }
         },
         text = {
+            SecretInputSecurityScope {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2254,13 +2904,56 @@ internal fun PoolOperatorKeysAndPhraseDialog(
                     )
                 }
 
+                if (profile.hasPassphrase) {
+                    Surface(
+                        color = WhaleGold.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, WhaleGold.copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pool_operator_passphrase_badge")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = WhaleGold,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "PASSPHRASE PROTECTED",
+                                    color = WhaleGold,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 11.sp
+                                )
+                                Text(
+                                    text = "Recovery requires BOTH your ${profile.wordCount} words AND exact BIP-39 passphrase.",
+                                    color = TextSecondary,
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.5.sp
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (revealedPhrase == null) {
                     HoldToConfirmButton(
-                        text = "HOLD TO REVEAL RECOVERY PHRASE",
+                        text = if (profile.hasPassphrase) {
+                            "HOLD TO REVEAL PHRASE & PASSPHRASE"
+                        } else {
+                            "HOLD TO REVEAL RECOVERY PHRASE"
+                        },
                         holdingText = "KEEP HOLDING TO REVEAL…",
                         busyText = "AUTHENTICATING…",
                         holdDurationMs = AccidentalTapGuardDefaults.STANDARD_HOLD_DURATION_MS,
-                        enabled = !isRevealing && !isWiping,
+                        enabled = !anyAuthBusy,
                         isBusy = isRevealing,
                         containerColor = accent,
                         contentColor = OnAccentPrimary,
@@ -2269,40 +2962,158 @@ internal fun PoolOperatorKeysAndPhraseDialog(
                             .fillMaxWidth()
                             .testTag("pool_operator_reveal_phrase_btn"),
                         onConfirmed = {
-                            if (isRevealing) return@HoldToConfirmButton
+                            if (anyAuthBusy) return@HoldToConfirmButton
                             isRevealing = true
+                            pendingClearIfAuthFails = false
+                            screenOffDuringAuth = false
                             statusErr = null
                             InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
                                 context = context,
                                 title = "Reveal ${role.title} Phrase",
-                                subtitle = "Authenticate to view your isolated ${role.title} recovery words",
+                                subtitle = if (profile.hasPassphrase) {
+                                    "Authenticate to view your isolated ${role.title} recovery words & passphrase"
+                                } else {
+                                    "Authenticate to view your isolated ${role.title} recovery words"
+                                },
                                 requiresHardwareCryptoObject = requiresHardwareCryptoObject,
                                 prepareDecryptCipher = {
                                     onPrepareDecryptCipher?.invoke()
                                         ?: Result.failure(IllegalStateException("Hardware decryption cipher provider is not configured."))
                                 },
                                 onSuccess = { unlockedCipher ->
-                                    val handleResult: (Result<String>) -> Unit = { res ->
+                                    val deliverSecret: (Result<RevealedVaultSecret>) -> Unit = { res ->
                                         isRevealing = false
-                                        res.onSuccess { phrase ->
-                                            revealedPhrase = phrase
-                                        }.onFailure { e ->
-                                            statusErr = e.message ?: "Unable to decrypt recovery phrase."
+                                        val stillResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                                        if (!stillResumed || screenOffDuringAuth) {
+                                            screenOffDuringAuth = false
+                                            pendingClearIfAuthFails = false
+                                            clearRevealedSecrets()
+                                        } else {
+                                            pendingClearIfAuthFails = false
+                                            res.onSuccess { secret ->
+                                                revealedPhrase = secret.mnemonic
+                                                revealedPassphrase = secret.passphrase
+                                                showRevealedPassphrase = false
+                                                verifyPassphraseInput = ""
+                                                isVerifyingBackupStep = false
+                                            }.onFailure { e ->
+                                                statusErr = e.message ?: "Unable to decrypt recovery phrase."
+                                            }
                                         }
                                     }
-                                    if (onRevealPhraseWithCipher != null) {
-                                        onRevealPhraseWithCipher(unlockedCipher, handleResult)
+                                    if (onRevealSecretWithCipher != null) {
+                                        onRevealSecretWithCipher(unlockedCipher, deliverSecret)
+                                    } else if (onRevealPhraseWithCipher != null) {
+                                        onRevealPhraseWithCipher(unlockedCipher) { res ->
+                                            deliverSecret(res.map { RevealedVaultSecret(it, null) })
+                                        }
                                     } else {
-                                        onRevealPhrase(handleResult)
+                                        onRevealPhrase { res ->
+                                            deliverSecret(res.map { RevealedVaultSecret(it, null) })
+                                        }
                                     }
                                 },
                                 onError = { err ->
                                     isRevealing = false
+                                    if (screenOffDuringAuth || pendingClearIfAuthFails) {
+                                        screenOffDuringAuth = false
+                                        pendingClearIfAuthFails = false
+                                        clearRevealedSecrets()
+                                    }
                                     statusErr = err
                                 }
                             )
                         }
                     )
+                } else if (isVerifyingBackupStep && !profile.backupVerified && revealedWords.isNotEmpty()) {
+                    // F-10: Separate verification step hides seed words while checking 2-3 randomized indices
+                    val labelsText = verifyIndices.joinToString(", ") { "#${it + 1}" }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(ObsidianBackground)
+                            .border(1.dp, MintlayerGreen.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                            .padding(9.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "VERIFY WRITTEN BACKUP ($labelsText)",
+                                color = MintlayerGreen,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 10.5.sp
+                            )
+                            TextButton(onClick = { isVerifyingBackupStep = false }) {
+                                Text("Back to Words", color = TextMuted, fontSize = 11.sp)
+                            }
+                        }
+                        verifyIndices.forEachIndexed { slot, wordIdx ->
+                            val currentVal = when (slot) {
+                                0 -> spotInput1
+                                1 -> spotInput2
+                                else -> spotInput3
+                            }
+                            OutlinedTextField(
+                                value = currentVal,
+                                onValueChange = { updated ->
+                                    when (slot) {
+                                        0 -> spotInput1 = updated
+                                        1 -> spotInput2 = updated
+                                        else -> spotInput3 = updated
+                                    }
+                                    statusErr = null
+                                },
+                                label = { Text("Enter Word #${wordIdx + 1}") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    autoCorrectEnabled = false,
+                                    keyboardType = KeyboardType.Password
+                                ),
+                                colors = operatorFieldColors(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .semantics { password() }
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                val allMatch = verifyIndices.isNotEmpty() && verifyIndices.mapIndexed { slot, idx ->
+                                    val expected = revealedWords.getOrNull(idx).orEmpty()
+                                    val actual = when (slot) {
+                                        0 -> spotInput1
+                                        1 -> spotInput2
+                                        else -> spotInput3
+                                    }
+                                    expected.isNotEmpty() && actual.trim().equals(expected, ignoreCase = true)
+                                }.all { it }
+                                if (allMatch) {
+                                    isVerifyingBackupStep = false
+                                    spotInput1 = ""
+                                    spotInput2 = ""
+                                    spotInput3 = ""
+                                    onMarkVerified()
+                                    Toast.makeText(context, "${role.title} backup verified", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    statusErr = "One or more verification words ($labelsText) did not match your written backup."
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MintlayerGreen,
+                                contentColor = OnAccentPrimary
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("MARK BACKUP VERIFIED", fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                        }
+                    }
                 } else {
                     Column(
                         modifier = Modifier
@@ -2325,7 +3136,7 @@ internal fun PoolOperatorKeysAndPhraseDialog(
                                 fontWeight = FontWeight.Black,
                                 fontSize = 10.sp
                             )
-                            TextButton(onClick = { revealedPhrase = null; spotInput = "" }) {
+                            TextButton(onClick = { clearRevealedSecrets() }) {
                                 Icon(Icons.Default.VisibilityOff, contentDescription = null, tint = TextMuted, modifier = Modifier.size(14.dp))
                                 Spacer(Modifier.width(3.dp))
                                 Text("Hide", color = TextMuted, fontSize = 11.sp)
@@ -2373,20 +3184,10 @@ internal fun PoolOperatorKeysAndPhraseDialog(
                         OutlinedButton(
                             enabled = revealedWords.size >= 12,
                             onClick = {
-                                val phraseToCopy = revealedPhrase.orEmpty()
-                                val copied = copySensitiveToClipboardSafe(
-                                    context = context,
-                                    label = "${role.title} Recovery Phrase",
-                                    secret = phraseToCopy,
-                                    autoClearMs = DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS
-                                )
-                                if (copied) {
-                                    revealedSeedCopied = true
-                                    Toast.makeText(
-                                        context,
-                                        "Seed phrase copied (marked sensitive · auto-clears in 45s)",
-                                        Toast.LENGTH_LONG
-                                    ).show()
+                                if (role == PoolOperatorWalletRole.COLD_DECOMMISSION) {
+                                    showColdCopyWarningConfirm = true
+                                } else {
+                                    performRevealedSeedCopy()
                                 }
                             },
                             border = BorderStroke(
@@ -2415,37 +3216,136 @@ internal fun PoolOperatorKeysAndPhraseDialog(
                         }
                     }
 
+                    if (profile.hasPassphrase || !revealedPassphrase.isNullOrEmpty()) {
+                        val actualPass = revealedPassphrase.orEmpty()
+                        val revealedHazards = remember(actualPass) { PassphraseInputPolicy.detectHazards(actualPass) }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(ObsidianBackground)
+                                .border(1.dp, WhaleGold.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                                .padding(8.dp)
+                                .testTag("pool_operator_revealed_passphrase_section"),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (actualPass.isNotEmpty()) {
+                                        "BIP-39 PASSPHRASE (${actualPass.length} CHARS)"
+                                    } else {
+                                        "BIP-39 PASSPHRASE SET"
+                                    },
+                                    color = WhaleGold,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 10.5.sp
+                                )
+                                if (actualPass.isNotEmpty()) {
+                                    TextButton(
+                                        onClick = { showRevealedPassphrase = !showRevealedPassphrase },
+                                        modifier = Modifier.testTag("pool_operator_toggle_passphrase_btn")
+                                    ) {
+                                        Text(
+                                            text = if (showRevealedPassphrase) "Hide" else "Reveal",
+                                            color = WhaleGold,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            }
+                            if (actualPass.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(SurfaceElevated)
+                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = if (showRevealedPassphrase) actualPass else "•".repeat(actualPass.length.coerceIn(8, 24)),
+                                        color = TextPrimary,
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier
+                                            .then(if (showRevealedPassphrase) Modifier.semantics { password() } else Modifier)
+                                            .testTag("pool_operator_revealed_passphrase_value")
+                                    )
+                                }
+                                if (showRevealedPassphrase && revealedHazards.isNotEmpty()) {
+                                    Text(
+                                        text = revealedHazards.joinToString("\n"),
+                                        color = WhaleGold,
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 14.sp
+                                    )
+                                }
+                                OutlinedTextField(
+                                    value = verifyPassphraseInput,
+                                    onValueChange = { raw ->
+                                        verifyPassphraseInput = PassphraseInputPolicy.sanitizeInput(raw).value
+                                    },
+                                    label = { Text("Verify passphrase backup (optional)") },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    keyboardOptions = KeyboardOptions(
+                                        autoCorrectEnabled = false,
+                                        keyboardType = KeyboardType.Password
+                                    ),
+                                    colors = operatorFieldColors(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .semantics { password() }
+                                        .testTag("pool_operator_verify_passphrase_input")
+                                )
+                                if (verifyPassphraseInput.isNotEmpty()) {
+                                    val matches = verifyPassphraseInput == actualPass
+                                    Text(
+                                        text = if (matches) "✓ Passphrase matches vault" else "✗ Passphrase does not match",
+                                        color = if (matches) MintlayerGreen else FieryRed,
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.testTag("pool_operator_verify_passphrase_result")
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = "This vault is protected by a BIP-39 passphrase. Ensure your exact passphrase is backed up offline.",
+                                    color = TextSecondary,
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.5.sp
+                                )
+                            }
+                        }
+                    }
+
                     if (!profile.backupVerified && revealedWords.isNotEmpty()) {
-                        OutlinedTextField(
-                            value = spotInput,
-                            onValueChange = { spotInput = it },
-                            label = { Text("Enter Word #${checkIdx + 1} to Verify Backup") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(
-                                autoCorrectEnabled = false,
-                                keyboardType = KeyboardType.Password
-                            ),
-                            colors = operatorFieldColors(),
-                            modifier = Modifier.fillMaxWidth()
-                        )
                         Button(
                             onClick = {
-                                if (spotInput.trim().equals(revealedWords[checkIdx], ignoreCase = true)) {
-                                    onMarkVerified()
-                                    Toast.makeText(context, "${role.title} backup verified", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    statusErr = "Word #${checkIdx + 1} did not match. Check your written backup."
-                                }
+                                spotInput1 = ""
+                                spotInput2 = ""
+                                spotInput3 = ""
+                                statusErr = null
+                                isVerifyingBackupStep = true
                             },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MintlayerGreen,
                                 contentColor = OnAccentPrimary
                             ),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("pool_operator_start_verify_backup_btn")
                         ) {
                             Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("MARK BACKUP VERIFIED", fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                            Text("HIDE WORDS & VERIFY BACKUP", fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
                         }
                     }
                 }
@@ -2480,7 +3380,11 @@ internal fun PoolOperatorKeysAndPhraseDialog(
                                 enabled = !anyAuthBusy,
                                 onClick = {
                                     if (anyAuthBusy) return@Button
+                                    // F-7: Clear revealed secrets BEFORE launching Hardware Upgrade prompt.
+                                    clearRevealedSecrets()
                                     isUpgradingHw = true
+                                    pendingClearIfAuthFails = false
+                                    screenOffDuringAuth = false
                                     hwUpgradeStatus = null
                                     InAppAuthPromptGuard.authenticateForVaultEncryptGuarded(
                                         context = context,
@@ -2496,6 +3400,7 @@ internal fun PoolOperatorKeysAndPhraseDialog(
                                             }
                                             onUpgradeToHardwareAuth(unlockedEncryptCipher) { res ->
                                                 isUpgradingHw = false
+                                                pendingClearIfAuthFails = false
                                                 res.onSuccess { msg ->
                                                     hwUpgradedLocally = true
                                                     hwUpgradeStatus = msg
@@ -2506,6 +3411,8 @@ internal fun PoolOperatorKeysAndPhraseDialog(
                                         },
                                         onError = { err ->
                                             isUpgradingHw = false
+                                            pendingClearIfAuthFails = false
+                                            screenOffDuringAuth = false
                                             hwUpgradeStatus = err
                                         }
                                     )
@@ -2542,6 +3449,8 @@ internal fun PoolOperatorKeysAndPhraseDialog(
                 OutlinedButton(
                     enabled = !anyAuthBusy,
                     onClick = {
+                        // F-7: Clear revealed secrets BEFORE opening Wipe confirmation dialog.
+                        clearRevealedSecrets()
                         wipeErr = null
                         confirmRemove = true
                     },
@@ -2559,13 +3468,13 @@ internal fun PoolOperatorKeysAndPhraseDialog(
                     Text(text = err, color = FieryRed, fontSize = 12.sp)
                 }
             }
+            }
         },
         confirmButton = {
             TextButton(
-                enabled = !isRevealing && !isWiping,
+                enabled = !anyAuthBusy,
                 onClick = {
-                    revealedPhrase = null
-                    spotInput = ""
+                    clearRevealedSecrets()
                     onDismiss()
                 }
             ) {
@@ -2574,8 +3483,27 @@ internal fun PoolOperatorKeysAndPhraseDialog(
         }
     )
 
+    if (showColdCopyWarningConfirm) {
+        SimpleConfirmDialog(
+            title = "COPY COLD DECOMMISSION SEED?",
+            body = "Copying your Cold Decommission recovery phrase (protecting 40,000+ ML pool pledges) to the Android clipboard exposes it to keyboard history, clipboard sync, and foreground apps on Android 11–12. Writing it directly on paper or metal is strongly recommended.\n\nIf you proceed, the clip is marked sensitive (Android 13+) and scheduled to auto-clear in 45 seconds.",
+            confirmLabel = "I Understand — Copy Seed",
+            accentColor = FieryRed,
+            confirmContentColor = TextPrimary,
+            confirmTestTag = "cold_decomm_keys_confirm_copy_seed_btn",
+            onConfirm = {
+                showColdCopyWarningConfirm = false
+                performRevealedSeedCopy()
+            },
+            onDismiss = { showColdCopyWarningConfirm = false }
+        )
+    }
+
     if (confirmRemove) {
         val riskBanner = buildList {
+            if (profile.hasPassphrase) {
+                add("PASSPHRASE-PROTECTED VAULT: Restoring this ${role.title} requires BOTH its recovery words AND exact BIP-39 passphrase.")
+            }
             if (!profile.backupVerified) {
                 add("Backup has NOT been verified for this ${role.title}.")
             }
@@ -2583,12 +3511,22 @@ internal fun PoolOperatorKeysAndPhraseDialog(
                 add("This Cold Decommission Vault currently holds spendable or locked ML funds!")
             }
         }.takeIf { it.isNotEmpty() }?.joinToString(" ")
+        val backupDescription = if (profile.hasPassphrase) {
+            "your written recovery phrase AND exact BIP-39 passphrase"
+        } else {
+            "your written recovery phrase"
+        }
+        val ackLabel = if (profile.hasPassphrase) {
+            "I have written down and verified BOTH my ${role.title} recovery phrase AND exact BIP-39 passphrase offline."
+        } else {
+            "I have written down and verified my ${role.title} recovery phrase offline."
+        }
 
         DestructiveTypedConfirmDialog(
             title = "WIPE ${role.title.uppercase(Locale.US)}?",
-            warningBody = "Permanently remove your isolated ${role.title} private keys from this device's hardware Keystore? Without your written recovery phrase, any 40,000+ ML pool pledge returned to this vault CANNOT be recovered. Your Main Wallet remains untouched.",
+            warningBody = "Permanently remove your isolated ${role.title} private keys from this device's hardware Keystore? Without $backupDescription, any 40,000+ ML pool pledge returned to this vault CANNOT be recovered. Your Main Wallet remains untouched.",
             extraRiskBanner = riskBanner,
-            acknowledgeCheckboxText = "I have written down and verified my ${role.title} recovery phrase offline.",
+            acknowledgeCheckboxText = ackLabel,
             requiredKeyword = "WIPE",
             confirmButtonLabel = "HOLD TO WIPE VAULT",
             holdDurationMs = AccidentalTapGuardDefaults.CRITICAL_HOLD_DURATION_MS,
@@ -2599,7 +3537,10 @@ internal fun PoolOperatorKeysAndPhraseDialog(
             checkboxTestTag = "pool_operator_wipe_checkbox",
             onConfirm = {
                 if (isWiping) return@DestructiveTypedConfirmDialog
+                clearRevealedSecrets()
                 isWiping = true
+                pendingClearIfAuthFails = false
+                screenOffDuringAuth = false
                 wipeErr = null
                 InAppAuthPromptGuard.authenticateGuarded(
                     context = context,
@@ -2607,14 +3548,22 @@ internal fun PoolOperatorKeysAndPhraseDialog(
                     subtitle = "Authenticate to permanently wipe this isolated role vault",
                     onSuccess = {
                         isWiping = false
+                        pendingClearIfAuthFails = false
+                        screenOffDuringAuth = false
                         confirmRemove = false
-                        revealedPhrase = null
-                        spotInput = ""
+                        clearRevealedSecrets()
                         onWipeWallet()
                     },
                     onError = { err ->
                         isWiping = false
-                        wipeErr = err
+                        if (screenOffDuringAuth || pendingClearIfAuthFails) {
+                            screenOffDuringAuth = false
+                            pendingClearIfAuthFails = false
+                            confirmRemove = false
+                            wipeErr = null
+                        } else {
+                            wipeErr = err
+                        }
                     }
                 )
             },

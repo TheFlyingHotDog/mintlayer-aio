@@ -5,7 +5,6 @@ import fr.acinq.bitcoin.ByteVector
 import fr.acinq.bitcoin.Chain
 import fr.acinq.bitcoin.DeterministicWallet
 import fr.acinq.bitcoin.KeyPath
-import fr.acinq.bitcoin.MnemonicCode
 import fr.acinq.bitcoin.OP_CHECKSEQUENCEVERIFY
 import fr.acinq.bitcoin.OP_CHECKSIG
 import fr.acinq.bitcoin.OP_DROP
@@ -33,6 +32,9 @@ import fr.acinq.bitcoin.byteVector
 import fr.acinq.bitcoin.byteVector32
 import fr.acinq.bitcoin.utils.Either
 import java.security.MessageDigest
+import java.text.Normalizer
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * Mojito-aligned Bitcoin HD account derivation standards (single BIP-39 seed):
@@ -115,14 +117,86 @@ object BitcoinCryptoEngine {
 
     const val MAX_BTC_SATS = 2_100_000_000_000_000L
     const val RBF_SEQUENCE = 0xFFFFFFFDL
+    private const val BIP39_PBKDF2_ITERATIONS = 2048
+    private const val BIP39_SEED_BYTES = 64
+    private const val HMAC_SHA512_ALGORITHM = "HmacSHA512"
     private val MAINNET_HASH = Chain.Mainnet.chainHash
     private val HEX_64_REGEX = Regex("^[0-9a-f]{64}$")
+
+    /**
+     * Pure-Kotlin, zeroizable BIP-39 PBKDF2-HMAC-SHA512 seed derivation backed by JCA
+     * `Mac.getInstance("HmacSHA512")`:
+     *  - Applies Unicode NFKD normalization to both mnemonic and passphrase (exact BIP-39 /
+     *    Mintlayer Rust `bip39::Mnemonic::to_seed` / Mojito parity).
+     *  - Supports full UTF-8 / non-ASCII passphrases (accented letters, currency symbols, CJK,
+     *    smart apostrophes, emoji) without `bitcoin-kmp`'s ASCII-only crash.
+     *  - Preserves passphrase whitespace verbatim (never trims or collapses passphrase spaces).
+     *  - Zeroes password, salt, block, and intermediate HMAC buffers in `finally`.
+     */
+    internal fun bip39MnemonicToSeed(
+        mnemonic: String,
+        passphrase: String? = null
+    ): ByteArray {
+        val normalizedMnemonic = Normalizer.normalize(
+            Bip39MnemonicEngine.normalizePhrase(mnemonic),
+            Normalizer.Form.NFKD
+        )
+        require(normalizedMnemonic.isNotEmpty()) { "BIP-39 mnemonic must not be empty." }
+        val normalizedPassphrase = Normalizer.normalize(
+            passphrase?.takeIf { it.isNotEmpty() }.orEmpty(),
+            Normalizer.Form.NFKD
+        )
+        val passwordBytes = normalizedMnemonic.toByteArray(Charsets.UTF_8)
+        val saltPrefixBytes = "mnemonic".toByteArray(Charsets.UTF_8)
+        val passBytes = normalizedPassphrase.toByteArray(Charsets.UTF_8)
+        val saltBlock = ByteArray(saltPrefixBytes.size + passBytes.size + 4)
+        val u = ByteArray(BIP39_SEED_BYTES)
+        val acc = ByteArray(BIP39_SEED_BYTES)
+        var succeeded = false
+        try {
+            System.arraycopy(saltPrefixBytes, 0, saltBlock, 0, saltPrefixBytes.size)
+            if (passBytes.isNotEmpty()) {
+                System.arraycopy(passBytes, 0, saltBlock, saltPrefixBytes.size, passBytes.size)
+            }
+            // PBKDF2 block index INT(1) big-endian (dkLen = 64 == hLen = 64, single block)
+            saltBlock[saltBlock.size - 4] = 0
+            saltBlock[saltBlock.size - 3] = 0
+            saltBlock[saltBlock.size - 2] = 0
+            saltBlock[saltBlock.size - 1] = 1
+
+            val mac = Mac.getInstance(HMAC_SHA512_ALGORITHM)
+            val keySpec = SecretKeySpec(passwordBytes, HMAC_SHA512_ALGORITHM)
+            mac.init(keySpec)
+
+            mac.update(saltBlock)
+            mac.doFinal(u, 0)
+            System.arraycopy(u, 0, acc, 0, BIP39_SEED_BYTES)
+            for (iter in 2..BIP39_PBKDF2_ITERATIONS) {
+                mac.update(u)
+                mac.doFinal(u, 0)
+                for (j in 0 until BIP39_SEED_BYTES) {
+                    acc[j] = (acc[j].toInt() xor u[j].toInt()).toByte()
+                }
+            }
+            succeeded = true
+            return acc
+        } finally {
+            passwordBytes.fill(0)
+            saltPrefixBytes.fill(0)
+            passBytes.fill(0)
+            saltBlock.fill(0)
+            u.fill(0)
+            if (!succeeded) {
+                acc.fill(0)
+            }
+        }
+    }
 
     fun deriveMainnetAccounts(
         mnemonic: String,
         passphrase: String? = null
     ): DerivedBitcoinAccountMaterial {
-        val seed = MnemonicCode.toSeed(mnemonic.trim(), passphrase?.takeIf { it.isNotEmpty() }.orEmpty())
+        val seed = bip39MnemonicToSeed(mnemonic, passphrase)
         try {
             val master = DeterministicWallet.generate(seed)
             val segwitAccount = master.derivePrivateKey(BitcoinAddressType.NATIVE_SEGWIT_BIP84.accountPath)
@@ -319,7 +393,7 @@ object BitcoinCryptoEngine {
         }
         val feeSats = Math.subtractExact(totalIn, totalOut)
 
-        val seed = MnemonicCode.toSeed(mnemonic.trim(), passphrase?.takeIf { it.isNotEmpty() }.orEmpty())
+        val seed = bip39MnemonicToSeed(mnemonic, passphrase)
         try {
             val master = DeterministicWallet.generate(seed)
             val segwitAcct = master.derivePrivateKey(BitcoinAddressType.NATIVE_SEGWIT_BIP84.accountPath)
@@ -703,7 +777,7 @@ object BitcoinCryptoEngine {
                 "Secret preimage hash does not match the HTLC witness script hash lock."
             }
 
-            val seed = MnemonicCode.toSeed(mnemonic.trim(), passphrase?.takeIf { it.isNotEmpty() }.orEmpty())
+            val seed = bip39MnemonicToSeed(mnemonic, passphrase)
             try {
                 val master = DeterministicWallet.generate(seed)
                 val segwitAcct = master.derivePrivateKey(BitcoinAddressType.NATIVE_SEGWIT_BIP84.accountPath)
@@ -798,7 +872,7 @@ object BitcoinCryptoEngine {
             "Refund nSequence ($refundCsvBlocks blocks) is smaller than the HTLC script CSV timelock (${parsedHtlc.refundCsvBlocks} blocks)."
         }
 
-        val seed = MnemonicCode.toSeed(mnemonic.trim(), passphrase?.takeIf { it.isNotEmpty() }.orEmpty())
+        val seed = bip39MnemonicToSeed(mnemonic, passphrase)
         try {
             val master = DeterministicWallet.generate(seed)
             val segwitAcct = master.derivePrivateKey(BitcoinAddressType.NATIVE_SEGWIT_BIP84.accountPath)

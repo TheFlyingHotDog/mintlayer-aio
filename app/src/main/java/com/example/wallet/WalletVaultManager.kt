@@ -1,8 +1,8 @@
 package com.example.wallet
 
 import android.content.Context
-import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.security.keystore.UserNotAuthenticatedException
 import android.util.Base64
@@ -54,8 +54,17 @@ data class PoolPayoutsDestinationUiState(
     val isSyncing: Boolean = false,
     val statusMessage: String? = null,
     val hasLegacyIsolatedPayoutsVault: Boolean = false,
-    val legacyIsolatedPayoutsAddress: String? = null
+    val legacyIsolatedPayoutsAddress: String? = null,
+    val legacyIsolatedPayoutsHasPassphrase: Boolean = false
 )
+
+data class RevealedVaultSecret(
+    val mnemonic: String,
+    val passphrase: String?
+) {
+    override fun toString(): String =
+        "RevealedVaultSecret(mnemonic=<REDACTED>, hasPassphrase=${!passphrase.isNullOrEmpty()})"
+}
 
 data class NonCustodialVaultProfile(
     val walletName: String,
@@ -131,7 +140,10 @@ class WalletVaultManager internal constructor(
     private val prefsName: String = PREFS_NAME,
     private val btcAccountDeriver: (mnemonic: String, passphrase: String?) -> DerivedBitcoinAccountMaterial =
         BitcoinCryptoEngine::deriveMainnetAccounts,
-    private val keyProvider: VaultKeyProvider?
+    private val keyProvider: VaultKeyProvider?,
+    private val encryptCipherInitializer: (SecretKey) -> Cipher = { key ->
+        Cipher.getInstance(AES_GCM_TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, key) }
+    }
 ) {
     constructor(
         context: Context,
@@ -216,6 +228,7 @@ class WalletVaultManager internal constructor(
             currentActive
         }
         persistAllStoredAccounts(remaining, nextActiveId, synchronousCommit = true)
+        cleanupOrphanedLegacyKeyAliasLocked(remaining)
         remaining.firstOrNull { it.profile.accountId == nextActiveId }?.profile
     }
 
@@ -349,7 +362,13 @@ class WalletVaultManager internal constructor(
         }
         val cleanMnemonic = validation.normalizedPhrase
         val cleanPass = passphrase?.takeIf { it.isNotEmpty() }.orEmpty()
-        val existingAccounts = if (replaceExistingVault) emptyList() else loadAllStoredAccounts()
+        if (cleanPass.indexOf('\u0000') >= 0) {
+            return Result.failure(
+                IllegalArgumentException("BIP-39 passphrase cannot contain null control characters.")
+            )
+        }
+        val storedAccountsBefore = loadAllStoredAccounts()
+        val existingAccounts = if (replaceExistingVault) emptyList() else storedAccountsBefore
         val defaultName = if (existingAccounts.isEmpty()) {
             "Main Account"
         } else {
@@ -379,12 +398,17 @@ class WalletVaultManager internal constructor(
                 val matchingExisting = existingAccounts.firstOrNull {
                     it.profile.accountPubKeyHex.equals(xpubHex, ignoreCase = true)
                 }
+                val priorHardwareProtected = if (replaceExistingVault) {
+                    storedAccountsBefore.firstOrNull { it.hardwareAuthBound }
+                } else {
+                    matchingExisting?.takeIf { it.hardwareAuthBound }
+                }
                 if (!allowHardwareAuthDowngrade &&
-                    matchingExisting?.hardwareAuthBound == true &&
+                    priorHardwareProtected != null &&
                     !effectiveRequireHardwareAuth
                 ) {
                     throw SecurityException(
-                        "Refusing to downgrade hardware-authenticated wallet account '${matchingExisting.profile.walletName}' to software-accessible storage. Re-authenticate with hardware biometrics to update this vault."
+                        "Refusing to downgrade hardware-authenticated wallet account '${priorHardwareProtected.profile.walletName}' to software-accessible storage. Re-authenticate with hardware biometrics to update this vault."
                     )
                 }
                 val resolvedAccountId = when {
@@ -462,6 +486,7 @@ class WalletVaultManager internal constructor(
                     previousActiveId
                 }
                 persistAllStoredAccounts(nextAccounts, targetActiveId, synchronousCommit = true)
+                cleanupOrphanedLegacyKeyAliasLocked(nextAccounts)
                 newProfile
             } finally {
                 derived.wipePrivateMaterial()
@@ -557,7 +582,14 @@ class WalletVaultManager internal constructor(
             val iv = Base64.decode(active.ivB64, Base64.NO_WRAP)
             val key = getExistingSecretKey(active.keyAlias)
             val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            try {
+                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            } catch (err: KeyPermanentlyInvalidatedException) {
+                throw SecurityException(
+                    "Your hardware-protected Keystore key was permanently invalidated after an Android lock-screen reset. Wipe the local vault and re-import from your offline recovery phrase backup.",
+                    err
+                )
+            }
             PreparedVaultDecryptCipher(
                 accountId = active.profile.accountId,
                 keyAlias = active.keyAlias,
@@ -571,13 +603,31 @@ class WalletVaultManager internal constructor(
      * Initializes an AES-256-GCM encryption [Cipher] backed by this vault's dedicated
      * user-authentication-required hardware Keystore key (`${keyStoreAlias}_auth_v2`), ready to
      * wrap in `BiometricPrompt.CryptoObject(cipher)` before creating or migrating a vault.
+     *
+     * If Android permanently invalidated the alias (e.g., after a screen-lock reset) AND zero
+     * stored accounts reference `authBoundKeyAlias`, deletes the stale alias and regenerates a
+     * fresh hardware-bound key cleanly. If any stored account still references it, fails closed
+     * with explicit offline-backup recovery guidance.
      */
     fun prepareEncryptCipherForHardwareAuth(): Result<Cipher> = synchronized(vaultLock) {
         runCatching {
             val key = getOrCreateSecretKey(alias = authBoundKeyAlias, requireUserAuth = true)
-            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, key)
-            cipher
+            try {
+                encryptCipherInitializer(key)
+            } catch (err: KeyPermanentlyInvalidatedException) {
+                val accountsReferencingAuthKey = loadAllStoredAccounts().any {
+                    it.keyAlias == authBoundKeyAlias
+                }
+                if (accountsReferencingAuthKey) {
+                    throw SecurityException(
+                        "Your hardware-protected Keystore key was permanently invalidated after an Android lock-screen reset. Existing encrypted vault accounts cannot be unlocked on this device — wipe the local vault and re-import from your offline recovery phrase backup.",
+                        err
+                    )
+                }
+                deleteKeystoreAliasLocked(authBoundKeyAlias)
+                val regeneratedKey = getOrCreateSecretKey(alias = authBoundKeyAlias, requireUserAuth = true)
+                encryptCipherInitializer(regeneratedKey)
+            }
         }
     }
 
@@ -633,6 +683,7 @@ class WalletVaultManager internal constructor(
                 ?.takeIf { it.isNotBlank() }
                 ?: active.profile.accountId
             persistAllStoredAccounts(all, preservedActiveId, synchronousCommit = true)
+            cleanupOrphanedLegacyKeyAliasLocked(all)
             upgraded.profile
         }
     }
@@ -743,20 +794,27 @@ class WalletVaultManager internal constructor(
             }
         }
         prefs.edit().clear().commit()
+        aliasesToDelete.forEach { alias -> deleteKeystoreAliasLocked(alias) }
+    }
+
+    private fun deleteKeystoreAliasLocked(alias: String) {
+        if (alias.isBlank()) return
         val injected = keyProvider
         if (injected != null) {
-            aliasesToDelete.forEach { alias -> runCatching { injected.deleteKey(alias) } }
+            runCatching { injected.deleteKey(alias) }
             return
         }
         runCatching {
             val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-            aliasesToDelete.forEach { alias ->
-                runCatching {
-                    if (ks.containsAlias(alias)) {
-                        ks.deleteEntry(alias)
-                    }
-                }
+            if (ks.containsAlias(alias)) {
+                ks.deleteEntry(alias)
             }
+        }
+    }
+
+    private fun cleanupOrphanedLegacyKeyAliasLocked(accounts: List<StoredVaultAccount>) {
+        if (accounts.isNotEmpty() && accounts.none { it.keyAlias == keyStoreAlias }) {
+            deleteKeystoreAliasLocked(keyStoreAlias)
         }
     }
 
@@ -940,24 +998,17 @@ class WalletVaultManager internal constructor(
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256)
             .setRandomizedEncryptionRequired(true)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            builder.setUnlockedDeviceRequired(true)
-            if (preferStrongBox) {
-                builder.setIsStrongBoxBacked(true)
-            }
+            .setUnlockedDeviceRequired(true)
+        if (preferStrongBox) {
+            builder.setIsStrongBoxBacked(true)
         }
         if (requireUserAuth) {
             builder.setUserAuthenticationRequired(true)
             builder.setInvalidatedByBiometricEnrollment(false)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                builder.setUserAuthenticationParameters(
-                    0,
-                    KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                builder.setUserAuthenticationValidityDurationSeconds(-1)
-            }
+            builder.setUserAuthenticationParameters(
+                0,
+                KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL
+            )
         }
         return builder.build()
     }
@@ -992,12 +1043,8 @@ class WalletVaultManager internal constructor(
             val existing = ks.getKey(alias, null) as? SecretKey
             if (existing != null) return existing
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                runCatching { generateKeystoreAesKey(alias = alias, preferStrongBox = true, requireUserAuth = requireUserAuth) }
-                    .getOrElse { generateKeystoreAesKey(alias = alias, preferStrongBox = false, requireUserAuth = requireUserAuth) }
-            } else {
-                generateKeystoreAesKey(alias = alias, preferStrongBox = false, requireUserAuth = requireUserAuth)
-            }
+            runCatching { generateKeystoreAesKey(alias = alias, preferStrongBox = true, requireUserAuth = requireUserAuth) }
+                .getOrElse { generateKeystoreAesKey(alias = alias, preferStrongBox = false, requireUserAuth = requireUserAuth) }
         }
         return ksResult.getOrNull() ?: throw SecurityException(
             "Hardware-backed Android Keystore is unavailable; refusing to downgrade wallet encryption.",

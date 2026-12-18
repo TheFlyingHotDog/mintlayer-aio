@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -38,6 +39,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,9 +52,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import com.example.ui.components.AccidentalTapGuardDefaults
 import com.example.ui.components.DestructiveTypedConfirmDialog
 import com.example.ui.components.InAppAuthPromptGuard
+import com.example.ui.components.SecretScreenLifecycleEffect
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
@@ -87,9 +91,52 @@ fun WalletAccountSwitcherDialog(
     var confirmingRemove by remember { mutableStateOf<NonCustodialVaultProfile?>(null) }
     var removeAuthError by remember { mutableStateOf<String?>(null) }
     var isRemoving by remember { mutableStateOf(false) }
+    var pendingClearIfAuthFails by remember { mutableStateOf(false) }
+    var screenOffDuringAuth by remember { mutableStateOf(false) }
+
+    fun clearModalStates() {
+        confirmingRemove = null
+        renamingAccount = null
+        renameInput = ""
+        removeAuthError = null
+    }
+
+    LaunchedEffect(isRemoving, screenOffDuringAuth) {
+        if (!isRemoving && screenOffDuringAuth) {
+            screenOffDuringAuth = false
+            pendingClearIfAuthFails = false
+            clearModalStates()
+        }
+    }
+
+    SecretScreenLifecycleEffect(
+        onPause = {
+            if (!isRemoving && !InAppAuthPromptGuard.isPromptActive()) {
+                clearModalStates()
+            }
+        },
+        onStop = {
+            if (isRemoving || InAppAuthPromptGuard.isPromptActive()) {
+                pendingClearIfAuthFails = true
+            } else {
+                clearModalStates()
+            }
+        },
+        onScreenOff = {
+            if (isRemoving || InAppAuthPromptGuard.isPromptActive()) {
+                screenOffDuringAuth = true
+            } else {
+                clearModalStates()
+            }
+        }
+    )
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isRemoving) onDismiss() },
+        properties = DialogProperties(
+            dismissOnBackPress = !isRemoving,
+            dismissOnClickOutside = !isRemoving
+        ),
         containerColor = SurfaceDark,
         title = {
             Row(
@@ -139,7 +186,7 @@ fun WalletAccountSwitcherDialog(
                                 if (isActive) MintlayerGreen else BorderSubtle,
                                 RoundedCornerShape(10.dp)
                             )
-                            .clickable {
+                            .clickable(enabled = !isRemoving) {
                                 if (!isActive) {
                                     onSelectAccount(account.accountId)
                                 }
@@ -181,6 +228,7 @@ fun WalletAccountSwitcherDialog(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 IconButton(
+                                    enabled = !isRemoving,
                                     onClick = {
                                         renamingAccount = account
                                         renameInput = account.walletName
@@ -198,6 +246,7 @@ fun WalletAccountSwitcherDialog(
                                 }
                                 if (accounts.size > 1) {
                                     IconButton(
+                                        enabled = !isRemoving,
                                         onClick = {
                                             removeAuthError = null
                                             confirmingRemove = account
@@ -217,6 +266,27 @@ fun WalletAccountSwitcherDialog(
                             }
                         }
 
+                        if (account.hasPassphrase) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.testTag("account_passphrase_badge_${account.accountId}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = null,
+                                    tint = WhaleGold,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = "PASSPHRASE PROTECTED",
+                                    color = WhaleGold,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
                         val shortMl = account.primaryReceiveAddress.let {
                             if (it.length > 22) "${it.take(12)}…${it.takeLast(6)}" else it
                         }
@@ -247,6 +317,7 @@ fun WalletAccountSwitcherDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
+                        enabled = !isRemoving,
                         onClick = {
                             onDismiss()
                             onCreateNewAccount()
@@ -270,6 +341,7 @@ fun WalletAccountSwitcherDialog(
                         )
                     }
                     OutlinedButton(
+                        enabled = !isRemoving,
                         onClick = {
                             onDismiss()
                             onImportAccount()
@@ -294,7 +366,10 @@ fun WalletAccountSwitcherDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                enabled = !isRemoving,
+                onClick = { if (!isRemoving) onDismiss() }
+            ) {
                 Text("Close", color = TextSecondary, fontWeight = FontWeight.Bold)
             }
         }
@@ -357,15 +432,29 @@ fun WalletAccountSwitcherDialog(
 
     if (confirmingRemove != null) {
         val target = confirmingRemove!!
+        val removeRiskBanner = buildList {
+            if (target.hasPassphrase) {
+                add("PASSPHRASE-PROTECTED ACCOUNT: \"${target.walletName}\" uses a BIP-39 passphrase. Restoring it requires BOTH its recovery phrase AND exact passphrase.")
+            }
+            if (!target.backupVerified) {
+                add("WARNING: Backup has NOT been verified for \"${target.walletName}\". Removing it without an offline seed backup risks permanent loss of funds.")
+            }
+        }.takeIf { it.isNotEmpty() }?.joinToString(" ")
+        val backupDescription = if (target.hasPassphrase) {
+            "its recovery phrase AND exact BIP-39 passphrase"
+        } else {
+            "its recovery phrase"
+        }
+        val ackLabel = if (target.hasPassphrase) {
+            "I have written down BOTH the recovery phrase AND the exact BIP-39 passphrase for \"${target.walletName}\" offline."
+        } else {
+            "I have written down the recovery phrase for \"${target.walletName}\" offline."
+        }
         DestructiveTypedConfirmDialog(
             title = "REMOVE WALLET ACCOUNT?",
-            warningBody = "Remove \"${target.walletName}\" from this device's encrypted vault? If you have not written down its recovery phrase offline, its funds cannot be recovered. Your other ${accounts.size - 1} account(s) will remain untouched.",
-            extraRiskBanner = if (!target.backupVerified) {
-                "WARNING: Backup has NOT been verified for \"${target.walletName}\". Removing it without an offline seed backup risks permanent loss of funds."
-            } else {
-                null
-            },
-            acknowledgeCheckboxText = "I have written down the recovery phrase for \"${target.walletName}\" offline.",
+            warningBody = "Remove \"${target.walletName}\" from this device's encrypted vault? If you have not written down $backupDescription offline, its funds cannot be recovered. Your other ${accounts.size - 1} account(s) will remain untouched.",
+            extraRiskBanner = removeRiskBanner,
+            acknowledgeCheckboxText = ackLabel,
             requiredKeyword = "REMOVE",
             confirmButtonLabel = "HOLD TO REMOVE ACCOUNT",
             holdDurationMs = AccidentalTapGuardDefaults.CRITICAL_HOLD_DURATION_MS,
@@ -377,6 +466,8 @@ fun WalletAccountSwitcherDialog(
             onConfirm = {
                 if (isRemoving) return@DestructiveTypedConfirmDialog
                 isRemoving = true
+                pendingClearIfAuthFails = false
+                screenOffDuringAuth = false
                 removeAuthError = null
                 InAppAuthPromptGuard.authenticateGuarded(
                     context = context,
@@ -384,12 +475,20 @@ fun WalletAccountSwitcherDialog(
                     subtitle = "Confirm identity to remove \"${target.walletName}\" from this device",
                     onSuccess = {
                         isRemoving = false
+                        pendingClearIfAuthFails = false
+                        screenOffDuringAuth = false
                         onRemoveAccount(target.accountId)
                         confirmingRemove = null
                     },
                     onError = { err ->
                         isRemoving = false
-                        removeAuthError = err
+                        if (screenOffDuringAuth || pendingClearIfAuthFails) {
+                            screenOffDuringAuth = false
+                            pendingClearIfAuthFails = false
+                            clearModalStates()
+                        } else {
+                            removeAuthError = err
+                        }
                     }
                 )
             },

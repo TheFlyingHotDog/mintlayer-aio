@@ -53,6 +53,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.password
+import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -135,15 +139,29 @@ fun TradeDexHtlcBridgeCard(
         localSelectedTab = clean
         onExternalSelectTab?.invoke(clean)
     }
+    val lifecycleOwner = LocalLifecycleOwner.current
     var revealedSecretIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isAuthenticatingSecret by remember { mutableStateOf(false) }
+    var screenOffDuringAuth by remember { mutableStateOf(false) }
     var pendingCopySecretSwap by remember { mutableStateOf<PersistedHtlcSwapRecord?>(null) }
     var pendingDismissSwap by remember { mutableStateOf<PersistedHtlcSwapRecord?>(null) }
-    ClearSecretsOnBackgroundEffect {
-        if (!InAppAuthPromptGuard.isPromptActive()) {
+    SecretScreenLifecycleEffect(
+        onPause = {
             revealedSecretIds = emptySet()
+            pendingCopySecretSwap = null
+        },
+        onStop = {
+            revealedSecretIds = emptySet()
+            pendingCopySecretSwap = null
+        },
+        onScreenOff = {
+            revealedSecretIds = emptySet()
+            pendingCopySecretSwap = null
+            if (isAuthenticatingSecret || InAppAuthPromptGuard.isPromptActive()) {
+                screenOffDuringAuth = true
+            }
         }
-    }
+    )
 
     val ownOrders = snapshot?.dexLockedOrders.orEmpty()
     val htlcs = snapshot?.htlcPositions.orEmpty()
@@ -614,7 +632,9 @@ fun TradeDexHtlcBridgeCard(
                                                     color = if (isSecretRevealed) FieryRed else TextMuted,
                                                     fontFamily = RobotoMonoFontFamily,
                                                     fontSize = 10.5.sp,
-                                                    modifier = Modifier.weight(1f)
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .then(if (isSecretRevealed) Modifier.semantics { password() } else Modifier)
                                                 )
                                                 IconButton(
                                                     enabled = !isAuthenticatingSecret,
@@ -624,16 +644,24 @@ fun TradeDexHtlcBridgeCard(
                                                         } else {
                                                             if (isAuthenticatingSecret) return@IconButton
                                                             isAuthenticatingSecret = true
+                                                            screenOffDuringAuth = false
                                                             InAppAuthPromptGuard.authenticateGuarded(
                                                                 context = context,
                                                                 title = "Reveal HTLC Secret Preimage",
                                                                 subtitle = "Authenticate to view your 32-byte atomic swap secret",
                                                                 onSuccess = {
                                                                     isAuthenticatingSecret = false
-                                                                    revealedSecretIds = revealedSecretIds + rec.swapId
+                                                                    val cancelledByScreenOff = screenOffDuringAuth
+                                                                    screenOffDuringAuth = false
+                                                                    if (!cancelledByScreenOff &&
+                                                                        lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                                                                    ) {
+                                                                        revealedSecretIds = revealedSecretIds + rec.swapId
+                                                                    }
                                                                 },
                                                                 onError = { err ->
                                                                     isAuthenticatingSecret = false
+                                                                    screenOffDuringAuth = false
                                                                     Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
                                                                 }
                                                             )
@@ -944,25 +972,33 @@ fun TradeDexHtlcBridgeCard(
                 pendingCopySecretSwap = null
                 if (isAuthenticatingSecret) return@SimpleConfirmDialog
                 isAuthenticatingSecret = true
+                screenOffDuringAuth = false
                 InAppAuthPromptGuard.authenticateGuarded(
                     context = context,
                     title = "Copy HTLC Secret Preimage",
                     subtitle = "Authenticate to copy your 32-byte atomic swap secret",
                     onSuccess = {
                         isAuthenticatingSecret = false
-                        copySensitiveToClipboard(
-                            context = context,
-                            label = "HTLC Secret Preimage",
-                            secret = target.secretPreimageHex
-                        )
-                        Toast.makeText(
-                            context,
-                            "Copied HTLC secret preimage (auto-clears in 45s)",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        val cancelledByScreenOff = screenOffDuringAuth
+                        screenOffDuringAuth = false
+                        if (!cancelledByScreenOff &&
+                            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                        ) {
+                            copySensitiveToClipboard(
+                                context = context,
+                                label = "HTLC Secret Preimage",
+                                secret = target.secretPreimageHex
+                            )
+                            Toast.makeText(
+                                context,
+                                "Copied HTLC secret preimage (auto-clears in 45s)",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     },
                     onError = { err ->
                         isAuthenticatingSecret = false
+                        screenOffDuringAuth = false
                         Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
                     }
                 )

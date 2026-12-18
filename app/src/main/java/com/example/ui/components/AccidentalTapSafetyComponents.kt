@@ -692,8 +692,15 @@ fun SimpleConfirmDialog(
         MintlayerGreen -> OnAccentSecondary
         else -> OnAccentPrimary
     },
-    confirmTestTag: String = "simple_confirm_dialog_ok_btn"
+    confirmTestTag: String = "simple_confirm_dialog_ok_btn",
+    warningBanner: String? = null,
+    requireAcknowledgeCheckboxText: String? = null,
+    acknowledgeCheckboxTestTag: String = "simple_confirm_ack_checkbox"
 ) {
+    val needsAck = !requireAcknowledgeCheckboxText.isNullOrBlank()
+    var acknowledged by remember(requireAcknowledgeCheckboxText) { mutableStateOf(false) }
+    val canConfirm = !needsAck || acknowledged
+
     AlertDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -711,16 +718,74 @@ fun SimpleConfirmDialog(
             )
         },
         text = {
-            Text(
-                text = body,
-                color = if (ActiveVisualThemeState.isChromostereopsis) TextPrimary else TextSecondary,
-                fontSize = 13.sp,
-                lineHeight = 18.sp
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = body,
+                    color = if (ActiveVisualThemeState.isChromostereopsis) TextPrimary else TextSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
+                )
+                if (!warningBanner.isNullOrBlank()) {
+                    Surface(
+                        color = FieryRed.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, FieryRed),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = warningBanner,
+                            color = FieryRed,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            modifier = Modifier.padding(9.dp)
+                        )
+                    }
+                }
+                if (needsAck) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(ObsidianBackground)
+                            .border(
+                                1.dp,
+                                if (acknowledged) accentColor else BorderSubtle,
+                                RoundedCornerShape(8.dp)
+                            )
+                            .clickable { acknowledged = !acknowledged }
+                            .padding(end = 8.dp)
+                    ) {
+                        Checkbox(
+                            checked = acknowledged,
+                            onCheckedChange = { acknowledged = it },
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = accentColor,
+                                uncheckedColor = TextMuted
+                            ),
+                            modifier = Modifier.testTag(acknowledgeCheckboxTestTag)
+                        )
+                        Text(
+                            text = requireAcknowledgeCheckboxText!!,
+                            color = TextPrimary,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+                }
+            }
         },
         confirmButton = {
             Button(
-                onClick = onConfirm,
+                enabled = canConfirm,
+                onClick = { if (canConfirm) onConfirm() },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = accentColor,
                     contentColor = confirmContentColor

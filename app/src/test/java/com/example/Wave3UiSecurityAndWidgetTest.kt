@@ -624,8 +624,20 @@ class Wave3UiSecurityAndWidgetTest {
             .performClick()
         composeTestRule.waitForIdle()
 
+        // F-6: Cold Decommission clipboard copy must NOT execute on 1 tap — must show high-risk warning first
+        val clipBeforeConfirm = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString().orEmpty()
+        assertTrue(
+            "Cold Decommission seed must NOT be copied to clipboard before confirming high-risk warning",
+            clipBeforeConfirm.isEmpty()
+        )
+        composeTestRule
+            .onNodeWithTag("cold_decomm_confirm_copy_seed_btn")
+            .assertIsDisplayed()
+            .performClick()
+        composeTestRule.waitForIdle()
+
         val clip = cm.primaryClip
-        assertNotNull("Primary clip must be populated after tapping Copy Seed Phrase", clip)
+        assertNotNull("Primary clip must be populated after confirming high-risk Copy Seed warning", clip)
         assertEquals(sample24Words, clip!!.getItemAt(0)?.text?.toString())
         assertTrue(
             "Seed phrase clip must set EXTRA_IS_SENSITIVE = true",
@@ -634,12 +646,28 @@ class Wave3UiSecurityAndWidgetTest {
         assertEquals(DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS, scheduledDelayMs)
         assertNotNull("45s auto-clear task must be scheduled", scheduledClearTask)
 
-        // Switching to a password manager right after copying must NOT discard the unsaved dialog
+        // Switching to a password manager right after copying keeps the unsaved dialog open during
+        // the 60s paste-to-vault grace window, while masking the seed word grid (F-6).
         composeTestRule.runOnIdle {
             owner.reg.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
         }
+        composeTestRule.waitForIdle()
         assertFalse(
             "Dialog must stay open during the 60s paste-to-vault grace window after copying seed",
+            dismissed
+        )
+        composeTestRule
+            .onNodeWithTag("create_pool_operator_masked_seed_notice")
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        // F-6: ACTION_SCREEN_OFF must cancel the 60s paste grace window immediately and dismiss/clear
+        composeTestRule.runOnIdle {
+            com.example.ui.components.InAppAuthPromptGuard.forceCancelOnDeviceLock()
+        }
+        composeTestRule.waitForIdle()
+        assertTrue(
+            "ACTION_SCREEN_OFF must cancel copyBackupGraceUntilMs immediately and dismiss dialog",
             dismissed
         )
 

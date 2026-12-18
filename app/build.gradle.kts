@@ -12,10 +12,10 @@ android {
 
   defaultConfig {
     applicationId = "com.aistudio.mlsurveillance.qwnxkr"
-    minSdk = 24
+    minSdk = 30
     targetSdk = 36
-    versionCode = 25
-    versionName = "2.1.13"
+    versionCode = 26
+    versionName = "2.1.14"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

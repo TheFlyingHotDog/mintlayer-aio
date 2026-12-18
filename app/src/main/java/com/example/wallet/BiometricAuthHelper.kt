@@ -46,16 +46,8 @@ object BiometricAuthHelper {
 
     private fun resolveRuntimeAuthenticators(context: Context): Pair<Int, Int> {
         val manager = BiometricManager.from(context)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val auth = allowedAuthenticators(sdkInt = Build.VERSION.SDK_INT, strongBiometricAvailable = true)
-            return auth to manager.canAuthenticate(auth)
-        }
-        val strongStatus = manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)
-        if (strongStatus == BiometricManager.BIOMETRIC_SUCCESS) {
-            return BiometricManager.Authenticators.BIOMETRIC_STRONG to strongStatus
-        }
-        val credentialStatus = manager.canAuthenticate(BiometricManager.Authenticators.DEVICE_CREDENTIAL)
-        return BiometricManager.Authenticators.DEVICE_CREDENTIAL to credentialStatus
+        val auth = allowedAuthenticators(sdkInt = Build.VERSION.SDK_INT, strongBiometricAvailable = true)
+        return auth to manager.canAuthenticate(auth)
     }
 
     internal fun cryptoAllowedAuthenticators(
@@ -115,6 +107,11 @@ object BiometricAuthHelper {
                 "Set a device screen lock (PIN, pattern, or fingerprint) in Android Settings to protect and authorize wallet keys."
             )
         }
+        if (canAuthenticateStatus == BiometricManager.BIOMETRIC_STATUS_UNKNOWN) {
+            return AuthGateDecision.FailClosed(
+                "Android could not verify biometric or screen-lock status. Confirm your device lock screen settings and try again."
+            )
+        }
         return AuthGateDecision.FailClosed(
             "Biometric or device credential authentication is temporarily unavailable. Unlock your phone and try again."
         )
@@ -133,12 +130,22 @@ object BiometricAuthHelper {
                 "Set a device screen lock (PIN, pattern, or fingerprint) in Android Settings to protect and authorize wallet keys."
             )
         }
+        if (canAuthenticateCryptoStatus == BiometricManager.BIOMETRIC_STATUS_UNKNOWN) {
+            return AuthGateDecision.FailClosed(
+                "Android could not verify strong biometric or screen-lock status. Confirm your lock screen settings or unlock your phone and try again."
+            )
+        }
         if (sdkInt < Build.VERSION_CODES.R &&
             (canAuthenticateCryptoStatus == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED ||
                 canAuthenticateCryptoStatus == BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE)
         ) {
             return AuthGateDecision.FailClosed(
                 "Enroll a strong biometric (fingerprint) in Android Settings to authorize hardware-bound CryptoObject keys on Android 10 or earlier."
+            )
+        }
+        if (canAuthenticateCryptoStatus == BiometricManager.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED) {
+            return AuthGateDecision.FailClosed(
+                "A system security update is required before Android can authorize hardware-backed wallet keys."
             )
         }
         return AuthGateDecision.FailClosed(

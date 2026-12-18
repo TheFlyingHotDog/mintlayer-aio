@@ -64,6 +64,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.password
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -71,9 +73,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.AtomicSwapOrder
 import com.example.ui.components.AccidentalTapGuardDefaults
-import com.example.ui.components.ClearSecretsOnBackgroundEffect
 import com.example.ui.components.HoldToConfirmButton
 import com.example.ui.components.InAppAuthPromptGuard
+import com.example.ui.components.SecretInputSecurityScope
+import com.example.ui.components.SecretScreenLifecycleEffect
 import com.example.ui.components.SimpleConfirmDialog
 import com.example.ui.components.rememberTapDebounceGate
 import com.example.ui.components.rememberTransitionArmGuard
@@ -382,23 +385,54 @@ fun TradeActionBottomSheet(
         is ActiveTradeSheetRequest.BridgeTransfer -> "PERMANENT EVM BRIDGE (/api/v1)"
     }
 
-    ClearSecretsOnBackgroundEffect {
+    var pendingClearIfAuthFails by remember(request) { mutableStateOf(false) }
+    var screenOffDuringAuth by remember(request) { mutableStateOf(false) }
+
+    fun clearHtlcSecrets() {
         val prevGenerated = generatedPair
-        if (!isWorking && !InAppAuthPromptGuard.isPromptActive()) {
-            if (prevGenerated != null) {
-                // P0-11: Never leave an orphaned secret hash populated after wiping its generated preimage!
-                if (htlcSecretHashInput.trim().equals(prevGenerated.sha256HashHex, ignoreCase = true)) {
-                    htlcSecretHashInput = ""
-                }
-                generatedPair = null
-                htlcSecretClearedOnBackground = true
+        if (prevGenerated != null) {
+            // P0-11: Never leave an orphaned secret hash populated after wiping its generated preimage!
+            if (htlcSecretHashInput.trim().equals(prevGenerated.sha256HashHex, ignoreCase = true)) {
+                htlcSecretHashInput = ""
             }
-            htlcPreimageInput = ""
-            if (prepared is PreparedTradeUnion.Htlc) {
-                prepared = null
-            }
+            generatedPair = null
+            htlcSecretClearedOnBackground = true
+        }
+        htlcPreimageInput = ""
+        if (prepared is PreparedTradeUnion.Htlc) {
+            prepared = null
         }
     }
+
+    LaunchedEffect(isWorking, screenOffDuringAuth) {
+        if (!isWorking && screenOffDuringAuth) {
+            screenOffDuringAuth = false
+            pendingClearIfAuthFails = false
+            clearHtlcSecrets()
+        }
+    }
+
+    SecretScreenLifecycleEffect(
+        onPause = {
+            if (!isWorking && !InAppAuthPromptGuard.isPromptActive()) {
+                clearHtlcSecrets()
+            }
+        },
+        onStop = {
+            if (isWorking || InAppAuthPromptGuard.isPromptActive()) {
+                pendingClearIfAuthFails = true
+            } else {
+                clearHtlcSecrets()
+            }
+        },
+        onScreenOff = {
+            if (isWorking || InAppAuthPromptGuard.isPromptActive()) {
+                screenOffDuringAuth = true
+            } else {
+                clearHtlcSecrets()
+            }
+        }
+    )
     DisposableEffect(Unit) {
         onDispose {
             generatedPair = null
@@ -419,6 +453,7 @@ fun TradeActionBottomSheet(
         contentColor = TextPrimary,
         modifier = Modifier.testTag("trade_action_bottom_sheet")
     ) {
+        SecretInputSecurityScope {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -757,6 +792,8 @@ fun TradeActionBottomSheet(
                             }
                             // P1-20: Lock button BEFORE launching biometric/PIN prompt to block double-tap race.
                             isWorking = true
+                            pendingClearIfAuthFails = false
+                            screenOffDuringAuth = false
                             errorMsg = null
                             val needsBiometric = when (activePlan) {
                                 is PreparedTradeUnion.Bridge -> activePlan.plan.direction == BridgeDirection.MINTLAYER_TO_EVM
@@ -817,9 +854,17 @@ fun TradeActionBottomSheet(
                                         onPrepareDecryptCipher?.invoke()
                                             ?: Result.failure(IllegalStateException("Hardware decryption cipher provider is not configured."))
                                     },
-                                    onSuccess = { unlockedCipher -> executeAction(unlockedCipher) },
+                                    onSuccess = { unlockedCipher ->
+                                        pendingClearIfAuthFails = false
+                                        executeAction(unlockedCipher)
+                                    },
                                     onError = { msg ->
                                         isWorking = false
+                                        if (screenOffDuringAuth || pendingClearIfAuthFails) {
+                                            screenOffDuringAuth = false
+                                            pendingClearIfAuthFails = false
+                                            clearHtlcSecrets()
+                                        }
                                         errorMsg = msg
                                     }
                                 )
@@ -1843,6 +1888,7 @@ fun TradeActionBottomSheet(
                 }
             }
         }
+        }
     }
 
     if (showRegenerateSecretConfirm) {
@@ -1894,6 +1940,7 @@ private fun TradeTextField(
         ),
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (isSensitive) Modifier.semantics { password() } else Modifier)
             .testTag(tag)
     )
 }

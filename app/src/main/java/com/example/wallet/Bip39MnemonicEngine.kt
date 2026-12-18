@@ -126,14 +126,18 @@ object Bip39MnemonicEngine {
             )
         }
 
-        val unknown = words.filter { it !in wordToIndex }
-        if (unknown.isNotEmpty()) {
+        val unknownEntries = words.mapIndexedNotNull { idx, word ->
+            if (word !in wordToIndex) (idx + 1) to word else null
+        }
+        if (unknownEntries.isNotEmpty()) {
+            val positionsText = unknownEntries.take(5).joinToString(", ") { "#${it.first}" } +
+                if (unknownEntries.size > 5) ", …" else ""
             return MnemonicValidationResult(
                 isValid = false,
                 normalizedPhrase = normalized,
                 wordCount = words.size,
-                invalidWords = unknown,
-                errorMessage = "Unknown BIP-39 word(s): ${unknown.take(3).joinToString(", ")}"
+                invalidWords = unknownEntries.map { it.second },
+                errorMessage = "${unknownEntries.size} unrecognized BIP-39 word(s) at position(s) $positionsText. Check spelling and try again."
             )
         }
 
@@ -191,5 +195,113 @@ object Bip39MnemonicEngine {
             .lowercase(Locale.US)
         if (clean.length < 2) return emptyList()
         return wordlist.filter { it.startsWith(clean) }.take(limit)
+    }
+
+    /**
+     * Selects [pickCount] distinct, sorted 0-based word indices using [SecureRandom] for
+     * randomized backup spot-check verification (2 words for 12-word seeds, 3 words for 24-word seeds).
+     */
+    fun pickRandomVerificationIndices(
+        wordCount: Int,
+        pickCount: Int = if (wordCount >= 24) 3 else 2,
+        random: SecureRandom = SecureRandom()
+    ): List<Int> {
+        if (wordCount <= 0 || pickCount <= 0) return emptyList()
+        val count = pickCount.coerceAtMost(wordCount)
+        val pool = (0 until wordCount).toMutableList()
+        val picked = ArrayList<Int>(count)
+        repeat(count) {
+            val idx = random.nextInt(pool.size)
+            picked.add(pool.removeAt(idx))
+        }
+        return picked.sorted()
+    }
+}
+
+/**
+ * Input hygiene and user-hazard detection for optional BIP-39 passphrases ("25th word").
+ * Preserves case and spaces verbatim (required by BIP-39 / Mintlayer Rust / Mojito parity)
+ * while stripping ASCII control characters (`\r`, `\n`, `\u0000`, etc.) and warning when
+ * leading/trailing spaces or invisible Unicode characters could silently alter derived keys.
+ */
+object PassphraseInputPolicy {
+    data class SanitizedPassphrase(
+        val value: String,
+        val strippedControlChars: Boolean
+    ) {
+        override fun toString(): String =
+            "SanitizedPassphrase(length=${value.length}, strippedControlChars=$strippedControlChars)"
+    }
+
+    private val SPACE_LIKE_CHARS = setOf(
+        '\u00A0', // Non-breaking space
+        '\u2007', // Figure space
+        '\u202F', // Narrow no-break space
+        '\u3000'  // Ideographic full-width space
+    )
+
+    private val EXPLICIT_INVISIBLE_OR_NONSTANDARD_CHARS = setOf(
+        '\uFEFF', // UTF-8 BOM / ZWNBSP
+        '\u200B', // Zero-width space
+        '\u200C', // Zero-width non-joiner
+        '\u200D', // Zero-width joiner
+        '\u2060', // Word joiner
+        '\u00AD'  // Soft hyphen
+    ) + SPACE_LIKE_CHARS
+
+    fun sanitizeInput(raw: String): SanitizedPassphrase {
+        if (raw.isEmpty()) return SanitizedPassphrase("", false)
+        var stripped = false
+        val sb = StringBuilder(raw.length)
+        for (ch in raw) {
+            val code = ch.code
+            if (code in 0x00..0x1F || code == 0x7F) {
+                stripped = true
+            } else {
+                sb.append(ch)
+            }
+        }
+        return SanitizedPassphrase(
+            value = if (stripped) sb.toString() else raw,
+            strippedControlChars = stripped
+        )
+    }
+
+    fun detectHazards(passphrase: String): List<String> {
+        if (passphrase.isEmpty()) return emptyList()
+        val warnings = ArrayList<String>(2)
+        val first = passphrase.first()
+        val last = passphrase.last()
+        if (first.isWhitespace() || last.isWhitespace() ||
+            first in SPACE_LIKE_CHARS ||
+            last in SPACE_LIKE_CHARS
+        ) {
+            warnings.add(
+                "Passphrase starts or ends with a space — spaces are significant in BIP-39 and change your derived wallet addresses."
+            )
+        }
+        var hasInvisible = false
+        var idx = 0
+        while (idx < passphrase.length) {
+            val cp = passphrase.codePointAt(idx)
+            val charCount = Character.charCount(cp)
+            val type = Character.getType(cp)
+            if ((charCount == 1 && passphrase[idx] in EXPLICIT_INVISIBLE_OR_NONSTANDARD_CHARS) ||
+                type == Character.FORMAT.toInt() ||
+                type == Character.CONTROL.toInt() ||
+                type == Character.LINE_SEPARATOR.toInt() ||
+                type == Character.PARAGRAPH_SEPARATOR.toInt()
+            ) {
+                hasInvisible = true
+                break
+            }
+            idx += charCount
+        }
+        if (hasInvisible) {
+            warnings.add(
+                "Passphrase contains invisible or non-standard Unicode characters (such as zero-width or non-breaking spaces). Double-check it matches your offline backup."
+            )
+        }
+        return warnings
     }
 }

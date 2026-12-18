@@ -154,6 +154,7 @@ fun NonCustodialWalletCard(
     onToggleAppLock: () -> Unit = {},
     onActivateBitcoinWallet: (() -> Unit)? = null,
     isActivatingBitcoinWallet: Boolean = false,
+    canUpgradeHardwareAuth: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val spacing = currentCardSpacing()
@@ -340,6 +341,63 @@ fun NonCustodialWalletCard(
                                 } else {
                                     Icon(Icons.Default.Refresh, contentDescription = "Sync HD Wallet", tint = NeonCyan, modifier = Modifier.size(18.dp))
                                 }
+                            }
+                        }
+                    }
+                }
+
+                if (canUpgradeHardwareAuth) {
+                    Surface(
+                        color = MintlayerGreen.copy(alpha = 0.10f),
+                        shape = RoundedCornerShape(9.dp),
+                        border = BorderStroke(1.dp, MintlayerGreen.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("wallet_hw_upgrade_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "HARDWARE KEYSTORE UPGRADE",
+                                    color = MintlayerGreen,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 11.sp
+                                )
+                                Text(
+                                    text = "Bind \"${profile.walletName}\" to per-use biometric/PIN Keystore encryption.",
+                                    color = TextSecondary,
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.5.sp
+                                )
+                            }
+                            Button(
+                                onClick = onOpenSecurity,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MintlayerGreen,
+                                    contentColor = OnAccentSecondary
+                                ),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 36.dp)
+                                    .testTag("wallet_hw_upgrade_banner_btn")
+                            ) {
+                                Text(
+                                    text = "UPGRADE",
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 11.sp
+                                )
                             }
                         }
                     }
@@ -1156,6 +1214,7 @@ fun NonCustodialWalletHost(
         },
         onActivateBitcoinWallet = { activateBitcoinWalletWithAuth() },
         isActivatingBitcoinWallet = isActivatingBitcoinWallet,
+        canUpgradeHardwareAuth = profile?.let { viewModel.canUpgradeActiveAccountToHardwareAuth(it.accountId) } == true,
         accountCount = accounts.size.coerceAtLeast(if (profile != null) 1 else 0),
         onOpenAccountSwitcher = { showAccountSwitcher = true },
         onOpenPortfolioSummary = {
@@ -1360,28 +1419,43 @@ fun NonCustodialWalletHost(
     }
 
     if (showSecuritySheet && profile != null) {
+        val activeProfile = profile!!
         WalletSecurityBottomSheet(
-            walletName = profile!!.walletName,
-            primaryAddress = profile!!.primaryReceiveAddress,
-            wordCount = profile!!.wordCount,
+            walletName = activeProfile.walletName,
+            primaryAddress = activeProfile.primaryReceiveAddress,
+            wordCount = activeProfile.wordCount,
+            hasPassphrase = activeProfile.hasPassphrase,
             onDismiss = { showSecuritySheet = false },
-            onRevealPhrase = { cb -> viewModel.revealNonCustodialRecoveryPhrase(cb) },
+            onRevealPhrase = { cb ->
+                viewModel.revealNonCustodialRecoveryPhrase(
+                    onResult = cb,
+                    expectedAccountId = activeProfile.accountId
+                )
+            },
             onWipeWallet = { viewModel.wipeNonCustodialWallet() },
             accountCount = accounts.size.coerceAtLeast(1),
-            requiresHardwareCryptoObject = viewModel.requiresVaultCryptoObjectUnlock(profile!!.accountId),
-            onPrepareDecryptCipher = { viewModel.prepareVaultDecryptCipher(profile!!.accountId) },
+            requiresHardwareCryptoObject = viewModel.requiresVaultCryptoObjectUnlock(activeProfile.accountId),
+            onPrepareDecryptCipher = { viewModel.prepareVaultDecryptCipher(activeProfile.accountId) },
             onRevealPhraseWithCipher = { unlockedCipher, cb ->
                 viewModel.revealNonCustodialRecoveryPhrase(
+                    onResult = cb,
+                    unlockedCipher = unlockedCipher,
+                    expectedAccountId = activeProfile.accountId
+                )
+            },
+            onRevealSecretWithCipher = { unlockedCipher, cb ->
+                viewModel.revealNonCustodialRecoverySecret(
+                    expectedAccountId = activeProfile.accountId,
                     onResult = cb,
                     unlockedCipher = unlockedCipher
                 )
             },
-            canUpgradeHardwareAuth = viewModel.canUpgradeActiveAccountToHardwareAuth(profile!!.accountId),
+            canUpgradeHardwareAuth = viewModel.canUpgradeActiveAccountToHardwareAuth(activeProfile.accountId),
             onPrepareEncryptCipher = { viewModel.prepareVaultEncryptCipher() },
             onUpgradeToHardwareAuth = { unlockedEncryptCipher, cb ->
                 viewModel.upgradeActiveAccountToHardwareAuth(
                     unlockedEncryptCipher = unlockedEncryptCipher,
-                    expectedAccountId = profile!!.accountId
+                    expectedAccountId = activeProfile.accountId
                 ) { res ->
                     cb(res.map { "Upgraded \"${it.walletName}\" to hardware-bound biometric Keystore." })
                 }

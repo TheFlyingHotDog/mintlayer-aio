@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Verified
@@ -69,10 +70,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.example.ui.components.AccidentalTapGuardDefaults
-import com.example.ui.components.ClearSecretsOnBackgroundEffect
 import com.example.ui.components.DestructiveTypedConfirmDialog
 import com.example.ui.components.HoldToConfirmButton
 import com.example.ui.components.InAppAuthPromptGuard
+import com.example.ui.components.SecretInputSecurityScope
+import com.example.ui.components.SecretScreenLifecycleEffect
 import com.example.ui.components.SimpleConfirmDialog
 import com.example.ui.components.rememberDebouncedAction
 import com.example.ui.components.rememberTapDebounceGate
@@ -85,6 +87,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.password
+import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -112,8 +118,10 @@ import com.example.wallet.BiometricAuthHelper
 import com.example.wallet.Bip39MnemonicEngine
 import com.example.wallet.MintlayerTransactionBuilder
 import com.example.wallet.NonCustodialWalletSnapshot
+import com.example.wallet.PassphraseInputPolicy
 import com.example.wallet.PreparedSendTransactionPlan
 import com.example.wallet.PreparedVaultDecryptCipher
+import com.example.wallet.RevealedVaultSecret
 import com.example.wallet.SendAssetRequest
 import com.example.wallet.TransactionDetailRecord
 import java.math.BigInteger
@@ -138,21 +146,45 @@ fun CreateWalletBottomSheet(
     }
     var walletName by remember { mutableStateOf("My Mintlayer Wallet") }
     var passphrase by remember { mutableStateOf("") }
+    var confirmPassphrase by remember { mutableStateOf("") }
     var showPassphrase by remember { mutableStateOf(false) }
-    var step by remember { mutableIntStateOf(0) } // 0 = show words, 1 = verify 2 words
+    var showConfirmPassphrase by remember { mutableStateOf(false) }
+    var passphraseControlNotice by remember { mutableStateOf(false) }
+    var step by remember { mutableIntStateOf(0) } // 0 = show words, 1 = verify randomized words
     val words = remember(generatedPhrase) { generatedPhrase.split(' ').filter { it.isNotBlank() } }
-    val checkIdxA = remember(words) { 2.coerceIn(0, (words.lastIndex).coerceAtLeast(0)) }
-    val checkIdxB = remember(words) { (words.size - 2).coerceIn(0, (words.lastIndex).coerceAtLeast(0)) }
+    val checkIndices = remember(generatedPhrase) {
+        Bip39MnemonicEngine.pickRandomVerificationIndices(words.size)
+    }
     var verifyWordA by remember { mutableStateOf("") }
     var verifyWordB by remember { mutableStateOf("") }
+    var verifyWordC by remember { mutableStateOf("") }
     var verifyError by remember { mutableStateOf<String?>(null) }
     var isSubmitting by remember { mutableStateOf(false) }
     var showDiscardConfirm by remember { mutableStateOf(false) }
     var pendingPhraseAction by remember { mutableStateOf<Int?>(null) } // null=none, 0=regenerate, 12/24=switch wordCount
+    var pendingClearIfAuthFails by remember { mutableStateOf(false) }
+    var pendingClearAfterScreenOff by remember { mutableStateOf(false) }
+    val passphraseHazards = remember(passphrase) { PassphraseInputPolicy.detectHazards(passphrase) }
+    val passphraseConfirmed = passphrase.isEmpty() || confirmPassphrase == passphrase
+
+    fun clearAllSecretState() {
+        generatedPhrase = ""
+        passphrase = ""
+        confirmPassphrase = ""
+        showPassphrase = false
+        showConfirmPassphrase = false
+        passphraseControlNotice = false
+        verifyWordA = ""
+        verifyWordB = ""
+        verifyWordC = ""
+        verifyError = null
+        showDiscardConfirm = false
+        pendingPhraseAction = null
+    }
 
     fun requestSafeDismiss() {
         if (isSubmitting) return
-        if (generatedPhrase.isNotBlank()) {
+        if (generatedPhrase.isNotBlank() || passphrase.isNotEmpty()) {
             showDiscardConfirm = true
         } else {
             onDismiss()
@@ -165,7 +197,7 @@ fun CreateWalletBottomSheet(
         confirmValueChange = { target ->
             if (target == SheetValue.Hidden) {
                 if (isSubmitting) return@rememberModalBottomSheetState false
-                if (generatedPhrase.isNotBlank()) {
+                if (generatedPhrase.isNotBlank() || passphrase.isNotEmpty()) {
                     showDiscardConfirm = true
                     return@rememberModalBottomSheetState false
                 }
@@ -174,24 +206,51 @@ fun CreateWalletBottomSheet(
         }
     )
 
-    // P0-11: Clear newly generated recovery phrase when genuinely backgrounded (NOT during an
-    // active BiometricPrompt / PIN credential dialog launched to bind the new vault key).
-    ClearSecretsOnBackgroundEffect {
-        if (!isSubmitting && !InAppAuthPromptGuard.isPromptActive()) {
-            generatedPhrase = ""
-            passphrase = ""
-            verifyWordA = ""
-            verifyWordB = ""
+    LaunchedEffect(isSubmitting, pendingClearAfterScreenOff) {
+        if (!isSubmitting && pendingClearAfterScreenOff) {
+            pendingClearAfterScreenOff = false
+            pendingClearIfAuthFails = false
+            clearAllSecretState()
             onDismiss()
         }
     }
 
+    // F-7: Clear newly generated recovery phrase & passphrase on background/screen-off, and defer
+    // cleanup when ON_STOP / ACTION_SCREEN_OFF interrupts an active BiometricPrompt / PIN session.
+    SecretScreenLifecycleEffect(
+        onPause = {
+            showPassphrase = false
+            showConfirmPassphrase = false
+            if (!isSubmitting && !InAppAuthPromptGuard.isPromptActive()) {
+                clearAllSecretState()
+                onDismiss()
+            }
+        },
+        onStop = {
+            showPassphrase = false
+            showConfirmPassphrase = false
+            if (isSubmitting || InAppAuthPromptGuard.isPromptActive()) {
+                pendingClearIfAuthFails = true
+            } else {
+                clearAllSecretState()
+                onDismiss()
+            }
+        },
+        onScreenOff = {
+            showPassphrase = false
+            showConfirmPassphrase = false
+            if (isSubmitting || InAppAuthPromptGuard.isPromptActive()) {
+                pendingClearAfterScreenOff = true
+            } else {
+                clearAllSecretState()
+                onDismiss()
+            }
+        }
+    )
+
     DisposableEffect(Unit) {
         onDispose {
-            generatedPhrase = ""
-            passphrase = ""
-            verifyWordA = ""
-            verifyWordB = ""
+            clearAllSecretState()
         }
     }
 
@@ -205,6 +264,7 @@ fun CreateWalletBottomSheet(
         contentColor = TextPrimary,
         modifier = Modifier.testTag("create_wallet_bottom_sheet")
     ) {
+        SecretInputSecurityScope {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -326,6 +386,7 @@ fun CreateWalletBottomSheet(
                 OutlinedTextField(
                     value = walletName,
                     onValueChange = { walletName = it },
+                    enabled = !isSubmitting,
                     label = { Text("Wallet Label", color = TextSecondary) },
                     singleLine = true,
                     colors = walletFieldColors(),
@@ -334,7 +395,20 @@ fun CreateWalletBottomSheet(
 
                 OutlinedTextField(
                     value = passphrase,
-                    onValueChange = { passphrase = it },
+                    onValueChange = { raw ->
+                        val sanitized = PassphraseInputPolicy.sanitizeInput(raw)
+                        passphrase = sanitized.value
+                        if (sanitized.strippedControlChars) {
+                            passphraseControlNotice = true
+                        } else if (sanitized.value.isEmpty()) {
+                            passphraseControlNotice = false
+                        }
+                        if (sanitized.value.isEmpty()) {
+                            confirmPassphrase = ""
+                        }
+                        verifyError = null
+                    },
+                    enabled = !isSubmitting,
                     label = { Text("Optional BIP-39 Passphrase (advanced)", color = TextSecondary) },
                     singleLine = true,
                     visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
@@ -352,13 +426,115 @@ fun CreateWalletBottomSheet(
                         }
                     },
                     colors = walletFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { password() }
+                        .testTag("create_wallet_passphrase_input")
                 )
 
+                if (passphrase.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(FieryRed.copy(alpha = 0.14f))
+                            .border(1.dp, FieryRed.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                            .padding(10.dp)
+                            .testTag("create_wallet_passphrase_warning")
+                    ) {
+                        Text(
+                            text = "PASSPHRASE RECOVERY WARNING: BIP-39 passphrases are case- and space-sensitive. You MUST back up BOTH your $wordCount recovery words AND this exact passphrase offline. If you lose or mistype your passphrase, your funds are permanently unrecoverable.",
+                            color = FieryRed,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 16.sp
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = confirmPassphrase,
+                        onValueChange = { raw ->
+                            val sanitized = PassphraseInputPolicy.sanitizeInput(raw)
+                            confirmPassphrase = sanitized.value
+                            if (sanitized.strippedControlChars) {
+                                passphraseControlNotice = true
+                            }
+                            verifyError = null
+                        },
+                        enabled = !isSubmitting,
+                        label = { Text("Confirm BIP-39 Passphrase (required)", color = TextSecondary) },
+                        singleLine = true,
+                        isError = confirmPassphrase.isNotEmpty() && confirmPassphrase != passphrase,
+                        visualTransformation = if (showConfirmPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            autoCorrectEnabled = false,
+                            keyboardType = KeyboardType.Password
+                        ),
+                        trailingIcon = {
+                            IconButton(onClick = { showConfirmPassphrase = !showConfirmPassphrase }) {
+                                Icon(
+                                    imageVector = if (showConfirmPassphrase) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (showConfirmPassphrase) "Hide confirm passphrase" else "Show confirm passphrase",
+                                    tint = TextSecondary
+                                )
+                            }
+                        },
+                        colors = walletFieldColors(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { password() }
+                            .testTag("create_wallet_confirm_passphrase_input")
+                    )
+
+                    if (!passphraseConfirmed) {
+                        Text(
+                            text = if (confirmPassphrase.isEmpty()) {
+                                "Re-enter your BIP-39 passphrase above to confirm there are no typos."
+                            } else {
+                                "Passphrases do not match (check capitalization and spaces)."
+                            },
+                            color = FieryRed,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.testTag("create_wallet_passphrase_mismatch_msg")
+                        )
+                    }
+                }
+
+                if (passphraseHazards.isNotEmpty() || passphraseControlNotice) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(WhaleGold.copy(alpha = 0.14f))
+                            .border(1.dp, WhaleGold.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                            .padding(9.dp)
+                            .testTag("create_wallet_passphrase_hazard_banner")
+                    ) {
+                        val noticeLines = buildList {
+                            if (passphraseControlNotice) {
+                                add("Line breaks and control characters were removed from the passphrase.")
+                            }
+                            addAll(passphraseHazards)
+                        }
+                        Text(
+                            text = noticeLines.joinToString("\n"),
+                            color = WhaleGold,
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.5.sp
+                        )
+                    }
+                }
+
                 Button(
+                    enabled = !isSubmitting && words.size >= 12 && passphraseConfirmed,
                     onClick = {
+                        if (!passphraseConfirmed) return@Button
+                        showPassphrase = false
+                        showConfirmPassphrase = false
                         verifyWordA = ""
                         verifyWordB = ""
+                        verifyWordC = ""
                         verifyError = null
                         step = 1
                     },
@@ -371,73 +547,111 @@ fun CreateWalletBottomSheet(
                     Text("I WROTE IT DOWN — VERIFY WORDS", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)
                 }
             } else {
+                val labelsText = checkIndices.joinToString(", ") { "#${it + 1}" }
                 Text(
-                    text = "Confirm word #${checkIdxA + 1} and word #${checkIdxB + 1} from your backup to lock the vault with Android Keystore.",
+                    text = "Confirm words $labelsText from your backup to lock the vault with Android Keystore.",
                     color = TextSecondary,
                     fontSize = 14.sp
                 )
-                OutlinedTextField(
-                    value = verifyWordA,
-                    onValueChange = { verifyWordA = it; verifyError = null },
-                    enabled = !isSubmitting,
-                    label = { Text("Word #${checkIdxA + 1}", color = TextSecondary) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        autoCorrectEnabled = false,
-                        keyboardType = KeyboardType.Password
-                    ),
-                    colors = walletFieldColors(),
-                    modifier = Modifier.fillMaxWidth().testTag("create_wallet_verify_a")
-                )
-                OutlinedTextField(
-                    value = verifyWordB,
-                    onValueChange = { verifyWordB = it; verifyError = null },
-                    enabled = !isSubmitting,
-                    label = { Text("Word #${checkIdxB + 1}", color = TextSecondary) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        autoCorrectEnabled = false,
-                        keyboardType = KeyboardType.Password
-                    ),
-                    colors = walletFieldColors(),
-                    modifier = Modifier.fillMaxWidth().testTag("create_wallet_verify_b")
-                )
+                if (passphrase.isNotEmpty()) {
+                    Text(
+                        text = "Passphrase protection enabled — make sure your exact BIP-39 passphrase is backed up offline alongside your $wordCount words.",
+                        color = WhaleGold,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                checkIndices.forEachIndexed { slot, wordIdx ->
+                    val currentVal = when (slot) {
+                        0 -> verifyWordA
+                        1 -> verifyWordB
+                        else -> verifyWordC
+                    }
+                    val slotTag = when (slot) {
+                        0 -> "create_wallet_verify_a"
+                        1 -> "create_wallet_verify_b"
+                        else -> "create_wallet_verify_c"
+                    }
+                    OutlinedTextField(
+                        value = currentVal,
+                        onValueChange = { updated ->
+                            when (slot) {
+                                0 -> verifyWordA = updated
+                                1 -> verifyWordB = updated
+                                else -> verifyWordC = updated
+                            }
+                            verifyError = null
+                        },
+                        enabled = !isSubmitting,
+                        label = { Text("Word #${wordIdx + 1}", color = TextSecondary) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            autoCorrectEnabled = false,
+                            keyboardType = KeyboardType.Password
+                        ),
+                        colors = walletFieldColors(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { password() }
+                            .testTag(slotTag)
+                    )
+                }
                 verifyError?.let { err ->
                     Text(text = err, color = FieryRed, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         enabled = !isSubmitting,
-                        onClick = { step = 0 },
+                        onClick = {
+                            showPassphrase = false
+                            showConfirmPassphrase = false
+                            step = 0
+                        },
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text("BACK", color = TextSecondary, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold)
                     }
                     val debouncedFinalize = rememberDebouncedAction {
                         if (isSubmitting) return@rememberDebouncedAction
-                        val expectedA = words.getOrNull(checkIdxA).orEmpty()
-                        val expectedB = words.getOrNull(checkIdxB).orEmpty()
-                        val okA = expectedA.isNotEmpty() && verifyWordA.trim().equals(expectedA, ignoreCase = true)
-                        val okB = expectedB.isNotEmpty() && verifyWordB.trim().equals(expectedB, ignoreCase = true)
-                        if (!okA || !okB) {
+                        val allMatch = checkIndices.isNotEmpty() && checkIndices.mapIndexed { slot, wordIdx ->
+                            val expected = words.getOrNull(wordIdx).orEmpty()
+                            val actual = when (slot) {
+                                0 -> verifyWordA
+                                1 -> verifyWordB
+                                else -> verifyWordC
+                            }
+                            expected.isNotEmpty() && actual.trim().equals(expected, ignoreCase = true)
+                        }.all { it }
+                        if (!allMatch) {
                             verifyError = "Words do not match your generated recovery phrase."
+                        } else if (!passphraseConfirmed) {
+                            verifyError = "BIP-39 passphrases do not match."
                         } else {
                             isSubmitting = true
+                            pendingClearIfAuthFails = false
+                            pendingClearAfterScreenOff = false
                             verifyError = null
                             val phraseToSave = generatedPhrase
                             val passToSave = passphrase.ifEmpty { null }
                             val nameToSave = walletName
                             // Keep phrase intact in state until hardware auth + vault save succeed
-                            // so cancelling BiometricPrompt never destroys the user's written seed.
+                            // so cancelling BiometricPrompt never destroys the user's written seed
+                            // unless the device turned off or stopped while auth was in flight.
                             onConfirmCreate(phraseToSave, passToSave, nameToSave, true) { res ->
                                 isSubmitting = false
                                 res.onSuccess {
-                                    generatedPhrase = ""
-                                    passphrase = ""
-                                    verifyWordA = ""
-                                    verifyWordB = ""
+                                    pendingClearIfAuthFails = false
+                                    pendingClearAfterScreenOff = false
+                                    clearAllSecretState()
                                 }.onFailure { err ->
-                                    verifyError = err.message ?: "Unable to secure wallet in Keystore. Your recovery phrase is preserved — try again."
+                                    if (pendingClearAfterScreenOff || pendingClearIfAuthFails) {
+                                        pendingClearAfterScreenOff = false
+                                        pendingClearIfAuthFails = false
+                                        clearAllSecretState()
+                                        onDismiss()
+                                    } else {
+                                        verifyError = err.message ?: "Unable to secure wallet in Keystore. Your recovery phrase is preserved — try again."
+                                    }
                                 }
                             }
                         }
@@ -458,13 +672,14 @@ fun CreateWalletBottomSheet(
             }
             Spacer(modifier = Modifier.height(8.dp))
         }
+        }
     }
 
     pendingPhraseAction?.let { action ->
         val isSwitchCount = action == 12 || action == 24
         SimpleConfirmDialog(
             title = if (isSwitchCount) "SWITCH TO $action-WORD PHRASE?" else "REPLACE RECOVERY PHRASE?",
-            body = "Generating a new recovery phrase will permanently replace the words currently displayed. Any words you already wrote down will no longer match.",
+            body = "Generating a new recovery phrase will permanently replace the words currently displayed and clear any typed passphrase. Any words you already wrote down will no longer match.",
             confirmLabel = if (isSwitchCount) "SWITCH & GENERATE" else "GENERATE NEW PHRASE",
             accentColor = WhaleGold,
             confirmTestTag = "create_wallet_confirm_regenerate_btn",
@@ -472,8 +687,14 @@ fun CreateWalletBottomSheet(
                 val targetCount = if (isSwitchCount) action else wordCount
                 wordCount = targetCount
                 generatedPhrase = Bip39MnemonicEngine.generateMnemonic(targetCount)
+                passphrase = ""
+                confirmPassphrase = ""
+                showPassphrase = false
+                showConfirmPassphrase = false
+                passphraseControlNotice = false
                 verifyWordA = ""
                 verifyWordB = ""
+                verifyWordC = ""
                 verifyError = null
                 pendingPhraseAction = null
             },
@@ -490,11 +711,7 @@ fun CreateWalletBottomSheet(
             confirmContentColor = Color.White,
             confirmTestTag = "create_wallet_confirm_discard_btn",
             onConfirm = {
-                showDiscardConfirm = false
-                generatedPhrase = ""
-                passphrase = ""
-                verifyWordA = ""
-                verifyWordB = ""
+                clearAllSecretState()
                 onDismiss()
             },
             onDismiss = { showDiscardConfirm = false }
@@ -516,15 +733,27 @@ fun ImportWalletBottomSheet(
     var rawMnemonic by remember { mutableStateOf("") }
     var passphrase by remember { mutableStateOf("") }
     var showImportPassphrase by remember { mutableStateOf(false) }
+    var passphraseControlNotice by remember { mutableStateOf(false) }
     var walletName by remember { mutableStateOf("Main Account") }
     var isSubmitting by remember { mutableStateOf(false) }
     var importError by remember { mutableStateOf<String?>(null) }
     var showDiscardConfirm by remember { mutableStateOf(false) }
+    var pendingClearIfAuthFails by remember { mutableStateOf(false) }
+    var pendingClearAfterScreenOff by remember { mutableStateOf(false) }
     val validation = remember(rawMnemonic) { Bip39MnemonicEngine.validateMnemonic(rawMnemonic) }
+    val passphraseHazards = remember(passphrase) { PassphraseInputPolicy.detectHazards(passphrase) }
+
+    fun clearAllImportSecrets() {
+        rawMnemonic = ""
+        passphrase = ""
+        showImportPassphrase = false
+        passphraseControlNotice = false
+        showDiscardConfirm = false
+    }
 
     fun requestSafeDismiss() {
         if (isSubmitting) return
-        if (rawMnemonic.isNotBlank()) {
+        if (rawMnemonic.isNotBlank() || passphrase.isNotEmpty()) {
             showDiscardConfirm = true
         } else {
             onDismiss()
@@ -537,7 +766,7 @@ fun ImportWalletBottomSheet(
         confirmValueChange = { target ->
             if (target == SheetValue.Hidden) {
                 if (isSubmitting) return@rememberModalBottomSheetState false
-                if (rawMnemonic.isNotBlank()) {
+                if (rawMnemonic.isNotBlank() || passphrase.isNotEmpty()) {
                     showDiscardConfirm = true
                     return@rememberModalBottomSheetState false
                 }
@@ -546,16 +775,45 @@ fun ImportWalletBottomSheet(
         }
     )
 
-    ClearSecretsOnBackgroundEffect {
-        if (!isSubmitting && !InAppAuthPromptGuard.isPromptActive()) {
-            rawMnemonic = ""
-            passphrase = ""
+    LaunchedEffect(isSubmitting, pendingClearAfterScreenOff) {
+        if (!isSubmitting && pendingClearAfterScreenOff) {
+            pendingClearAfterScreenOff = false
+            pendingClearIfAuthFails = false
+            clearAllImportSecrets()
+            onDismiss()
         }
     }
+
+    SecretScreenLifecycleEffect(
+        onPause = {
+            showImportPassphrase = false
+            if (!isSubmitting && !InAppAuthPromptGuard.isPromptActive()) {
+                clearAllImportSecrets()
+                onDismiss()
+            }
+        },
+        onStop = {
+            showImportPassphrase = false
+            if (isSubmitting || InAppAuthPromptGuard.isPromptActive()) {
+                pendingClearIfAuthFails = true
+            } else {
+                clearAllImportSecrets()
+                onDismiss()
+            }
+        },
+        onScreenOff = {
+            showImportPassphrase = false
+            if (isSubmitting || InAppAuthPromptGuard.isPromptActive()) {
+                pendingClearAfterScreenOff = true
+            } else {
+                clearAllImportSecrets()
+                onDismiss()
+            }
+        }
+    )
     DisposableEffect(Unit) {
         onDispose {
-            rawMnemonic = ""
-            passphrase = ""
+            clearAllImportSecrets()
         }
     }
 
@@ -569,6 +827,7 @@ fun ImportWalletBottomSheet(
         contentColor = TextPrimary,
         modifier = Modifier.testTag("import_wallet_bottom_sheet")
     ) {
+        SecretInputSecurityScope {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -623,7 +882,10 @@ fun ImportWalletBottomSheet(
                 ),
                 textStyle = TextStyle(color = TextPrimary, fontFamily = RobotoMonoFontFamily, fontSize = 14.sp),
                 colors = walletFieldColors(),
-                modifier = Modifier.fillMaxWidth().testTag("import_wallet_mnemonic_input")
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { password() }
+                    .testTag("import_wallet_mnemonic_input")
             )
 
             if (rawMnemonic.isNotBlank()) {
@@ -653,7 +915,16 @@ fun ImportWalletBottomSheet(
 
             OutlinedTextField(
                 value = passphrase,
-                onValueChange = { passphrase = it },
+                onValueChange = { raw ->
+                    val sanitized = PassphraseInputPolicy.sanitizeInput(raw)
+                    passphrase = sanitized.value
+                    if (sanitized.strippedControlChars) {
+                        passphraseControlNotice = true
+                    } else if (sanitized.value.isEmpty()) {
+                        passphraseControlNotice = false
+                    }
+                    importError = null
+                },
                 enabled = !isSubmitting,
                 label = { Text("Optional BIP-39 Passphrase", color = TextSecondary) },
                 singleLine = true,
@@ -672,8 +943,36 @@ fun ImportWalletBottomSheet(
                     }
                 },
                 colors = walletFieldColors(),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { password() }
+                    .testTag("import_wallet_passphrase_input")
             )
+
+            if (passphraseHazards.isNotEmpty() || passphraseControlNotice) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(WhaleGold.copy(alpha = 0.14f))
+                        .border(1.dp, WhaleGold.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                        .padding(9.dp)
+                        .testTag("import_wallet_passphrase_hazard_banner")
+                ) {
+                    val noticeLines = buildList {
+                        if (passphraseControlNotice) {
+                            add("Line breaks and control characters were removed from the passphrase.")
+                        }
+                        addAll(passphraseHazards)
+                    }
+                    Text(
+                        text = noticeLines.joinToString("\n"),
+                        color = WhaleGold,
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.5.sp
+                    )
+                }
+            }
 
             importError?.let { err ->
                 Text(text = err, color = FieryRed, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -682,6 +981,8 @@ fun ImportWalletBottomSheet(
             val debouncedImport = rememberDebouncedAction {
                 if (isSubmitting || !validation.isValid) return@rememberDebouncedAction
                 isSubmitting = true
+                pendingClearIfAuthFails = false
+                pendingClearAfterScreenOff = false
                 importError = null
                 val phraseToImport = validation.normalizedPhrase
                 val passToImport = passphrase.ifEmpty { null }
@@ -689,10 +990,18 @@ fun ImportWalletBottomSheet(
                 onConfirmImport(phraseToImport, passToImport, labelToImport) { res ->
                     isSubmitting = false
                     res.onSuccess {
-                        rawMnemonic = ""
-                        passphrase = ""
+                        pendingClearIfAuthFails = false
+                        pendingClearAfterScreenOff = false
+                        clearAllImportSecrets()
                     }.onFailure { err ->
-                        importError = err.message ?: "Wallet import was cancelled or failed."
+                        if (pendingClearAfterScreenOff || pendingClearIfAuthFails) {
+                            pendingClearAfterScreenOff = false
+                            pendingClearIfAuthFails = false
+                            clearAllImportSecrets()
+                            onDismiss()
+                        } else {
+                            importError = err.message ?: "Wallet import was cancelled or failed."
+                        }
                     }
                 }
             }
@@ -713,6 +1022,7 @@ fun ImportWalletBottomSheet(
             }
             Spacer(modifier = Modifier.height(8.dp))
         }
+        }
     }
 
     if (showDiscardConfirm) {
@@ -723,9 +1033,7 @@ fun ImportWalletBottomSheet(
             accentColor = WhaleGold,
             confirmTestTag = "import_wallet_confirm_discard_btn",
             onConfirm = {
-                showDiscardConfirm = false
-                rawMnemonic = ""
-                passphrase = ""
+                clearAllImportSecrets()
                 onDismiss()
             },
             onDismiss = { showDiscardConfirm = false }
@@ -1335,15 +1643,21 @@ fun WalletSecurityBottomSheet(
     onRevealPhrase: (onResult: (Result<String>) -> Unit) -> Unit,
     onWipeWallet: () -> Unit,
     accountCount: Int = 1,
+    hasPassphrase: Boolean = false,
     requiresHardwareCryptoObject: Boolean = false,
     onPrepareDecryptCipher: (() -> Result<PreparedVaultDecryptCipher>)? = null,
     onRevealPhraseWithCipher: ((unlockedCipher: Cipher?, onResult: (Result<String>) -> Unit) -> Unit)? = null,
+    onRevealSecretWithCipher: ((unlockedCipher: Cipher?, onResult: (Result<RevealedVaultSecret>) -> Unit) -> Unit)? = null,
     canUpgradeHardwareAuth: Boolean = false,
     onPrepareEncryptCipher: (() -> Result<Cipher>)? = null,
     onUpgradeToHardwareAuth: ((unlockedEncryptCipher: Cipher, onResult: (Result<String>) -> Unit) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var revealedMnemonic by remember { mutableStateOf<String?>(null) }
+    var revealedPassphrase by remember { mutableStateOf<String?>(null) }
+    var showRevealedPassphrase by remember { mutableStateOf(false) }
+    var verifyPassphraseInput by remember { mutableStateOf("") }
     var revealError by remember { mutableStateOf<String?>(null) }
     var isRevealing by remember { mutableStateOf(false) }
     var isUpgradingHw by remember { mutableStateOf(false) }
@@ -1352,7 +1666,16 @@ fun WalletSecurityBottomSheet(
     var showWipeConfirmDialog by remember { mutableStateOf(false) }
     var isWiping by remember { mutableStateOf(false) }
     var wipeAuthError by remember { mutableStateOf<String?>(null) }
+    var pendingClearIfAuthFails by remember { mutableStateOf(false) }
+    var screenOffDuringAuth by remember { mutableStateOf(false) }
     val anyAuthBusy = isRevealing || isWiping || isUpgradingHw
+
+    fun clearRevealedSecrets() {
+        revealedMnemonic = null
+        revealedPassphrase = null
+        showRevealedPassphrase = false
+        verifyPassphraseInput = ""
+    }
 
     BackHandler { if (!anyAuthBusy) onDismiss() }
     val sheetState = rememberModalBottomSheetState(
@@ -1360,24 +1683,53 @@ fun WalletSecurityBottomSheet(
         confirmValueChange = { target -> !anyAuthBusy || target != SheetValue.Hidden }
     )
 
-    // Auto-hide revealed recovery phrase after 60 seconds to prevent shoulder-surfing exposure.
+    // Auto-hide revealed recovery phrase & passphrase after 60 seconds to prevent shoulder-surfing exposure.
     LaunchedEffect(revealedMnemonic) {
         if (revealedMnemonic != null) {
             delay(60_000L)
-            revealedMnemonic = null
+            clearRevealedSecrets()
         }
     }
 
-    ClearSecretsOnBackgroundEffect {
-        if (!anyAuthBusy && !InAppAuthPromptGuard.isPromptActive()) {
-            revealedMnemonic = null
+    LaunchedEffect(anyAuthBusy, screenOffDuringAuth) {
+        if (!anyAuthBusy && screenOffDuringAuth) {
+            screenOffDuringAuth = false
+            pendingClearIfAuthFails = false
+            clearRevealedSecrets()
             showWipeConfirmDialog = false
         }
     }
 
+    // F-7: Unconditionally clear revealed secrets on ON_PAUSE/ON_STOP/ACTION_SCREEN_OFF, and
+    // dismiss modal confirmations when auth ends after backgrounding/screen-off.
+    SecretScreenLifecycleEffect(
+        onPause = {
+            clearRevealedSecrets()
+            if (!anyAuthBusy && !InAppAuthPromptGuard.isPromptActive()) {
+                showWipeConfirmDialog = false
+            }
+        },
+        onStop = {
+            clearRevealedSecrets()
+            if (anyAuthBusy || InAppAuthPromptGuard.isPromptActive()) {
+                pendingClearIfAuthFails = true
+            } else {
+                showWipeConfirmDialog = false
+            }
+        },
+        onScreenOff = {
+            clearRevealedSecrets()
+            if (anyAuthBusy || InAppAuthPromptGuard.isPromptActive()) {
+                screenOffDuringAuth = true
+            } else {
+                showWipeConfirmDialog = false
+            }
+        }
+    )
+
     DisposableEffect(Unit) {
         onDispose {
-            revealedMnemonic = null
+            clearRevealedSecrets()
             showWipeConfirmDialog = false
         }
     }
@@ -1392,6 +1744,7 @@ fun WalletSecurityBottomSheet(
         contentColor = TextPrimary,
         modifier = Modifier.testTag("wallet_security_bottom_sheet")
     ) {
+        SecretInputSecurityScope {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1425,15 +1778,58 @@ fun WalletSecurityBottomSheet(
                 fontSize = 13.sp
             )
 
+            if (hasPassphrase) {
+                Surface(
+                    color = WhaleGold.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, WhaleGold.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("wallet_security_passphrase_badge")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = WhaleGold,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "PASSPHRASE PROTECTED",
+                                color = WhaleGold,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 11.5.sp
+                            )
+                            Text(
+                                text = "This vault uses a BIP-39 passphrase. Restoring funds requires BOTH your $wordCount words AND exact passphrase.",
+                                color = TextSecondary,
+                                fontSize = 11.5.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+                    }
+                }
+            }
+
             if (revealedMnemonic == null) {
                 Text(
-                    text = "Make sure no one can see your screen. Press and hold below, then authenticate to reveal your $wordCount recovery words.",
+                    text = if (hasPassphrase) {
+                        "Make sure no one can see your screen. Press and hold below, then authenticate to reveal your $wordCount recovery words and verify your BIP-39 passphrase."
+                    } else {
+                        "Make sure no one can see your screen. Press and hold below, then authenticate to reveal your $wordCount recovery words."
+                    },
                     color = TextSecondary,
                     fontSize = 12.sp,
                     lineHeight = 16.sp
                 )
                 HoldToConfirmButton(
-                    text = "HOLD TO REVEAL PHRASE",
+                    text = if (hasPassphrase) "HOLD TO REVEAL PHRASE & PASSPHRASE" else "HOLD TO REVEAL PHRASE",
                     holdingText = "KEEP HOLDING…",
                     busyText = "AUTHENTICATING…",
                     holdDurationMs = AccidentalTapGuardDefaults.STANDARD_HOLD_DURATION_MS,
@@ -1445,30 +1841,61 @@ fun WalletSecurityBottomSheet(
                     onConfirmed = {
                         if (anyAuthBusy) return@HoldToConfirmButton
                         isRevealing = true
+                        pendingClearIfAuthFails = false
+                        screenOffDuringAuth = false
                         revealError = null
                         InAppAuthPromptGuard.authenticateForVaultOperationGuarded(
                             context = context,
                             title = "Reveal Recovery Phrase",
-                            subtitle = "Authenticate to view your encrypted BIP-39 seed words",
+                            subtitle = if (hasPassphrase) {
+                                "Authenticate to view your encrypted BIP-39 seed words & passphrase"
+                            } else {
+                                "Authenticate to view your encrypted BIP-39 seed words"
+                            },
                             requiresHardwareCryptoObject = requiresHardwareCryptoObject,
                             prepareDecryptCipher = {
                                 onPrepareDecryptCipher?.invoke()
                                     ?: Result.failure(IllegalStateException("Hardware decryption cipher provider is not configured."))
                             },
                             onSuccess = { unlockedCipher ->
-                                val handleResult: (Result<String>) -> Unit = { res ->
+                                val deliverSecret: (Result<RevealedVaultSecret>) -> Unit = { res ->
                                     isRevealing = false
-                                    res.onSuccess { phrase -> revealedMnemonic = phrase }
-                                        .onFailure { e -> revealError = e.message ?: "Failed to unlock vault." }
+                                    val stillResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                                    if (!stillResumed || screenOffDuringAuth) {
+                                        screenOffDuringAuth = false
+                                        pendingClearIfAuthFails = false
+                                        clearRevealedSecrets()
+                                    } else {
+                                        pendingClearIfAuthFails = false
+                                        res.onSuccess { secret ->
+                                            revealedMnemonic = secret.mnemonic
+                                            revealedPassphrase = secret.passphrase
+                                            showRevealedPassphrase = false
+                                            verifyPassphraseInput = ""
+                                        }.onFailure { e ->
+                                            revealError = e.message ?: "Failed to unlock vault."
+                                        }
+                                    }
                                 }
-                                if (onRevealPhraseWithCipher != null) {
-                                    onRevealPhraseWithCipher(unlockedCipher, handleResult)
+                                if (onRevealSecretWithCipher != null) {
+                                    onRevealSecretWithCipher(unlockedCipher, deliverSecret)
+                                } else if (onRevealPhraseWithCipher != null) {
+                                    onRevealPhraseWithCipher(unlockedCipher) { res ->
+                                        deliverSecret(res.map { RevealedVaultSecret(it, null) })
+                                    }
                                 } else {
-                                    onRevealPhrase(handleResult)
+                                    onRevealPhrase { res ->
+                                        deliverSecret(res.map { RevealedVaultSecret(it, null) })
+                                    }
                                 }
                             },
                             onError = { err ->
                                 isRevealing = false
+                                if (screenOffDuringAuth || pendingClearIfAuthFails) {
+                                    screenOffDuringAuth = false
+                                    pendingClearIfAuthFails = false
+                                    clearRevealedSecrets()
+                                }
                                 revealError = err
                             }
                         )
@@ -1491,7 +1918,7 @@ fun WalletSecurityBottomSheet(
                         fontSize = 11.sp
                     )
                     OutlinedButton(
-                        onClick = { revealedMnemonic = null },
+                        onClick = { clearRevealedSecrets() },
                         border = BorderStroke(1.dp, WhaleGold.copy(alpha = 0.7f)),
                         modifier = Modifier
                             .defaultMinSize(minHeight = 36.dp)
@@ -1530,6 +1957,131 @@ fun WalletSecurityBottomSheet(
                         }
                     }
                 }
+
+                if (hasPassphrase || !revealedPassphrase.isNullOrEmpty()) {
+                    val actualPass = revealedPassphrase.orEmpty()
+                    val revealedHazards = remember(actualPass) { PassphraseInputPolicy.detectHazards(actualPass) }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(ObsidianBackground)
+                            .border(1.dp, WhaleGold.copy(alpha = 0.75f), RoundedCornerShape(10.dp))
+                            .padding(10.dp)
+                            .testTag("wallet_security_revealed_passphrase_section"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (actualPass.isNotEmpty()) {
+                                    "BIP-39 PASSPHRASE (${actualPass.length} CHARS)"
+                                } else {
+                                    "BIP-39 PASSPHRASE SET"
+                                },
+                                color = WhaleGold,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 11.5.sp
+                            )
+                            if (actualPass.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = { showRevealedPassphrase = !showRevealedPassphrase },
+                                    border = BorderStroke(1.dp, WhaleGold.copy(alpha = 0.7f)),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 34.dp)
+                                        .testTag("wallet_security_toggle_passphrase_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = if (showRevealedPassphrase) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = null,
+                                        tint = WhaleGold,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = if (showRevealedPassphrase) "HIDE" else "REVEAL",
+                                        color = WhaleGold,
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                        }
+                        if (actualPass.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(SurfaceElevated)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = if (showRevealedPassphrase) actualPass else "•".repeat(actualPass.length.coerceIn(8, 24)),
+                                    color = TextPrimary,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier
+                                        .then(if (showRevealedPassphrase) Modifier.semantics { password() } else Modifier)
+                                        .testTag("wallet_security_revealed_passphrase_value")
+                                )
+                            }
+                            if (showRevealedPassphrase && revealedHazards.isNotEmpty()) {
+                                Text(
+                                    text = revealedHazards.joinToString("\n"),
+                                    color = WhaleGold,
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp
+                                )
+                            }
+                            OutlinedTextField(
+                                value = verifyPassphraseInput,
+                                onValueChange = { raw ->
+                                    verifyPassphraseInput = PassphraseInputPolicy.sanitizeInput(raw).value
+                                },
+                                label = { Text("Verify your passphrase backup (optional)", color = TextSecondary) },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    autoCorrectEnabled = false,
+                                    keyboardType = KeyboardType.Password
+                                ),
+                                colors = walletFieldColors(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .semantics { password() }
+                                    .testTag("wallet_security_verify_passphrase_input")
+                            )
+                            if (verifyPassphraseInput.isNotEmpty()) {
+                                val matches = verifyPassphraseInput == actualPass
+                                Text(
+                                    text = if (matches) {
+                                        "✓ Passphrase matches your encrypted vault"
+                                    } else {
+                                        "✗ Passphrase does not match (check capitalization and spaces)"
+                                    },
+                                    color = if (matches) MintlayerGreen else FieryRed,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.5.sp,
+                                    modifier = Modifier.testTag("wallet_security_verify_passphrase_result")
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "This vault is protected by a BIP-39 passphrase. Ensure your exact passphrase is backed up offline.",
+                                color = TextSecondary,
+                                fontSize = 11.5.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+                    }
+                }
             }
 
             revealError?.let { Text(it, color = FieryRed, fontSize = 13.sp) }
@@ -1562,7 +2114,11 @@ fun WalletSecurityBottomSheet(
                             enabled = !anyAuthBusy,
                             onClick = {
                                 if (anyAuthBusy) return@Button
+                                // F-7: Clear revealed secrets BEFORE launching Hardware Upgrade prompt.
+                                clearRevealedSecrets()
                                 isUpgradingHw = true
+                                pendingClearIfAuthFails = false
+                                screenOffDuringAuth = false
                                 hwUpgradeStatus = null
                                 InAppAuthPromptGuard.authenticateForVaultEncryptGuarded(
                                     context = context,
@@ -1578,6 +2134,7 @@ fun WalletSecurityBottomSheet(
                                         }
                                         onUpgradeToHardwareAuth(unlockedEncryptCipher) { res ->
                                             isUpgradingHw = false
+                                            pendingClearIfAuthFails = false
                                             res.onSuccess { msg ->
                                                 hwUpgradedLocally = true
                                                 hwUpgradeStatus = msg
@@ -1588,6 +2145,8 @@ fun WalletSecurityBottomSheet(
                                     },
                                     onError = { err ->
                                         isUpgradingHw = false
+                                        pendingClearIfAuthFails = false
+                                        screenOffDuringAuth = false
                                         hwUpgradeStatus = err
                                     }
                                 )
@@ -1625,6 +2184,8 @@ fun WalletSecurityBottomSheet(
             OutlinedButton(
                 enabled = !anyAuthBusy,
                 onClick = {
+                    // F-7: Clear revealed secrets BEFORE opening Wipe confirmation dialog.
+                    clearRevealedSecrets()
                     wipeAuthError = null
                     showWipeConfirmDialog = true
                 },
@@ -1643,19 +2204,36 @@ fun WalletSecurityBottomSheet(
             }
             Spacer(modifier = Modifier.height(8.dp))
         }
+        }
     }
 
     if (showWipeConfirmDialog) {
         val wipeTitle = if (accountCount > 1) "REMOVE ACTIVE ACCOUNT?" else "WIPE LOCAL WALLET VAULT?"
-        val wipeBody = if (accountCount > 1) {
-            "This permanently removes \"$walletName\" from Android Keystore on this device. Your other ${accountCount - 1} wallet account(s) stay untouched. Without your $wordCount-word backup phrase, funds in \"$walletName\" cannot be recovered."
+        val backupTargetPhrase = if (hasPassphrase) {
+            "your $wordCount-word backup phrase AND exact BIP-39 passphrase"
         } else {
-            "This permanently wipes \"$walletName\" (your last remaining Main Wallet account) from Android Keystore on this device. Without your $wordCount-word backup phrase, your ML, tokens, and BTC cannot be recovered."
+            "your $wordCount-word backup phrase"
+        }
+        val wipeBody = if (accountCount > 1) {
+            "This permanently removes \"$walletName\" from Android Keystore on this device. Your other ${accountCount - 1} wallet account(s) stay untouched. Without $backupTargetPhrase, funds in \"$walletName\" cannot be recovered."
+        } else {
+            "This permanently wipes \"$walletName\" (your last remaining Main Wallet account) from Android Keystore on this device. Without $backupTargetPhrase, your ML, tokens, and BTC cannot be recovered."
+        }
+        val passphraseRiskBanner = if (hasPassphrase) {
+            "PASSPHRASE-PROTECTED WALLET: \"$walletName\" uses a BIP-39 passphrase. Restoring funds requires BOTH your $wordCount recovery words AND exact passphrase."
+        } else {
+            null
+        }
+        val ackText = if (hasPassphrase) {
+            "I have written down and verified BOTH the $wordCount-word recovery phrase AND the exact BIP-39 passphrase for \"$walletName\" offline."
+        } else {
+            "I have written down and verified the $wordCount-word recovery phrase for \"$walletName\" offline."
         }
         DestructiveTypedConfirmDialog(
             title = wipeTitle,
             warningBody = wipeBody,
-            acknowledgeCheckboxText = "I have written down and verified the $wordCount-word recovery phrase for \"$walletName\" offline.",
+            extraRiskBanner = passphraseRiskBanner,
+            acknowledgeCheckboxText = ackText,
             requiredKeyword = "WIPE",
             confirmButtonLabel = "HOLD TO WIPE VAULT",
             holdDurationMs = AccidentalTapGuardDefaults.CRITICAL_HOLD_DURATION_MS,
@@ -1672,7 +2250,10 @@ fun WalletSecurityBottomSheet(
             },
             onConfirm = {
                 if (isWiping) return@DestructiveTypedConfirmDialog
+                clearRevealedSecrets()
                 isWiping = true
+                pendingClearIfAuthFails = false
+                screenOffDuringAuth = false
                 wipeAuthError = null
                 InAppAuthPromptGuard.authenticateGuarded(
                     context = context,
@@ -1680,14 +2261,23 @@ fun WalletSecurityBottomSheet(
                     subtitle = "Authenticate to permanently remove \"$walletName\" from this device",
                     onSuccess = {
                         isWiping = false
-                        revealedMnemonic = null
+                        pendingClearIfAuthFails = false
+                        screenOffDuringAuth = false
+                        clearRevealedSecrets()
                         showWipeConfirmDialog = false
                         onWipeWallet()
                         onDismiss()
                     },
                     onError = { err ->
                         isWiping = false
-                        wipeAuthError = err
+                        if (screenOffDuringAuth || pendingClearIfAuthFails) {
+                            screenOffDuringAuth = false
+                            pendingClearIfAuthFails = false
+                            showWipeConfirmDialog = false
+                            wipeAuthError = null
+                        } else {
+                            wipeAuthError = err
+                        }
                     }
                 )
             }

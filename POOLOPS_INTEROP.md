@@ -356,7 +356,7 @@ When Mintlayer AIO is paired with `ML-PoolOps` AND running its standalone Mintla
 
 ---
 
-## 6. Implementation Status (`ML-PoolOps` v1.6.3+ & `Mintlayer AIO` v2.1.13+)
+## 6. Implementation Status (`ML-PoolOps` v1.6.4+ & `Mintlayer AIO` v2.1.14+)
 
 - **Shipped in `ML-PoolOps` (`src/server/companionInterop.ts`, `build/installer.nsh`)**:
   - Dedicated TLS 1.3 companion HTTPS listener (`TCP 3001-3029` fallback range), optional CA-signed Custom HTTPS Tunnel support, UDP LAN discovery responder (`UDP 41235`), scoped NSIS firewall rules (`TCP 3031`, `TCP 3001-3029`, `UDP 41235` on `private,domain`).

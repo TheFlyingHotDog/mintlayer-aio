@@ -36,6 +36,6 @@ object AppPrivacyAndLockStore {
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_APP_LOCK_ENABLED, enabled)
-            .apply()
+            .commit()
     }
 }

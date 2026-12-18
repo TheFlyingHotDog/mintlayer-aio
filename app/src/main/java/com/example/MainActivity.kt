@@ -104,6 +104,11 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // F-5: Block Android SystemUI Recents/Overview task snapshots on API 33+ without setting
+        // FLAG_SECURE so live Windows Phone Link mirroring remains intact.
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(false)
+        }
         InAppAuthPromptGuard.setDeferredLockListener(deferredLockCallback)
         runCatching {
             val filter = android.content.IntentFilter(Intent.ACTION_SCREEN_OFF)
@@ -205,6 +210,20 @@ class MainActivity : FragmentActivity() {
         if (viewModel.appLockEnabled.value && InAppAuthPromptGuard.consumePendingLockAfterPrompt()) {
             viewModel.lockAppIfEnabled()
         }
+        // F-11: If an intent arrived while camera capture or an in-app auth prompt was pending and
+        // returning to foreground did NOT engage App Lock (e.g., clean camera result or prompt
+        // succeeded), replay the deferred intent now instead of stranding it until next lock/unlock.
+        if (!shouldDeferIncomingIntentForAppLock(
+                isAppLocked = viewModel.isAppLocked.value,
+                appLockEnabled = viewModel.appLockEnabled.value,
+                awaitingCameraCapture = isAwaitingCameraCapture(),
+                pendingLockAfterPrompt = InAppAuthPromptGuard.isPendingLockAfterPrompt()
+            )
+        ) {
+            viewModel.consumeDeferredLockedIntent()?.let { pending ->
+                consumeAlertWalletIntent(pending)
+            }
+        }
         viewModel.onAppForegrounded()
     }
 
@@ -263,7 +282,13 @@ class MainActivity : FragmentActivity() {
         if ((intent.flags and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
             return
         }
-        if (viewModel.isAppLocked.value) {
+        if (shouldDeferIncomingIntentForAppLock(
+                isAppLocked = viewModel.isAppLocked.value,
+                appLockEnabled = viewModel.appLockEnabled.value,
+                awaitingCameraCapture = isAwaitingCameraCapture(),
+                pendingLockAfterPrompt = InAppAuthPromptGuard.isPendingLockAfterPrompt()
+            )
+        ) {
             val hasPayload = intent.data != null ||
                 !intent.getStringExtra("alert_wallet_address").isNullOrBlank() ||
                 intent.getBooleanExtra("open_alerts_tab", false)
@@ -314,7 +339,7 @@ class MainActivity : FragmentActivity() {
     companion object {
         internal const val CAMERA_CAPTURE_LOCK_GRACE_MS = 120_000L
         private val awaitingCameraCapture = java.util.concurrent.atomic.AtomicBoolean(false)
-        private val cameraCaptureStartedAtMs = java.util.concurrent.atomic.AtomicLong(0L)
+        private val cameraCaptureStartedAtMs = java.util.concurrent.atomic.AtomicLong(-1L)
 
         /**
          * Coordinates in-app OS Camera QR capture intents with [MainActivity.onStop] so launching
@@ -327,7 +352,7 @@ class MainActivity : FragmentActivity() {
                 awaitingCameraCapture.set(true)
             } else {
                 awaitingCameraCapture.set(false)
-                cameraCaptureStartedAtMs.set(0L)
+                cameraCaptureStartedAtMs.set(-1L)
             }
         }
 
@@ -335,12 +360,25 @@ class MainActivity : FragmentActivity() {
             if (!awaitingCameraCapture.get()) return false
             val started = cameraCaptureStartedAtMs.get()
             val age = nowElapsedMs - started
-            if (started <= 0L || age < 0L || age > CAMERA_CAPTURE_LOCK_GRACE_MS) {
+            if (started < 0L || age < 0L || age > CAMERA_CAPTURE_LOCK_GRACE_MS) {
                 awaitingCameraCapture.set(false)
-                cameraCaptureStartedAtMs.set(0L)
+                cameraCaptureStartedAtMs.set(-1L)
                 return false
             }
             return true
+        }
+
+        /**
+         * Returns `true` when an incoming intent must be deferred until App Lock unlocks or the
+         * in-flight camera/auth lock-deferral window resolves (F-11).
+         */
+        internal fun shouldDeferIncomingIntentForAppLock(
+            isAppLocked: Boolean,
+            appLockEnabled: Boolean,
+            awaitingCameraCapture: Boolean,
+            pendingLockAfterPrompt: Boolean
+        ): Boolean {
+            return isAppLocked || (appLockEnabled && (awaitingCameraCapture || pendingLockAfterPrompt))
         }
 
         /**
@@ -350,7 +388,7 @@ class MainActivity : FragmentActivity() {
          */
         internal fun consumeStaleCameraCaptureOnResume(): Boolean {
             val wasSet = awaitingCameraCapture.getAndSet(false)
-            cameraCaptureStartedAtMs.set(0L)
+            cameraCaptureStartedAtMs.set(-1L)
             return wasSet
         }
     }

@@ -1,15 +1,27 @@
 package com.example.ui.components
 
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
 import android.os.SystemClock
+import android.text.InputType
+import android.util.Base64
+import android.view.View
+import android.view.inputmethod.EditorInfo
 import androidx.biometric.BiometricPrompt
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.PlatformTextInputMethodRequest
 import androidx.core.text.HtmlCompat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -21,6 +33,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
 import java.security.MessageDigest
+import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -47,10 +60,38 @@ object InAppAuthPromptGuard {
     private val backgroundedDuringPrompt = AtomicBoolean(false)
     private val listenerLock = Any()
     private val deferredLockListeners = ArrayList<() -> Unit>()
+    private val screenOffListeners = ArrayList<() -> Unit>()
     @Volatile
     private var lastStartElapsedMs: Long = 0L
     @Volatile
     internal var elapsedClockMs: () -> Long = { SystemClock.elapsedRealtime() }
+    @Volatile
+    internal var canOfferHardwareVaultBindingOverride: ((Context, Boolean) -> Boolean)? = null
+    @Volatile
+    internal var canAuthenticateOverride: ((Context) -> Boolean)? = null
+    @Volatile
+    internal var isDeviceCredentialConfiguredOverride: ((Context) -> Boolean)? = null
+    @Volatile
+    internal var authenticateGuardedOverrideForTests: ((onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit)? = null
+
+    fun addScreenOffListener(listener: () -> Unit) {
+        synchronized(listenerLock) {
+            if (screenOffListeners.none { it === listener }) {
+                screenOffListeners.add(listener)
+            }
+        }
+    }
+
+    fun removeScreenOffListener(listener: () -> Unit) {
+        synchronized(listenerLock) {
+            screenOffListeners.removeAll { it === listener }
+        }
+    }
+
+    private fun notifyScreenOffListeners() {
+        val snapshot = synchronized(listenerLock) { screenOffListeners.toList() }
+        snapshot.forEach { runCatching { it.invoke() } }
+    }
 
     fun setDeferredLockListener(listener: (() -> Unit)?) {
         synchronized(listenerLock) {
@@ -127,6 +168,7 @@ object InAppAuthPromptGuard {
         activeCount.set(0)
         backgroundedDuringPrompt.set(false)
         pendingLockAfterPrompt.set(true)
+        notifyScreenOffListeners()
     }
 
     fun isPendingLockAfterPrompt(): Boolean {
@@ -155,8 +197,13 @@ object InAppAuthPromptGuard {
         lastStartElapsedMs = 0L
         synchronized(listenerLock) {
             deferredLockListeners.clear()
+            screenOffListeners.clear()
         }
         elapsedClockMs = clock
+        canOfferHardwareVaultBindingOverride = null
+        canAuthenticateOverride = null
+        isDeviceCredentialConfiguredOverride = null
+        authenticateGuardedOverrideForTests = null
     }
 
     private fun notifyDeferredLockListener() {
@@ -180,6 +227,14 @@ object InAppAuthPromptGuard {
             }
         }
         try {
+            val testOverride = authenticateGuardedOverrideForTests
+            if (testOverride != null) {
+                testOverride(
+                    { finishOnce(succeeded = true, action = onSuccess) },
+                    { err -> finishOnce(succeeded = false) { onError(err) } }
+                )
+                return
+            }
             com.example.wallet.BiometricAuthHelper.authenticate(
                 context = context,
                 title = title,
@@ -279,11 +334,12 @@ object InAppAuthPromptGuard {
      * slot to hardware user-authenticated Keystore (`setUserAuthenticationRequired(true)`):
      *  - When the device supports `BiometricPrompt.CryptoObject` binding, initializes the
      *    hardware-auth AES-GCM encrypt `Cipher` via [prepareEncryptCipher] and prompts the user
-     *    with a `CryptoObject`. On success, returns `(unlockedEncryptCipher, true)`.
-     *  - On devices without strong `CryptoObject` hardware (or if OEM KeyMint rejects user-auth
-     *    keygen), falls back to standard OS authentication when configured (or skips hardware
-     *    binding ONLY if [allowUnauthenticatedFallbackWhenNoDeviceLock] is explicitly `true` for
-     *    brand-new vault creation on an unlocked emulator/device without PIN).
+     *    with a `CryptoObject`. Fails closed if [prepareEncryptCipher] fails — NEVER silently
+     *    downgrades to non-hardware encryption when hardware vault binding is supported.
+     *  - On devices without hardware `CryptoObject` binding, requires standard OS authentication
+     *    when configured; permits unauthenticated fallback ONLY when BOTH
+     *    [allowUnauthenticatedFallbackWhenNoDeviceLock] is `true` AND the device has no screen
+     *    lock configured (`!isDeviceCredentialConfigured`).
      */
     fun authenticateForVaultEncryptGuarded(
         context: Context,
@@ -295,32 +351,41 @@ object InAppAuthPromptGuard {
         onSuccess: (unlockedEncryptCipher: Cipher?, hardwareAuthEnabled: Boolean) -> Unit,
         onError: (String) -> Unit
     ) {
-        if (com.example.wallet.BiometricAuthHelper.canOfferHardwareVaultBinding(
+        val canOfferHw = canOfferHardwareVaultBindingOverride?.invoke(context, allowDeviceCredentialOnApi30Plus)
+            ?: com.example.wallet.BiometricAuthHelper.canOfferHardwareVaultBinding(
                 context = context,
                 allowDeviceCredentialOnApi30Plus = allowDeviceCredentialOnApi30Plus
             )
-        ) {
-            val encryptCipher = prepareEncryptCipher().getOrNull()
-            if (encryptCipher != null) {
-                authenticateWithCryptoObjectGuarded(
-                    context = context,
-                    title = title,
-                    subtitle = subtitle,
-                    cryptoObject = BiometricPrompt.CryptoObject(encryptCipher),
-                    allowDeviceCredentialOnApi30Plus = allowDeviceCredentialOnApi30Plus,
-                    onSuccess = { unlocked ->
-                        if (unlocked == null) {
-                            onError("Hardware authentication did not return an unlocked encryption cipher.")
-                        } else {
-                            onSuccess(unlocked, true)
-                        }
-                    },
-                    onError = onError
+        if (canOfferHw) {
+            val encryptCipher = prepareEncryptCipher().getOrElse { err ->
+                onError(
+                    err.message?.takeIf { it.isNotBlank() }
+                        ?: "Unable to initialize hardware-protected Keystore encryption cipher. Refusing to downgrade wallet encryption."
                 )
                 return
             }
+            authenticateWithCryptoObjectGuarded(
+                context = context,
+                title = title,
+                subtitle = subtitle,
+                cryptoObject = BiometricPrompt.CryptoObject(encryptCipher),
+                allowDeviceCredentialOnApi30Plus = allowDeviceCredentialOnApi30Plus,
+                onSuccess = { unlocked ->
+                    if (unlocked == null) {
+                        onError("Hardware authentication did not return an unlocked encryption cipher.")
+                    } else {
+                        onSuccess(unlocked, true)
+                    }
+                },
+                onError = onError
+            )
+            return
         }
-        if (com.example.wallet.BiometricAuthHelper.canAuthenticate(context)) {
+        val canAuth = canAuthenticateOverride?.invoke(context)
+            ?: com.example.wallet.BiometricAuthHelper.canAuthenticate(context)
+        val deviceSecure = isDeviceCredentialConfiguredOverride?.invoke(context)
+            ?: com.example.wallet.BiometricAuthHelper.isDeviceCredentialConfigured(context)
+        if (canAuth) {
             authenticateGuarded(
                 context = context,
                 title = title,
@@ -328,10 +393,150 @@ object InAppAuthPromptGuard {
                 onSuccess = { onSuccess(null, false) },
                 onError = onError
             )
-        } else if (allowUnauthenticatedFallbackWhenNoDeviceLock) {
+        } else if (allowUnauthenticatedFallbackWhenNoDeviceLock && !deviceSecure) {
             onSuccess(null, false)
+        } else if (deviceSecure) {
+            onError("Device biometric or screen-lock authentication is temporarily unavailable. Unlock your phone and try again.")
         } else {
             onError("Set a device screen lock (PIN, pattern, or fingerprint) in Android Settings to enable hardware-protected wallet keys.")
+        }
+    }
+}
+
+/**
+ * Applies IME incognito and no-suggestions flags directly to an [EditorInfo] for secret entry
+ * fields (BIP-39 recovery phrases, passphrases, backup verification words, HTLC preimages).
+ *
+ * `TYPE_TEXT_FLAG_NO_SUGGESTIONS` is a `TYPE_CLASS_TEXT`-specific bitmask and is only ORed when
+ * the input class is `TYPE_CLASS_TEXT` (or unset `TYPE_NULL`), avoiding flag pollution on numeric
+ * fields rendered inside the same security scope.
+ */
+internal fun applySecretImeFlags(outAttributes: EditorInfo) {
+    outAttributes.imeOptions = outAttributes.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+    val inputClass = outAttributes.inputType and InputType.TYPE_MASK_CLASS
+    if (outAttributes.inputType == InputType.TYPE_NULL || inputClass == InputType.TYPE_CLASS_TEXT) {
+        outAttributes.inputType = outAttributes.inputType or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+    }
+}
+
+private data class AutofillOptOutState(
+    val originalMode: Int,
+    var refCount: Int
+)
+
+private object SecretAutofillOptOutRegistry {
+    private val activeByView = WeakHashMap<View, AutofillOptOutState>()
+
+    @Synchronized
+    fun acquire(view: View) {
+        val existing = activeByView[view]
+        if (existing != null) {
+            existing.refCount += 1
+        } else {
+            activeByView[view] = AutofillOptOutState(
+                originalMode = view.importantForAutofill,
+                refCount = 1
+            )
+        }
+        view.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+    }
+
+    @Synchronized
+    fun release(view: View) {
+        val existing = activeByView[view] ?: return
+        existing.refCount -= 1
+        if (existing.refCount <= 0) {
+            activeByView.remove(view)
+            view.importantForAutofill = existing.originalMode
+        }
+    }
+}
+
+/**
+ * Wraps secret-bearing dialogs/sheets to:
+ *  1. Opt the dialog view subtree out of Android Autofill (`IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS`),
+ *     with per-view reference counting so nested scopes never prematurely restore autofill.
+ *  2. Intercept Compose platform text input requests and enforce `IME_FLAG_NO_PERSONALIZED_LEARNING`
+ *     plus `TYPE_TEXT_FLAG_NO_SUGGESTIONS` on every secret text input field.
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun SecretInputSecurityScope(content: @Composable () -> Unit) {
+    val view = LocalView.current
+    DisposableEffect(view) {
+        SecretAutofillOptOutRegistry.acquire(view)
+        onDispose {
+            SecretAutofillOptOutRegistry.release(view)
+        }
+    }
+    InterceptPlatformTextInput(
+        interceptor = { request, nextHandler ->
+            val wrapped = PlatformTextInputMethodRequest { outAttributes ->
+                val connection = request.createInputConnection(outAttributes)
+                applySecretImeFlags(outAttributes)
+                connection
+            }
+            nextHandler.startInputMethod(wrapped)
+        },
+        content = content
+    )
+}
+
+/**
+ * Lifecycle + `ACTION_SCREEN_OFF` observer for secret-bearing dialogs/sheets so backgrounding
+ * (`ON_PAUSE`/`ON_STOP`) and device screen-off (`ACTION_SCREEN_OFF`, including during an active
+ * `BiometricPrompt`) reliably mask or wipe secret state and cancel temporary paste grace windows.
+ */
+@Composable
+fun SecretScreenLifecycleEffect(
+    onPause: () -> Unit,
+    onStop: () -> Unit = onPause,
+    onScreenOff: () -> Unit = onStop
+) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val context = LocalContext.current
+    val currentOnPause by rememberUpdatedState(onPause)
+    val currentOnStop by rememberUpdatedState(onStop)
+    val currentOnScreenOff by rememberUpdatedState(onScreenOff)
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> currentOnPause()
+                Lifecycle.Event.ON_STOP -> currentOnStop()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+
+        val guardListener: () -> Unit = { currentOnScreenOff() }
+        InAppAuthPromptGuard.addScreenOffListener(guardListener)
+
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                    currentOnScreenOff()
+                }
+            }
+        }
+        val appCtx = context.applicationContext
+        val registered = runCatching {
+            val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appCtx.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                appCtx.registerReceiver(receiver, filter)
+            }
+            true
+        }.getOrDefault(false)
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            InAppAuthPromptGuard.removeScreenOffListener(guardListener)
+            if (registered) {
+                runCatching { appCtx.unregisterReceiver(receiver) }
+            }
         }
     }
 }
@@ -419,11 +624,19 @@ const val DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS = 45_000L
  * where `EXTRA_IS_SENSITIVE` is ignored by the OS).
  */
 object SensitiveClipboardGuard {
+    private const val PREFS_NAME = "ml_sensitive_clipboard_guard_v1"
+    private const val KEY_DIGEST_B64 = "digest_sha256_b64"
+    private const val KEY_EXPIRES_ELAPSED_MS = "expires_at_elapsed_ms"
+    private const val KEY_EXPIRES_WALL_MS = "expires_at_wall_ms"
+    private const val KEY_CLEAR_IN_BG = "clear_when_unreadable_in_bg"
+    private const val KEY_BG_ATTEMPTED = "bg_clear_attempted"
+
     private data class TrackedClip(
         val token: Long,
         val digest: ByteArray,
         val expiresAtElapsedMs: Long,
-        val runnable: Runnable,
+        val expiresAtWallMs: Long,
+        val runnable: Runnable?,
         val clearWhenUnreadableInBackground: Boolean,
         val backgroundClearAttempted: Boolean = false
     )
@@ -432,11 +645,15 @@ object SensitiveClipboardGuard {
     private val generation = AtomicLong(0L)
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private var activeTracked: TrackedClip? = null
+    private var cachedAppContext: Context? = null
     private var activityResumed: Boolean = false
     private var windowFocused: Boolean = false
 
     @Volatile
     internal var elapsedClockMs: () -> Long = { SystemClock.elapsedRealtime() }
+
+    @Volatile
+    internal var wallClockMs: () -> Long = { System.currentTimeMillis() }
 
     @Volatile
     internal var sdkIntProvider: () -> Int = { Build.VERSION.SDK_INT }
@@ -451,6 +668,57 @@ object SensitiveClipboardGuard {
         mainHandler.removeCallbacks(task)
     }
 
+    private fun persistTracked(context: Context, tracked: TrackedClip) {
+        runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putString(KEY_DIGEST_B64, Base64.encodeToString(tracked.digest, Base64.NO_WRAP))
+                .putLong(KEY_EXPIRES_ELAPSED_MS, tracked.expiresAtElapsedMs)
+                .putLong(KEY_EXPIRES_WALL_MS, tracked.expiresAtWallMs)
+                .putBoolean(KEY_CLEAR_IN_BG, tracked.clearWhenUnreadableInBackground)
+                .putBoolean(KEY_BG_ATTEMPTED, tracked.backgroundClearAttempted)
+                .commit()
+        }
+    }
+
+    private fun clearPersisted(context: Context?) {
+        val ctx = context ?: synchronized(lock) { cachedAppContext } ?: return
+        runCatching {
+            ctx.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .clear()
+                .commit()
+        }
+    }
+
+    private fun hydrateTrackedIfNeededLocked(context: Context): TrackedClip? {
+        cachedAppContext = context.applicationContext
+        activeTracked?.let { return it }
+        val prefs = runCatching {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        }.getOrNull() ?: return null
+        val digestB64 = prefs.getString(KEY_DIGEST_B64, null)?.takeIf { it.isNotBlank() } ?: return null
+        val digest = runCatching { Base64.decode(digestB64, Base64.NO_WRAP) }
+            .getOrNull()
+            ?.takeIf { it.size == 32 }
+            ?: return null
+        val expiresElapsed = prefs.getLong(KEY_EXPIRES_ELAPSED_MS, 0L)
+        val expiresWall = prefs.getLong(KEY_EXPIRES_WALL_MS, 0L)
+        val clearInBg = prefs.getBoolean(KEY_CLEAR_IN_BG, true)
+        val bgAttempted = prefs.getBoolean(KEY_BG_ATTEMPTED, false)
+        val hydrated = TrackedClip(
+            token = generation.incrementAndGet(),
+            digest = digest,
+            expiresAtElapsedMs = expiresElapsed,
+            expiresAtWallMs = expiresWall,
+            runnable = null,
+            clearWhenUnreadableInBackground = clearInBg,
+            backgroundClearAttempted = bgAttempted
+        )
+        activeTracked = hydrated
+        return hydrated
+    }
+
     internal fun scheduleAutoClear(
         context: Context,
         secret: String,
@@ -461,7 +729,8 @@ object SensitiveClipboardGuard {
         val appCtx = context.applicationContext
         val digest = sha256(secret)
         val token = generation.incrementAndGet()
-        val expiresAt = elapsedClockMs() + ttlMs
+        val expiresAtElapsed = elapsedClockMs() + ttlMs
+        val expiresAtWall = wallClockMs() + ttlMs
         val task = Runnable {
             val (focusedNow, resumedNow) = synchronized(lock) { windowFocused to activityResumed }
             clearIfMatching(
@@ -472,19 +741,23 @@ object SensitiveClipboardGuard {
                 allowBlindBackgroundClear = !focusedNow && !resumedNow
             )
         }
+        val nextTracked = TrackedClip(
+            token = token,
+            digest = digest,
+            expiresAtElapsedMs = expiresAtElapsed,
+            expiresAtWallMs = expiresAtWall,
+            runnable = task,
+            clearWhenUnreadableInBackground = clearWhenUnreadableInBackground,
+            backgroundClearAttempted = false
+        )
         val previous = synchronized(lock) {
+            cachedAppContext = appCtx
             val prev = activeTracked
-            activeTracked = TrackedClip(
-                token = token,
-                digest = digest,
-                expiresAtElapsedMs = expiresAt,
-                runnable = task,
-                clearWhenUnreadableInBackground = clearWhenUnreadableInBackground,
-                backgroundClearAttempted = false
-            )
+            activeTracked = nextTracked
             prev
         }
-        previous?.let { runCatching { cancelScheduled(it.runnable) } }
+        persistTracked(appCtx, nextTracked)
+        previous?.runnable?.let { runCatching { cancelScheduled(it) } }
         runCatching { scheduleDelayed(ttlMs, task) }
     }
 
@@ -492,13 +765,15 @@ object SensitiveClipboardGuard {
      * Cancels any armed sensitive clipboard wipe (e.g., when the app itself overwrites the
      * clipboard with non-sensitive public data like a receive address).
      */
-    fun cancelPendingAutoClear() {
-        val previous = synchronized(lock) {
+    fun cancelPendingAutoClear(context: Context? = null) {
+        val (previous, ctxToClear) = synchronized(lock) {
+            if (context != null) cachedAppContext = context.applicationContext
             val prev = activeTracked
             activeTracked = null
-            prev
+            prev to (context ?: cachedAppContext)
         }
-        previous?.let { runCatching { cancelScheduled(it.runnable) } }
+        clearPersisted(ctxToClear)
+        previous?.runnable?.let { runCatching { cancelScheduled(it) } }
     }
 
     /**
@@ -509,6 +784,7 @@ object SensitiveClipboardGuard {
      */
     fun onActivityResumed(context: Context, hasWindowFocus: Boolean) {
         synchronized(lock) {
+            cachedAppContext = context.applicationContext
             activityResumed = true
             windowFocused = hasWindowFocus
         }
@@ -521,10 +797,12 @@ object SensitiveClipboardGuard {
 
     /**
      * Records window focus changes. When [hasFocus] becomes `true`, Android 10+ (API 29+) permits
-     * reading `primaryClip` again so any expired secret undergoes a final SHA-256-verified sweep.
+     * reading `primaryClip` again so any expired secret undergoes a final SHA-256-verified sweep
+     * (including persisted digests surviving process death).
      */
     fun onWindowFocusChanged(context: Context, hasFocus: Boolean) {
         synchronized(lock) {
+            cachedAppContext = context.applicationContext
             windowFocused = hasFocus
         }
         if (hasFocus) {
@@ -543,6 +821,7 @@ object SensitiveClipboardGuard {
      */
     fun onActivityStopped(context: Context) {
         synchronized(lock) {
+            cachedAppContext = context.applicationContext
             activityResumed = false
             windowFocused = false
         }
@@ -556,29 +835,68 @@ object SensitiveClipboardGuard {
     /**
      * Re-checks any expired sensitive clipboard entry when the app returns to foreground or gains
      * window focus (`MainActivity.onWindowFocusChanged(true)`), verifying SHA-256 once Android 10+
-     * permits reading `primaryClip` again.
+     * permits reading `primaryClip` again. Survives process death by hydrating persisted SHA-256
+     * digest + expiry metadata from private SharedPreferences.
      */
     fun clearExpiredIfNeeded(
         context: Context,
         hasWindowFocus: Boolean = false,
         allowBlindBackgroundClear: Boolean = false
     ) {
-        val snapshot = synchronized(lock) { activeTracked } ?: return
-        if (elapsedClockMs() >= snapshot.expiresAtElapsedMs) {
+        val appCtx = context.applicationContext
+        val snapshot = synchronized(lock) { hydrateTrackedIfNeededLocked(appCtx) } ?: return
+        val nowElapsed = elapsedClockMs()
+        val nowWall = wallClockMs()
+        val isExpired = nowElapsed >= snapshot.expiresAtElapsedMs ||
+            (snapshot.expiresAtWallMs > 0L && nowWall >= snapshot.expiresAtWallMs)
+        if (isExpired) {
             clearIfMatching(
-                context = context.applicationContext,
+                context = appCtx,
                 token = snapshot.token,
                 expectedDigest = snapshot.digest,
                 hasWindowFocus = hasWindowFocus,
                 allowBlindBackgroundClear = allowBlindBackgroundClear
             )
+        } else if (snapshot.runnable == null) {
+            // Hydrated after process death BEFORE expiry: re-arm delayed auto-clear for the
+            // remaining TTL so staying in foreground past expiry still sweeps the secret cleanly.
+            val remainingElapsed = (snapshot.expiresAtElapsedMs - nowElapsed).coerceAtLeast(1L)
+            val remainingMs = if (snapshot.expiresAtWallMs > 0L) {
+                minOf(remainingElapsed, (snapshot.expiresAtWallMs - nowWall).coerceAtLeast(1L))
+            } else {
+                remainingElapsed
+            }
+            val token = snapshot.token
+            val digest = snapshot.digest
+            val task = Runnable {
+                val (focusedNow, resumedNow) = synchronized(lock) { windowFocused to activityResumed }
+                clearIfMatching(
+                    context = appCtx,
+                    token = token,
+                    expectedDigest = digest,
+                    hasWindowFocus = focusedNow,
+                    allowBlindBackgroundClear = !focusedNow && !resumedNow
+                )
+            }
+            val armed = synchronized(lock) {
+                val current = activeTracked
+                if (current != null && current.token == token && current.runnable == null) {
+                    activeTracked = current.copy(runnable = task)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (armed) {
+                runCatching { scheduleDelayed(remainingMs, task) }
+            }
         }
     }
 
     internal fun hasPendingAutoClear(): Boolean = synchronized(lock) { activeTracked != null }
 
     private fun wipeClipboard(cm: ClipboardManager): Boolean {
-        val cleared = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && sdkIntProvider() >= Build.VERSION_CODES.P) {
+        val cleared = if (sdkIntProvider() >= Build.VERSION_CODES.P) {
             runCatching {
                 cm.clearPrimaryClip()
                 true
@@ -602,7 +920,10 @@ object SensitiveClipboardGuard {
         hasWindowFocus: Boolean = false,
         allowBlindBackgroundClear: Boolean = !hasWindowFocus
     ): Boolean {
-        val currentTracked = synchronized(lock) { activeTracked }
+        val currentTracked = synchronized(lock) {
+            cachedAppContext = context.applicationContext
+            activeTracked
+        }
         if (currentTracked != null && currentTracked.token != token) {
             return false
         }
@@ -613,11 +934,14 @@ object SensitiveClipboardGuard {
                 // If we currently have window focus (or are on API <= 28 where background reads are
                 // not redacted), a null/empty primaryClip means the clipboard is already empty.
                 if (hasWindowFocus || sdkIntProvider() < Build.VERSION_CODES.Q) {
+                    var retired = false
                     synchronized(lock) {
                         if (activeTracked?.token == token) {
                             activeTracked = null
+                            retired = true
                         }
                     }
+                    if (retired) clearPersisted(context)
                     return false
                 }
                 // On Android 10+ (API 29+), background apps receive null from primaryClip even when
@@ -635,36 +959,45 @@ object SensitiveClipboardGuard {
                     return false
                 }
                 val wiped = wipeClipboard(cm)
-                synchronized(lock) {
+                val updated = synchronized(lock) {
                     val active = activeTracked
                     if (active != null && active.token == token) {
-                        activeTracked = active.copy(backgroundClearAttempted = true)
-                    }
+                        active.copy(backgroundClearAttempted = true).also { activeTracked = it }
+                    } else null
+                }
+                if (updated != null) {
+                    persistTracked(context, updated)
                 }
                 return wiped
             }
             val currentText = clip.getItemAt(0)?.coerceToText(context)?.toString()
             if (currentText != null && MessageDigest.isEqual(sha256(currentText), expectedDigest)) {
                 val wiped = wipeClipboard(cm)
+                var retired = false
                 synchronized(lock) {
                     if (activeTracked?.token == token) {
                         activeTracked = null
+                        retired = true
                     }
                 }
+                if (retired) clearPersisted(context)
                 wiped
             } else {
                 // User replaced clipboard with unrelated content; do NOT overwrite it.
+                var retired = false
                 synchronized(lock) {
                     if (activeTracked?.token == token) {
                         activeTracked = null
+                        retired = true
                     }
                 }
+                if (retired) clearPersisted(context)
                 false
             }
         }.getOrDefault(false)
     }
 
-    internal fun resetForTests() {
+    internal fun simulateProcessDeathForTests() {
         val prev = synchronized(lock) {
             val p = activeTracked
             activeTracked = null
@@ -672,15 +1005,35 @@ object SensitiveClipboardGuard {
             windowFocused = false
             p
         }
-        prev?.let { runCatching { cancelScheduled(it.runnable) } }
+        prev?.runnable?.let { runCatching { cancelScheduled(it) } }
+    }
+
+    internal fun resetForTests(context: Context? = null) {
+        val (prev, ctxToClear) = synchronized(lock) {
+            val p = activeTracked
+            val ctx = context ?: cachedAppContext
+            activeTracked = null
+            cachedAppContext = null
+            activityResumed = false
+            windowFocused = false
+            p to ctx
+        }
+        clearPersisted(ctxToClear)
+        prev?.runnable?.let { runCatching { cancelScheduled(it) } }
         elapsedClockMs = { SystemClock.elapsedRealtime() }
+        wallClockMs = { System.currentTimeMillis() }
         sdkIntProvider = { Build.VERSION.SDK_INT }
         scheduleDelayed = { delayMs, task -> mainHandler.postDelayed(task, delayMs) }
         cancelScheduled = { task -> mainHandler.removeCallbacks(task) }
     }
 
     private fun sha256(value: String): ByteArray {
-        return MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        val bytes = value.toByteArray(Charsets.UTF_8)
+        return try {
+            MessageDigest.getInstance("SHA-256").digest(bytes)
+        } finally {
+            bytes.fill(0)
+        }
     }
 }
 
@@ -749,7 +1102,7 @@ fun copyPlainTextToClipboardSafe(
         } else {
             // Our own app just replaced the clipboard with non-sensitive text; disarm any
             // prior sensitive auto-clear timer so it never wipes this later public copy.
-            SensitiveClipboardGuard.cancelPendingAutoClear()
+            SensitiveClipboardGuard.cancelPendingAutoClear(context)
         }
     }
     return copied

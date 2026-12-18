@@ -1369,7 +1369,8 @@ class MintlayerSurveillanceViewModel internal constructor(
             isSyncing = isSyncing,
             statusMessage = statusMessage,
             hasLegacyIsolatedPayoutsVault = legacyProfile != null,
-            legacyIsolatedPayoutsAddress = legacyProfile?.primaryReceiveAddress
+            legacyIsolatedPayoutsAddress = legacyProfile?.primaryReceiveAddress,
+            legacyIsolatedPayoutsHasPassphrase = legacyProfile?.hasPassphrase == true
         )
     }
 
@@ -1457,6 +1458,14 @@ class MintlayerSurveillanceViewModel internal constructor(
                         return@withContext Result.failure<NonCustodialVaultProfile>(
                             IllegalArgumentException(
                                 "This recovery phrase matches your Cold Decommission Vault. Keep Cold Decommission strictly separate from Main Wallet accounts."
+                            )
+                        )
+                    }
+                    val legacyPayoutsAddr = poolPayoutsVaultManager.loadProfile()?.primaryReceiveAddress
+                    if (!legacyPayoutsAddr.isNullOrBlank() && legacyPayoutsAddr.equals(candidateAddr, ignoreCase = true)) {
+                        return@withContext Result.failure<NonCustodialVaultProfile>(
+                            IllegalArgumentException(
+                                "This recovery phrase matches your legacy isolated Pool Payouts vault. Use 'Import Legacy Pool Payouts' to migrate it cleanly."
                             )
                         )
                     }
@@ -1758,12 +1767,35 @@ class MintlayerSurveillanceViewModel internal constructor(
     fun revealPoolOperatorRecoveryPhrase(
         role: PoolOperatorWalletRole,
         onResult: (Result<String>) -> Unit,
+        unlockedCipher: Cipher? = null,
+        expectedAccountId: String? = null
+    ) {
+        revealPoolOperatorRecoverySecret(
+            role = role,
+            expectedAccountId = expectedAccountId,
+            onResult = { res -> onResult(res.map { it.mnemonic }) },
+            unlockedCipher = unlockedCipher
+        )
+    }
+
+    fun revealPoolOperatorRecoverySecret(
+        role: PoolOperatorWalletRole,
+        expectedAccountId: String? = null,
+        onResult: (Result<com.example.wallet.RevealedVaultSecret>) -> Unit,
         unlockedCipher: Cipher? = null
     ) {
         val targetVault = vaultForPoolRole(role)
         viewModelScope.launch {
             val res = withContext(Dispatchers.Default) {
-                targetVault.withDecryptedSecret(unlockedCipher = unlockedCipher) { mnemonic, _ -> mnemonic }
+                targetVault.withDecryptedSecret(
+                    expectedAccountId = expectedAccountId,
+                    unlockedCipher = unlockedCipher
+                ) { mnemonic, passphrase ->
+                    com.example.wallet.RevealedVaultSecret(
+                        mnemonic = mnemonic,
+                        passphrase = passphrase?.takeIf { it.isNotEmpty() }
+                    )
+                }
             }
             onResult(res)
         }
@@ -2831,9 +2863,46 @@ class MintlayerSurveillanceViewModel internal constructor(
             }
             val resultToDeliver: Result<NonCustodialVaultProfile> = try {
                 val res = withContext(Dispatchers.Default) {
+                    val validation = Bip39MnemonicEngine.validateMnemonic(rawMnemonic)
+                    if (!validation.isValid) {
+                        return@withContext Result.failure<NonCustodialVaultProfile>(
+                            IllegalArgumentException(validation.errorMessage)
+                        )
+                    }
+                    val cleanPass = passphrase?.takeIf { it.isNotEmpty() }
+                    // F-8: Enforce bidirectional Cold Decommission Vault isolation before saving into Main Wallet.
+                    val candidateAddr = runCatching {
+                        val derived = cryptoEngine.deriveMainnetAccount(
+                            validation.normalizedPhrase,
+                            cleanPass
+                        )
+                        try {
+                            derived.primaryReceiveAddress
+                        } finally {
+                            derived.wipePrivateMaterial()
+                        }
+                    }.getOrElse { err ->
+                        return@withContext Result.failure<NonCustodialVaultProfile>(err)
+                    }
+                    val coldAddr = coldDecommVaultManager.loadProfile()?.primaryReceiveAddress
+                    if (!coldAddr.isNullOrBlank() && coldAddr.equals(candidateAddr, ignoreCase = true)) {
+                        return@withContext Result.failure<NonCustodialVaultProfile>(
+                            IllegalArgumentException(
+                                "This recovery phrase matches your Cold Decommission Vault. Keep your Cold Decommission seed strictly isolated from the hot Main Wallet."
+                            )
+                        )
+                    }
+                    val legacyPayoutsAddr = poolPayoutsVaultManager.loadProfile()?.primaryReceiveAddress
+                    if (!legacyPayoutsAddr.isNullOrBlank() && legacyPayoutsAddr.equals(candidateAddr, ignoreCase = true)) {
+                        return@withContext Result.failure<NonCustodialVaultProfile>(
+                            IllegalArgumentException(
+                                "This recovery phrase matches your legacy isolated Pool Payouts vault. Use 'Import Legacy Pool Payouts' in Pool Operator to migrate it cleanly."
+                            )
+                        )
+                    }
                     walletVaultManager.createOrImportVault(
-                        rawMnemonic = rawMnemonic,
-                        passphrase = passphrase,
+                        rawMnemonic = validation.normalizedPhrase,
+                        passphrase = cleanPass,
                         walletName = walletName,
                         backupVerified = backupVerified,
                         requireHardwareUserAuth = requireHardwareUserAuth || (unlockedEncryptCipher != null),
@@ -3577,11 +3646,32 @@ class MintlayerSurveillanceViewModel internal constructor(
 
     fun revealNonCustodialRecoveryPhrase(
         onResult: (Result<String>) -> Unit,
+        unlockedCipher: Cipher? = null,
+        expectedAccountId: String? = null
+    ) {
+        revealNonCustodialRecoverySecret(
+            expectedAccountId = expectedAccountId,
+            onResult = { res -> onResult(res.map { it.mnemonic }) },
+            unlockedCipher = unlockedCipher
+        )
+    }
+
+    fun revealNonCustodialRecoverySecret(
+        expectedAccountId: String? = null,
+        onResult: (Result<com.example.wallet.RevealedVaultSecret>) -> Unit,
         unlockedCipher: Cipher? = null
     ) {
         viewModelScope.launch {
             val res = withContext(Dispatchers.Default) {
-                walletVaultManager.withDecryptedSecret(unlockedCipher = unlockedCipher) { mnemonic, _ -> mnemonic }
+                walletVaultManager.withDecryptedSecret(
+                    expectedAccountId = expectedAccountId,
+                    unlockedCipher = unlockedCipher
+                ) { mnemonic, passphrase ->
+                    com.example.wallet.RevealedVaultSecret(
+                        mnemonic = mnemonic,
+                        passphrase = passphrase?.takeIf { it.isNotEmpty() }
+                    )
+                }
             }
             onResult(res)
         }
