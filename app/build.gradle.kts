@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
@@ -12,8 +14,8 @@ android {
     applicationId = "com.aistudio.mlsurveillance.qwnxkr"
     minSdk = 24
     targetSdk = 36
-    versionCode = 24
-    versionName = "2.1.12"
+    versionCode = 25
+    versionName = "2.1.13"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -190,6 +192,40 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.test.manifest)
   "kspDebug"(libs.androidx.room.compiler)
   "kspRelease"(libs.androidx.room.compiler)
+}
+
+// Build-time SHA-256 verification for vendored native Rust bindings AAR (mintlayer-wallet-bindings-0.2.0.aar)
+val verifyWalletBindingsAarSha256 = tasks.register("verifyWalletBindingsAarSha256") {
+  group = "verification"
+  description = "Verifies SHA-256 checksum of vendored app/libs/mintlayer-wallet-bindings-0.2.0.aar before build."
+  val aarFile = layout.projectDirectory.file("libs/mintlayer-wallet-bindings-0.2.0.aar")
+  val expectedSha256 = "d577951eb071d179c46a3cbcdace671bec62513a0c9eb4dcd89aaa25dd276ea5"
+  inputs.file(aarFile)
+  doLast {
+    val file = aarFile.asFile
+    if (!file.isFile) {
+      throw GradleException("Missing required vendored native AAR: ${file.absolutePath}")
+    }
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { input ->
+      val buf = ByteArray(16_384)
+      while (true) {
+        val read = input.read(buf)
+        if (read <= 0) break
+        digest.update(buf, 0, read)
+      }
+    }
+    val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
+    if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
+      throw GradleException(
+        "SHA-256 mismatch for ${file.name}!\n  Expected: $expectedSha256\n  Actual:   $actualSha256"
+      )
+    }
+  }
+}
+
+tasks.named("preBuild").configure {
+  dependsOn(verifyWalletBindingsAarSha256)
 }
 
 // Unit and instrumentation tests define no Room @Database/@Dao/@Entity symbols.

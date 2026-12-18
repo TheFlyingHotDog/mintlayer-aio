@@ -423,16 +423,23 @@ object SensitiveClipboardGuard {
         val token: Long,
         val digest: ByteArray,
         val expiresAtElapsedMs: Long,
-        val runnable: Runnable
+        val runnable: Runnable,
+        val clearWhenUnreadableInBackground: Boolean,
+        val backgroundClearAttempted: Boolean = false
     )
 
     private val lock = Any()
     private val generation = AtomicLong(0L)
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private var activeTracked: TrackedClip? = null
+    private var activityResumed: Boolean = false
+    private var windowFocused: Boolean = false
 
     @Volatile
     internal var elapsedClockMs: () -> Long = { SystemClock.elapsedRealtime() }
+
+    @Volatile
+    internal var sdkIntProvider: () -> Int = { Build.VERSION.SDK_INT }
 
     @Volatile
     internal var scheduleDelayed: (Long, Runnable) -> Unit = { delayMs, task ->
@@ -444,14 +451,26 @@ object SensitiveClipboardGuard {
         mainHandler.removeCallbacks(task)
     }
 
-    internal fun scheduleAutoClear(context: Context, secret: String, ttlMs: Long) {
+    internal fun scheduleAutoClear(
+        context: Context,
+        secret: String,
+        ttlMs: Long,
+        clearWhenUnreadableInBackground: Boolean = true
+    ) {
         if (ttlMs <= 0L) return
         val appCtx = context.applicationContext
         val digest = sha256(secret)
         val token = generation.incrementAndGet()
         val expiresAt = elapsedClockMs() + ttlMs
         val task = Runnable {
-            clearIfMatching(appCtx, token, digest)
+            val (focusedNow, resumedNow) = synchronized(lock) { windowFocused to activityResumed }
+            clearIfMatching(
+                context = appCtx,
+                token = token,
+                expectedDigest = digest,
+                hasWindowFocus = focusedNow,
+                allowBlindBackgroundClear = !focusedNow && !resumedNow
+            )
         }
         val previous = synchronized(lock) {
             val prev = activeTracked
@@ -459,7 +478,9 @@ object SensitiveClipboardGuard {
                 token = token,
                 digest = digest,
                 expiresAtElapsedMs = expiresAt,
-                runnable = task
+                runnable = task,
+                clearWhenUnreadableInBackground = clearWhenUnreadableInBackground,
+                backgroundClearAttempted = false
             )
             prev
         }
@@ -468,17 +489,119 @@ object SensitiveClipboardGuard {
     }
 
     /**
-     * Re-checks any expired sensitive clipboard entry when the app returns to foreground (e.g.
-     * after the TTL elapsed while backgrounded on Android 10+ where background clipboard reads are blocked).
+     * Cancels any armed sensitive clipboard wipe (e.g., when the app itself overwrites the
+     * clipboard with non-sensitive public data like a receive address).
      */
-    fun clearExpiredIfNeeded(context: Context) {
-        val snapshot = synchronized(lock) { activeTracked } ?: return
-        if (elapsedClockMs() >= snapshot.expiresAtElapsedMs) {
-            clearIfMatching(context.applicationContext, snapshot.token, snapshot.digest)
+    fun cancelPendingAutoClear() {
+        val previous = synchronized(lock) {
+            val prev = activeTracked
+            activeTracked = null
+            prev
+        }
+        previous?.let { runCatching { cancelScheduled(it.runnable) } }
+    }
+
+    /**
+     * Records Activity resume and runs a hash-verified check if window focus is already held.
+     * Never blindly wipes an unreadable clipboard during `onResume()` before `onWindowFocusChanged(true)`
+     * restores Android 10+ clipboard read access (prevents clobbering unrelated copies after OS
+     * cached-app freezing).
+     */
+    fun onActivityResumed(context: Context, hasWindowFocus: Boolean) {
+        synchronized(lock) {
+            activityResumed = true
+            windowFocused = hasWindowFocus
+        }
+        clearExpiredIfNeeded(
+            context = context,
+            hasWindowFocus = hasWindowFocus,
+            allowBlindBackgroundClear = false
+        )
+    }
+
+    /**
+     * Records window focus changes. When [hasFocus] becomes `true`, Android 10+ (API 29+) permits
+     * reading `primaryClip` again so any expired secret undergoes a final SHA-256-verified sweep.
+     */
+    fun onWindowFocusChanged(context: Context, hasFocus: Boolean) {
+        synchronized(lock) {
+            windowFocused = hasFocus
+        }
+        if (hasFocus) {
+            clearExpiredIfNeeded(
+                context = context,
+                hasWindowFocus = true,
+                allowBlindBackgroundClear = false
+            )
         }
     }
 
-    internal fun clearIfMatching(context: Context, token: Long, expectedDigest: ByteArray): Boolean {
+    /**
+     * Records Activity stop (backgrounding). If an expired sensitive clip was deferred while
+     * resumed without window focus (e.g., obscured by a system overlay), performs the one-shot
+     * background clear now.
+     */
+    fun onActivityStopped(context: Context) {
+        synchronized(lock) {
+            activityResumed = false
+            windowFocused = false
+        }
+        clearExpiredIfNeeded(
+            context = context,
+            hasWindowFocus = false,
+            allowBlindBackgroundClear = true
+        )
+    }
+
+    /**
+     * Re-checks any expired sensitive clipboard entry when the app returns to foreground or gains
+     * window focus (`MainActivity.onWindowFocusChanged(true)`), verifying SHA-256 once Android 10+
+     * permits reading `primaryClip` again.
+     */
+    fun clearExpiredIfNeeded(
+        context: Context,
+        hasWindowFocus: Boolean = false,
+        allowBlindBackgroundClear: Boolean = false
+    ) {
+        val snapshot = synchronized(lock) { activeTracked } ?: return
+        if (elapsedClockMs() >= snapshot.expiresAtElapsedMs) {
+            clearIfMatching(
+                context = context.applicationContext,
+                token = snapshot.token,
+                expectedDigest = snapshot.digest,
+                hasWindowFocus = hasWindowFocus,
+                allowBlindBackgroundClear = allowBlindBackgroundClear
+            )
+        }
+    }
+
+    internal fun hasPendingAutoClear(): Boolean = synchronized(lock) { activeTracked != null }
+
+    private fun wipeClipboard(cm: ClipboardManager): Boolean {
+        val cleared = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && sdkIntProvider() >= Build.VERSION_CODES.P) {
+            runCatching {
+                cm.clearPrimaryClip()
+                true
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        if (cleared) return true
+        return runCatching {
+            val emptyClip = ClipData.newPlainText("", "")
+            emptyClip.description.extras = buildSensitiveExtras()
+            cm.setPrimaryClip(emptyClip)
+            true
+        }.getOrDefault(false)
+    }
+
+    internal fun clearIfMatching(
+        context: Context,
+        token: Long,
+        expectedDigest: ByteArray,
+        hasWindowFocus: Boolean = false,
+        allowBlindBackgroundClear: Boolean = !hasWindowFocus
+    ): Boolean {
         val currentTracked = synchronized(lock) { activeTracked }
         if (currentTracked != null && currentTracked.token != token) {
             return false
@@ -487,32 +610,48 @@ object SensitiveClipboardGuard {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
             val clip = cm.primaryClip
             if (clip == null || clip.itemCount <= 0) {
-                // On API 29+, primaryClip may return null while backgrounded. Keep pending state
-                // for clearExpiredIfNeeded() on next foreground resume without blindly wiping an
-                // unreadable clipboard that may hold a newer unrelated copy.
-                return false
+                // If we currently have window focus (or are on API <= 28 where background reads are
+                // not redacted), a null/empty primaryClip means the clipboard is already empty.
+                if (hasWindowFocus || sdkIntProvider() < Build.VERSION_CODES.Q) {
+                    synchronized(lock) {
+                        if (activeTracked?.token == token) {
+                            activeTracked = null
+                        }
+                    }
+                    return false
+                }
+                // On Android 10+ (API 29+), background apps receive null from primaryClip even when
+                // our copied secret is still on the clipboard. Only when genuinely backgrounded
+                // (`allowBlindBackgroundClear == true`), invoke clearPrimaryClip() once at TTL expiry
+                // while keeping tracked state for final hash-verified confirmation when
+                // onWindowFocusChanged(true) regains clipboard read access. During onResume() before
+                // window focus arrives, `allowBlindBackgroundClear == false` defers to
+                // onWindowFocusChanged(true) so unrelated copies are never clobbered.
+                val shouldAttemptBackgroundClear =
+                    allowBlindBackgroundClear &&
+                        currentTracked?.clearWhenUnreadableInBackground == true &&
+                        !currentTracked.backgroundClearAttempted
+                if (!shouldAttemptBackgroundClear) {
+                    return false
+                }
+                val wiped = wipeClipboard(cm)
+                synchronized(lock) {
+                    val active = activeTracked
+                    if (active != null && active.token == token) {
+                        activeTracked = active.copy(backgroundClearAttempted = true)
+                    }
+                }
+                return wiped
             }
             val currentText = clip.getItemAt(0)?.coerceToText(context)?.toString()
             if (currentText != null && MessageDigest.isEqual(sha256(currentText), expectedDigest)) {
-                val cleared = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    runCatching {
-                        cm.clearPrimaryClip()
-                        true
-                    }.getOrDefault(false)
-                } else {
-                    false
-                }
-                if (!cleared) {
-                    val emptyClip = ClipData.newPlainText("", "")
-                    emptyClip.description.extras = buildSensitiveExtras()
-                    cm.setPrimaryClip(emptyClip)
-                }
+                val wiped = wipeClipboard(cm)
                 synchronized(lock) {
                     if (activeTracked?.token == token) {
                         activeTracked = null
                     }
                 }
-                true
+                wiped
             } else {
                 // User replaced clipboard with unrelated content; do NOT overwrite it.
                 synchronized(lock) {
@@ -529,10 +668,13 @@ object SensitiveClipboardGuard {
         val prev = synchronized(lock) {
             val p = activeTracked
             activeTracked = null
+            activityResumed = false
+            windowFocused = false
             p
         }
         prev?.let { runCatching { cancelScheduled(it.runnable) } }
         elapsedClockMs = { SystemClock.elapsedRealtime() }
+        sdkIntProvider = { Build.VERSION.SDK_INT }
         scheduleDelayed = { delayMs, task -> mainHandler.postDelayed(task, delayMs) }
         cancelScheduled = { task -> mainHandler.removeCallbacks(task) }
     }
@@ -596,8 +738,19 @@ fun copyPlainTextToClipboardSafe(
         cm.setPrimaryClip(clip)
         true
     }.getOrDefault(false)
-    if (copied && autoClearMs > 0L && text.isNotEmpty()) {
-        SensitiveClipboardGuard.scheduleAutoClear(context, text, autoClearMs)
+    if (copied) {
+        if (autoClearMs > 0L && text.isNotEmpty()) {
+            SensitiveClipboardGuard.scheduleAutoClear(
+                context = context,
+                secret = text,
+                ttlMs = autoClearMs,
+                clearWhenUnreadableInBackground = false
+            )
+        } else {
+            // Our own app just replaced the clipboard with non-sensitive text; disarm any
+            // prior sensitive auto-clear timer so it never wipes this later public copy.
+            SensitiveClipboardGuard.cancelPendingAutoClear()
+        }
     }
     return copied
 }
@@ -642,7 +795,12 @@ fun copySensitiveToClipboardSafe(
         true
     }.getOrDefault(false)
     if (copied && autoClearMs > 0L && secret.isNotEmpty()) {
-        SensitiveClipboardGuard.scheduleAutoClear(context, secret, autoClearMs)
+        SensitiveClipboardGuard.scheduleAutoClear(
+            context = context,
+            secret = secret,
+            ttlMs = autoClearMs,
+            clearWhenUnreadableInBackground = true
+        )
     }
     return copied
 }

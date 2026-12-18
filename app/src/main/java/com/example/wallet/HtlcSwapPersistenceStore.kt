@@ -8,13 +8,11 @@ import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.KeyStore
-import java.security.SecureRandom
 import java.util.Locale
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
 
 enum class HtlcSwapChainLeg {
     MINTLAYER,
@@ -77,17 +75,27 @@ data class PersistedHtlcSwapRecord(
  *
  * Security & crash-safety guarantees:
  *  - Uses hardware-backed AndroidKeyStore AES-256-GCM with randomized IVs and domain-separated AAD.
- *  - Software AES fallback is restricted strictly to Robolectric host-JVM tests or an explicitly
- *    injected [testSecretKey] for unit tests; production Android devices fail closed if Keystore is unavailable.
+ *  - Production builds enforce Android Keystore exclusively with zero software AES fallback;
+ *    host-JVM unit tests inject an in-memory [testSecretKey] strictly via the `internal` constructor.
  *  - Uses synchronous `SharedPreferences.Editor.commit()` so records hit disk BEFORE any tx broadcast.
  *  - Never auto-deletes active (non-terminal) swap records until confirmed CLAIMED or REFUNDED.
  */
-class HtlcSwapPersistenceStore(
+class HtlcSwapPersistenceStore internal constructor(
     context: Context,
     private val keyStoreAlias: String = DEFAULT_KEYSTORE_ALIAS,
     private val prefsName: String = PREFS_NAME,
-    private val testSecretKey: SecretKey? = null
+    private val testSecretKey: SecretKey?
 ) {
+    constructor(
+        context: Context,
+        keyStoreAlias: String = DEFAULT_KEYSTORE_ALIAS,
+        prefsName: String = PREFS_NAME
+    ) : this(
+        context = context,
+        keyStoreAlias = keyStoreAlias,
+        prefsName = prefsName,
+        testSecretKey = null
+    )
     private val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
     private val storeLock = Any()
 
@@ -500,46 +508,18 @@ class HtlcSwapPersistenceStore(
             return key
         }
 
-        if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
-            throw SecurityException(
-                "Hardware-backed Android Keystore is unavailable; refusing to persist HTLC swap secrets unencrypted.",
-                ksResult.exceptionOrNull()
-            )
-        }
-        val fallbackB64 = prefs.getString(KEY_TEST_FALLBACK_AES, null)
-        val raw = if (fallbackB64 != null) {
-            Base64.decode(fallbackB64, Base64.NO_WRAP)
-        } else {
-            ByteArray(32).also {
-                SecureRandom().nextBytes(it)
-                prefs.edit().putString(KEY_TEST_FALLBACK_AES, Base64.encodeToString(it, Base64.NO_WRAP)).commit()
-            }
-        }
-        return try {
-            SecretKeySpec(raw, "AES")
-        } finally {
-            raw.fill(0)
-        }
+        throw SecurityException(
+            "Hardware-backed Android Keystore is unavailable; refusing to persist HTLC swap secrets unencrypted.",
+            ksResult.exceptionOrNull()
+        )
     }
 
     private fun getExistingKeyOrNull(): SecretKey? {
         testSecretKey?.let { return it }
-        val ksKey = runCatching {
+        return runCatching {
             val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
             ks.getKey(keyStoreAlias, null) as? SecretKey
         }.getOrNull()
-        if (ksKey != null) return ksKey
-
-        if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
-            return null
-        }
-        val fallbackB64 = prefs.getString(KEY_TEST_FALLBACK_AES, null) ?: return null
-        val raw = Base64.decode(fallbackB64, Base64.NO_WRAP)
-        return try {
-            SecretKeySpec(raw, "AES")
-        } finally {
-            raw.fill(0)
-        }
     }
 
     private fun encrypt(plaintext: ByteArray, aad: ByteArray): Pair<ByteArray, ByteArray> {

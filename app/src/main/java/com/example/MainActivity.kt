@@ -189,7 +189,10 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         AppStabilityMonitor.setForegroundActive(true)
-        SensitiveClipboardGuard.clearExpiredIfNeeded(applicationContext)
+        SensitiveClipboardGuard.onActivityResumed(
+            context = applicationContext,
+            hasWindowFocus = window?.decorView?.hasWindowFocus() == true
+        )
         // P2-1: ActivityResult callbacks run before onResume(). If awaitingCameraCapture is still
         // set when resuming (e.g., user returned via Home/Recents/launcher or grace window expired),
         // clear the stale flag, purge temp QR captures, and enforce App Lock immediately.
@@ -205,8 +208,19 @@ class MainActivity : FragmentActivity() {
         viewModel.onAppForegrounded()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Android 10+ (API 29+) only grants clipboard read access once window focus is acquired
+        // (after onResume()). Track focus state and perform final SHA-256-verified sweep on focus gain.
+        SensitiveClipboardGuard.onWindowFocusChanged(
+            context = applicationContext,
+            hasFocus = hasFocus
+        )
+    }
+
     override fun onStop() {
         AppStabilityMonitor.setForegroundActive(false)
+        SensitiveClipboardGuard.onActivityStopped(applicationContext)
         if (!isChangingConfigurations) {
             val cameraInFlight = isAwaitingCameraCapture()
             if (!cameraInFlight) {

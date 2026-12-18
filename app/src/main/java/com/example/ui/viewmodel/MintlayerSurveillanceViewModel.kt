@@ -179,6 +179,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
+import javax.crypto.SecretKey
 
 class MintlayerSurveillanceViewModel internal constructor(
     application: Application,
@@ -187,7 +188,9 @@ class MintlayerSurveillanceViewModel internal constructor(
     private val cryptoEngine: MintlayerCryptoEngine = NativeMintlayerCryptoEngine,
     walletKeyProviderOverride: VaultKeyProvider? = null,
     poolOpsKeyProviderOverride: PoolOpsKeyProvider? = null,
-    hdSyncGapLimit: Int = WalletHdSyncEngine.DEFAULT_GAP_LIMIT
+    hdSyncGapLimit: Int = WalletHdSyncEngine.DEFAULT_GAP_LIMIT,
+    htlcSecretKeyOverride: SecretKey? = null,
+    bridgeSecretKeyOverride: SecretKey? = null
 ) : AndroidViewModel(application) {
 
     constructor(application: Application) : this(
@@ -598,8 +601,16 @@ class MintlayerSurveillanceViewModel internal constructor(
     private val _isSyncingBridgeFees = MutableStateFlow(false)
     val isSyncingBridgeFees: StateFlow<Boolean> = _isSyncingBridgeFees.asStateFlow()
 
-    private val htlcSwapPersistenceStore = HtlcSwapPersistenceStore(application)
-    private val bridgeTransferPersistenceStore = BridgeTransferPersistenceStore(application)
+    private val htlcSwapPersistenceStore = if (htlcSecretKeyOverride != null) {
+        HtlcSwapPersistenceStore(application, testSecretKey = htlcSecretKeyOverride)
+    } else {
+        HtlcSwapPersistenceStore(application)
+    }
+    private val bridgeTransferPersistenceStore = if (bridgeSecretKeyOverride != null) {
+        BridgeTransferPersistenceStore(application, testSecretKey = bridgeSecretKeyOverride)
+    } else {
+        BridgeTransferPersistenceStore(application)
+    }
 
     private val _persistedHtlcSwaps = MutableStateFlow<List<PersistedHtlcSwapRecord>>(emptyList())
     val persistedHtlcSwaps: StateFlow<List<PersistedHtlcSwapRecord>> = _persistedHtlcSwaps.asStateFlow()
@@ -1058,6 +1069,53 @@ class MintlayerSurveillanceViewModel internal constructor(
 
     fun preparePoolOperatorEncryptCipher(role: PoolOperatorWalletRole): Result<Cipher> {
         return vaultForPoolRole(role).prepareEncryptCipherForHardwareAuth()
+    }
+
+    fun canUpgradePoolOperatorToHardwareAuth(
+        role: PoolOperatorWalletRole,
+        expectedAccountId: String? = null
+    ): Boolean {
+        return vaultForPoolRole(role).canUpgradeActiveAccountToHardwareAuth(
+            context = getApplication(),
+            expectedAccountId = expectedAccountId
+        )
+    }
+
+    fun upgradePoolOperatorToHardwareAuth(
+        role: PoolOperatorWalletRole,
+        unlockedEncryptCipher: Cipher,
+        expectedAccountId: String? = null,
+        unlockedDecryptCipher: Cipher? = null,
+        onResult: (Result<NonCustodialVaultProfile>) -> Unit = {}
+    ) {
+        val targetVault = vaultForPoolRole(role)
+        val flow = stateFlowForPoolRole(role)
+        viewModelScope.launch {
+            vaultMutationMutex.lock()
+            val res = try {
+                withContext(Dispatchers.Default) {
+                    targetVault.migrateAccountToHardwareAuth(
+                        expectedAccountId = expectedAccountId,
+                        unlockedDecryptCipher = unlockedDecryptCipher,
+                        unlockedEncryptCipher = unlockedEncryptCipher
+                    )
+                }.also { upgradeResult ->
+                    upgradeResult.onSuccess { upgraded ->
+                        flow.value = flow.value.copy(
+                            profile = targetVault.loadProfile() ?: upgraded,
+                            statusMessage = "Upgraded ${role.title} to hardware-bound biometric Keystore encryption."
+                        )
+                    }.onFailure { err ->
+                        flow.value = flow.value.copy(
+                            statusMessage = err.message ?: "Hardware Keystore upgrade failed for ${role.title}."
+                        )
+                    }
+                }
+            } finally {
+                vaultMutationMutex.unlock()
+            }
+            onResult(res)
+        }
     }
 
     fun canOfferHardwareVaultBinding(): Boolean {

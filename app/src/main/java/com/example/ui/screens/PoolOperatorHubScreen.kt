@@ -353,6 +353,24 @@ fun PoolOperatorHubScreen(
                         onResult = cb,
                         unlockedCipher = unlockedCipher
                     )
+                },
+                canUpgradeHardwareAuth = viewModel.canUpgradePoolOperatorToHardwareAuth(
+                    role = role,
+                    expectedAccountId = prof.accountId
+                ),
+                onPrepareEncryptCipher = { viewModel.preparePoolOperatorEncryptCipher(role) },
+                onUpgradeToHardwareAuth = { unlockedEncryptCipher, cb ->
+                    viewModel.upgradePoolOperatorToHardwareAuth(
+                        role = role,
+                        unlockedEncryptCipher = unlockedEncryptCipher,
+                        expectedAccountId = prof.accountId
+                    ) { res ->
+                        cb(
+                            res.map {
+                                "Upgraded ${role.title} to hardware-bound biometric Keystore encryption."
+                            }
+                        )
+                    }
                 }
             )
         } else {
@@ -1690,6 +1708,12 @@ internal fun CreatePoolOperatorWalletDialog(
                     fontSize = 11.5.sp,
                     lineHeight = 16.sp
                 )
+                Text(
+                    text = "Screen-capture notice: screen recording/mirroring protection is off for Windows Phone Link convenience — pause screen sharing or recording while viewing these words.",
+                    color = FieryRed.copy(alpha = 0.9f),
+                    fontSize = 10.5.sp,
+                    lineHeight = 14.5.sp
+                )
 
                 // Numbered 2-column recovery word grid
                 Column(
@@ -2001,6 +2025,12 @@ private fun ImportPoolOperatorWalletDialog(
                     fontSize = 12.sp,
                     lineHeight = 16.sp
                 )
+                Text(
+                    text = "Screen-capture notice: screen recording/mirroring protection is off for Windows Phone Link convenience — pause screen sharing or recording while entering your phrase.",
+                    color = FieryRed.copy(alpha = 0.9f),
+                    fontSize = 10.5.sp,
+                    lineHeight = 14.5.sp
+                )
                 OutlinedTextField(
                     value = mnemonicInput,
                     onValueChange = {
@@ -2093,7 +2123,7 @@ private fun ImportPoolOperatorWalletDialog(
 }
 
 @Composable
-private fun PoolOperatorKeysAndPhraseDialog(
+internal fun PoolOperatorKeysAndPhraseDialog(
     role: PoolOperatorWalletRole,
     profile: com.example.wallet.NonCustodialVaultProfile,
     hasNonZeroBalance: Boolean = false,
@@ -2103,7 +2133,10 @@ private fun PoolOperatorKeysAndPhraseDialog(
     onDismiss: () -> Unit,
     requiresHardwareCryptoObject: Boolean = false,
     onPrepareDecryptCipher: (() -> Result<PreparedVaultDecryptCipher>)? = null,
-    onRevealPhraseWithCipher: ((Cipher?, (Result<String>) -> Unit) -> Unit)? = null
+    onRevealPhraseWithCipher: ((Cipher?, (Result<String>) -> Unit) -> Unit)? = null,
+    canUpgradeHardwareAuth: Boolean = false,
+    onPrepareEncryptCipher: (() -> Result<Cipher>)? = null,
+    onUpgradeToHardwareAuth: ((Cipher, (Result<String>) -> Unit) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val accent = if (role == PoolOperatorWalletRole.COLD_DECOMMISSION) WhaleGold else NeonCyan
@@ -2112,9 +2145,13 @@ private fun PoolOperatorKeysAndPhraseDialog(
     var confirmRemove by remember(role) { mutableStateOf(false) }
     var isRevealing by remember(role) { mutableStateOf(false) }
     var isWiping by remember(role) { mutableStateOf(false) }
+    var isUpgradingHw by remember(role) { mutableStateOf(false) }
+    var hwUpgradedLocally by remember(role, profile.accountId) { mutableStateOf(false) }
+    var hwUpgradeStatus by remember(role, profile.accountId) { mutableStateOf<String?>(null) }
     var statusErr by remember(role) { mutableStateOf<String?>(null) }
     var wipeErr by remember(role) { mutableStateOf<String?>(null) }
     var revealedSeedCopied by remember(role, revealedPhrase) { mutableStateOf(false) }
+    val anyAuthBusy = isRevealing || isWiping || isUpgradingHw
 
     LaunchedEffect(revealedSeedCopied) {
         if (revealedSeedCopied) {
@@ -2153,15 +2190,15 @@ private fun PoolOperatorKeysAndPhraseDialog(
 
     AlertDialog(
         onDismissRequest = {
-            if (!isRevealing && !isWiping) {
+            if (!anyAuthBusy) {
                 revealedPhrase = null
                 spotInput = ""
                 onDismiss()
             }
         },
         properties = DialogProperties(
-            dismissOnBackPress = !isRevealing && !isWiping,
-            dismissOnClickOutside = !isRevealing && !isWiping
+            dismissOnBackPress = !anyAuthBusy,
+            dismissOnClickOutside = !anyAuthBusy
         ),
         containerColor = SurfaceDark,
         title = {
@@ -2294,6 +2331,12 @@ private fun PoolOperatorKeysAndPhraseDialog(
                                 Text("Hide", color = TextMuted, fontSize = 11.sp)
                             }
                         }
+                        Text(
+                            text = "Screen-capture notice: mirroring/recording protection is off for Phone Link convenience — pause screen sharing or recording while visible.",
+                            color = FieryRed.copy(alpha = 0.9f),
+                            fontSize = 10.sp,
+                            lineHeight = 13.5.sp
+                        )
                         revealedWords.chunked(2).forEachIndexed { rowIdx, pair ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -2407,10 +2450,97 @@ private fun PoolOperatorKeysAndPhraseDialog(
                     }
                 }
 
+                if (canUpgradeHardwareAuth && !hwUpgradedLocally && onPrepareEncryptCipher != null && onUpgradeToHardwareAuth != null) {
+                    Surface(
+                        color = MintlayerGreen.copy(alpha = 0.10f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, MintlayerGreen.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pool_operator_upgrade_hw_auth_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "HARDWARE KEYSTORE UPGRADE AVAILABLE",
+                                color = MintlayerGreen,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 11.sp
+                            )
+                            Text(
+                                text = "This ${role.title} was created before a device screen lock was configured. Re-encrypt it now under a per-use hardware biometric/PIN Keystore key.",
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                            Button(
+                                enabled = !anyAuthBusy,
+                                onClick = {
+                                    if (anyAuthBusy) return@Button
+                                    isUpgradingHw = true
+                                    hwUpgradeStatus = null
+                                    InAppAuthPromptGuard.authenticateForVaultEncryptGuarded(
+                                        context = context,
+                                        title = "Upgrade ${role.title} to Hardware Keystore",
+                                        subtitle = "Authenticate to bind ${role.title} to hardware-enforced biometrics/PIN",
+                                        prepareEncryptCipher = onPrepareEncryptCipher,
+                                        allowUnauthenticatedFallbackWhenNoDeviceLock = false,
+                                        onSuccess = { unlockedEncryptCipher, _ ->
+                                            if (unlockedEncryptCipher == null) {
+                                                isUpgradingHw = false
+                                                hwUpgradeStatus = "Hardware encryption cipher was unavailable."
+                                                return@authenticateForVaultEncryptGuarded
+                                            }
+                                            onUpgradeToHardwareAuth(unlockedEncryptCipher) { res ->
+                                                isUpgradingHw = false
+                                                res.onSuccess { msg ->
+                                                    hwUpgradedLocally = true
+                                                    hwUpgradeStatus = msg
+                                                }.onFailure { err ->
+                                                    hwUpgradeStatus = err.message ?: "Hardware Keystore upgrade failed."
+                                                }
+                                            }
+                                        },
+                                        onError = { err ->
+                                            isUpgradingHw = false
+                                            hwUpgradeStatus = err
+                                        }
+                                    )
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MintlayerGreen,
+                                    contentColor = OnAccentPrimary
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("pool_operator_upgrade_hw_auth_btn")
+                            ) {
+                                Text(
+                                    text = if (isUpgradingHw) "UPGRADING KEYSTORE…" else "UPGRADE TO HARDWARE BIOMETRIC KEY",
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
+                }
+                hwUpgradeStatus?.let { status ->
+                    Text(
+                        text = status,
+                        color = if (hwUpgradedLocally) MintlayerGreen else FieryRed,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 11.sp
+                    )
+                }
+
                 HorizontalDivider(color = BorderSubtle.copy(alpha = 0.6f))
 
                 OutlinedButton(
-                    enabled = !isRevealing && !isWiping,
+                    enabled = !anyAuthBusy,
                     onClick = {
                         wipeErr = null
                         confirmRemove = true

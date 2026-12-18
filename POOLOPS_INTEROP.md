@@ -1,6 +1,6 @@
 # Mintlayer AIO ↔ ML-PoolOps Interoperability Contract (`v1`)
 
-> **Purpose**: Define the versioned interoperability contract between **`ML-PoolOps`** (v1.5.1+ Windows desktop node & staking-pool operations console) and **`Mintlayer AIO`** (`com.aistudio.mlsurveillance.qwnxkr`, v2.1.7+ Android mobile app) so operators can monitor their Mintlayer Core nodes, staking pools, delegations, Core 1.5.x (v1.5.1 recommended) upgrade readiness, and cold-decommission workflows while away from home — while keeping Mintlayer AIO 100% self-sufficient for standalone users who do not run `ML-PoolOps`.
+> **Purpose**: Define the versioned interoperability contract between **`ML-PoolOps`** (v1.6.2+ Windows desktop node & staking-pool operations console) and **`Mintlayer AIO`** (`com.aistudio.mlsurveillance.qwnxkr`, v2.1.12+ Android mobile app) so operators can monitor their Mintlayer Core nodes, staking pools, delegations, Core 1.5.x (v1.5.1 recommended) upgrade readiness, and cold-decommission workflows while away from home — while keeping Mintlayer AIO 100% self-sufficient for standalone users who do not run `ML-PoolOps`.
 
 ---
 
@@ -11,7 +11,7 @@
 | **Standalone-First** | Mintlayer AIO provides full Mintlayer Mainnet wallet custody, DEX/HTLC swaps, staking pool browsing, delegator inspection, and public `/api/v2/pool` watchdog alerts **without** requiring `ML-PoolOps`. |
 | **Optional Companion Pairing** | Pairing with `ML-PoolOps` adds private operator-grade telemetry unavailable from public explorers: local `node-daemon` / `wallet-rpc-daemon` sync & version health, Core `>=1.5.0 <1.6.0` compatibility & daemon skew status, fleet yield, harvest queue, PC Safety resource headroom, and live SSE operational alerts. |
 | **Read-Only Telemetry Scope** | All mobile pairing tokens are minted with `scope: "read:telemetry"` (stored SHA-256-hashed per device on `ML-PoolOps`, DPAPI-sealed locally). No private keys, seed phrases, wallet unlock commands, or signing RPCs are ever exposed over the companion API. Mutating `POST /api/poolops/v1/watchlist/import` is permanently locked to HTTP `403`. |
-| **Strict HTTPS-Only Transport** | All non-loopback companion connections **must** use **HTTPS** (never cleartext `http://` on LAN, CGNAT, or `*.ts.net`). The dedicated companion listener on TCP port `3001` enforces **TLS 1.3** with a locally generated ECDSA P-256 X.509 v3 certificate (Android 10+/API 29+ supports native TLS 1.3); `tailscale serve` HTTPS on port `443` uses a CA-signed Let's Encrypt certificate. Browser cross-origin requests (`Origin` / `Sec-Fetch-Site`) are rejected with HTTP `403`. |
+| **Strict HTTPS-Only Transport** | All non-loopback companion connections **must** use **HTTPS** (never cleartext `http://` on LAN, CGNAT, or public FQDNs). The dedicated companion listener on TCP port `3001` (with fallback port range `3001-3029`, excluding Core ports `3030/3031/3034`) enforces **TLS 1.3** with a locally generated ECDSA P-256 X.509 v3 certificate (Android 10+/API 29+ supports native TLS 1.3). Operators using `tailscale serve` (`https://<host>.ts.net` on `443`) or an opt-in **Custom HTTPS Tunnel / Reverse Proxy** (`ML-PoolOps v1.6.2+`, e.g. Cloudflare Tunnel, Caddy, Nginx) connect over CA-signed public HTTPS verified via Android system trust roots. Browser cross-origin requests (`Origin` / `Sec-Fetch-Site`) are rejected with HTTP `403`. |
 | **Contract Versioning** | All companion routes live under `/api/poolops/v1` and return JSON payloads containing `"schema_version": 1`. |
 
 ---
@@ -32,7 +32,7 @@ mintlayeraio://pair-poolops?v=1&base_url=https%3A%2F%2F192.168.1.50%3A3001&token
 | `base_url` | Yes | URL-encoded HTTPS origin of the `ML-PoolOps` companion listener (no trailing slash, no embedded userinfo). |
 | `token` | Yes | Short-lived single-use bootstrap token (`mlpo_pair_...`) exchanged at `POST /api/poolops/v1/pair/exchange` for a per-device `mlpo_live_...` Bearer token. |
 | `node_id` | Yes | Operator instance identifier (e.g., `home-staker-01`). |
-| `fp` | Required for self-signed | Leaf X.509 **DER certificate SHA-256** pin (`sha256:<64-hex>`). Omitted **only** for CA-signed `https://<host>.ts.net` URLs on default port `443` (`tailscale serve`); **included** for RFC1918/CGNAT LAN listeners and `https://<host>.ts.net:3001`. |
+| `fp` | Required for self-signed | Leaf X.509 **DER certificate SHA-256** pin (`sha256:<64-hex>`). Omitted **only** for CA-signed `https://<host>.ts.net` (`tailscale serve`) or operator-configured **Custom HTTPS Tunnel** public FQDN origins (`ML-PoolOps v1.6.2+`), where Mintlayer AIO verifies the server certificate via Android system trust roots; **included** for RFC1918/CGNAT LAN listeners and direct self-signed `:3001` endpoints. |
 | `label` | Optional | Display name shown in Mintlayer AIO (e.g., `"Home Mintlayer Staker"`). |
 
 ### 2.2 Bootstrap & 6-Digit Code Exchange (`POST /api/poolops/v1/pair/exchange`)
@@ -66,7 +66,14 @@ Mintlayer AIO exchanges either the QR bootstrap token (`{"bootstrap_token": "mlp
   }
   ```
 - Sensitive/spoofable fields (`tailscale_url`, `pair_code_active`) are stripped from UDP replies. Mintlayer AIO binds strictly to `https://<packetSenderIp>:<port>` and requires the leaf certificate `fp` pin before connecting.
-- The `ML-PoolOps` Windows installer (`build/installer.nsh`) registers scoped inbound Windows Defender Firewall rules on `private,domain` profiles for `TCP 3031` (`node-daemon.exe`), `TCP 3001` (`ML-PoolOps.exe` companion HTTPS), and `UDP 41235` (`ML-PoolOps.exe` LAN discovery).
+- The `ML-PoolOps` Windows installer (`build/installer.nsh`) registers scoped inbound Windows Defender Firewall rules on `private,domain` profiles for `TCP 3031` (`node-daemon.exe`), `TCP 3001-3029` (`ML-PoolOps.exe` companion HTTPS fallback port range, excluding Core ports `3030/3031/3034`), and `UDP 41235` (`ML-PoolOps.exe` LAN discovery).
+
+### 2.3.1 Opt-In Custom HTTPS Tunnel / Reverse Proxy (`ML-PoolOps v1.6.2+`)
+- Operators who want remote companion access while keeping any commercial mobile VPN enabled on Android may configure a single CA-signed `https://<public-fqdn>` origin in `ML-PoolOps` (`POST /api/companion/tunnel-url`, disabled by default).
+- **CA-Root Verification:** `ML-PoolOps` omits the self-signed `fp` parameter in Custom HTTPS Tunnel pairing QR codes/URIs; Mintlayer AIO (`PoolOpsTransportGuard`) validates the HTTPS FQDN and verifies the proxy's TLS certificate chain against Android's system CA trust store (TLS 1.2/1.3 only, `ConnectionSpec.MODERN_TLS`).
+- **Reverse-Proxy Requirements:** Forward the tunnel to dedicated Companion HTTPS `https://127.0.0.1:3001` (strongly recommended) and preserve the original public `Host` header (`Host $http_host`). `ML-PoolOps` accepts the configured tunnel `Host` header **only** on `/api/poolops/v1/*` routes and rejects reverse-proxy forwarding headers (`CF-Ray`, `X-Forwarded-*`, `Forwarded`) with HTTP `403` on all desktop HUD routes.
+- **Shared-Loopback Pairing DoS Mitigation (Edge Auth Recommended):** Because tunneled traffic enters `ML-PoolOps` via `127.0.0.1`, 5 unauthenticated internet probes to `POST /api/poolops/v1/pair/exchange` can invalidate active pairing codes and trigger the per-IP pairing cooldown on `127.0.0.1` (already-paired Bearer telemetry/broadcast routes remain isolated and unaffected because `verifyBearerAuth` executes before rate limiting). Place an edge access gate (such as **Cloudflare Access** or **mTLS**) in front of public-facing tunnels.
+- **LAN-vs-Tunnel Callback Origin Pinning:** When `customTunnelUrl` is active on `ML-PoolOps`, Cold Decommission deep links emit the tunnel origin as `callback_url`. If Mintlayer AIO is still paired over a LAN IP (`https://192.168.x.y:3001`), AIO's origin-pinned callback guard fails closed on the origin mismatch — either re-pair Mintlayer AIO over the Custom HTTPS Tunnel QR code, or broadcast the signed decommission transaction directly via Mintlayer Mainnet API v2 (`POST /api/v2/transaction`).
 
 ### 2.4 Auth Headers
 Every authenticated request from Mintlayer AIO sends:
@@ -349,10 +356,10 @@ When Mintlayer AIO is paired with `ML-PoolOps` AND running its standalone Mintla
 
 ---
 
-## 6. Implementation Status (`ML-PoolOps` v1.5.1+ & `Mintlayer AIO` v2.1.7+)
+## 6. Implementation Status (`ML-PoolOps` v1.6.3+ & `Mintlayer AIO` v2.1.13+)
 
 - **Shipped in `ML-PoolOps` (`src/server/companionInterop.ts`, `build/installer.nsh`)**:
-  - Dedicated TLS 1.3 companion HTTPS listener (`TCP 3001`), UDP LAN discovery responder (`UDP 41235`), scoped NSIS firewall rules (`TCP 3031`, `TCP 3001`, `UDP 41235` on `private,domain`).
+  - Dedicated TLS 1.3 companion HTTPS listener (`TCP 3001-3029` fallback range), optional CA-signed Custom HTTPS Tunnel support, UDP LAN discovery responder (`UDP 41235`), scoped NSIS firewall rules (`TCP 3031`, `TCP 3001-3029`, `UDP 41235` on `private,domain`).
   - Short-lived `mlpo_pair_` bootstrap / 6-digit code exchange (`POST /pair/exchange`), SHA-256-hashed per-device `read:telemetry` tokens, `403` read-only lock on `POST /watchlist/import`, `GET /health` with full `telemetry.core_upgrade` Core `>=1.5.0 <1.6.0` readiness & skew fields, `GET /pools`, `GET /events/stream`, `GET /watchlist`, and nonce-verified `POST /cold-decommission/broadcast`.
 - **Shipped in `Mintlayer AIO` (`app/src/main/java/com/example/poolops/*`, `PoolOpsMonitorSection.kt`, `OnChainBackgroundAlertWorker.kt`)**:
   - `PoolOpsCompanionClient` (strict HTTPS-only OkHttp REST + bounded SSE client, leaf DER SHA-256 pinning, `Last-Event-ID` sanitization), `PoolOpsLanDiscovery` (UDP `41235` + ZXing QR parsing), `PoolOpsVaultStore` (Android Keystore-encrypted token storage), `ApiEndpointId.ML_POOLOPS_NODE` heartbeat tile, full Core 1.5 compatibility & daemon-skew parsing, home-screen Fleet & Safety widget, and on-device Cold Decommission signing & broadcast.

@@ -52,6 +52,8 @@ object TestVaultKeyProviders {
 
     fun inMemoryPoolOpsKeyProvider(): InMemoryPoolOpsKeyProvider = InMemoryPoolOpsKeyProvider()
 
+    fun generateTestAes256Key(): SecretKey = generateAes256Key()
+
     private fun generateAes256Key(): SecretKey {
         val raw = ByteArray(32)
         SecureRandom().nextBytes(raw)

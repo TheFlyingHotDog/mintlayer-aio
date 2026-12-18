@@ -1125,6 +1125,12 @@ fun TradeActionBottomSheet(
                                         }
                                     }
                                     Text(pair.secretPreimageHex, color = TextPrimary, fontFamily = RobotoMonoFontFamily, fontSize = 11.sp)
+                                    Text(
+                                        "Screen-capture notice: mirroring/recording protection is off for Phone Link convenience — avoid screen sharing while preimage is visible.",
+                                        color = FieryRed.copy(alpha = 0.9f),
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 14.sp
+                                    )
                                     Text("BTC P2WSH Template: ${pair.bitcoinHtlcScriptTemplate()}", color = TextMuted, fontFamily = RobotoMonoFontFamily, fontSize = 11.5.sp)
                                 }
                             }

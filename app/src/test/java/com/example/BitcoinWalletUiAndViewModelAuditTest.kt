@@ -206,7 +206,8 @@ class BitcoinWalletUiAndViewModelAuditTest {
     private fun createVm(
         httpClient: OkHttpClient,
         keyProvider: TestVaultKeyProviders.InMemoryWalletKeyProvider = TestVaultKeyProviders.inMemoryWalletKeyProvider(),
-        mlCrypto: MintlayerCryptoEngine = buildFakeMlCrypto()
+        mlCrypto: MintlayerCryptoEngine = buildFakeMlCrypto(),
+        htlcSecretKey: javax.crypto.SecretKey? = null
     ): MintlayerSurveillanceViewModel = MintlayerSurveillanceViewModel(
         application = app,
         autoStartNetworkSync = false,
@@ -214,7 +215,8 @@ class BitcoinWalletUiAndViewModelAuditTest {
         cryptoEngine = mlCrypto,
         walletKeyProviderOverride = keyProvider,
         poolOpsKeyProviderOverride = TestVaultKeyProviders.inMemoryPoolOpsKeyProvider(),
-        hdSyncGapLimit = 2
+        hdSyncGapLimit = 2,
+        htlcSecretKeyOverride = htlcSecretKey
     )
 
     private fun emptyEsploraStatsJson(): String =
@@ -405,7 +407,8 @@ class BitcoinWalletUiAndViewModelAuditTest {
         }
 
         // Persist an active external-destination BTC HTLC settlement tx BEFORE VM init (F5.3)
-        val htlcStore = HtlcSwapPersistenceStore(app)
+        val htlcTestKey = TestVaultKeyProviders.generateTestAes256Key()
+        val htlcStore = HtlcSwapPersistenceStore(app, testSecretKey = htlcTestKey)
         val pair = MintlayerHtlcSwapEngine.generateSwapSecretPair()
         val swapId = "bitcoin_${pair.sha256HashHex.take(16)}_ext"
         htlcStore.upsertBeforeBroadcast(
@@ -426,7 +429,7 @@ class BitcoinWalletUiAndViewModelAuditTest {
         ).getOrThrow()
 
         val keyProvider = TestVaultKeyProviders.inMemoryWalletKeyProvider()
-        val vm1 = createVm(mockHttp, keyProvider = keyProvider, mlCrypto = mlCrypto)
+        val vm1 = createVm(mockHttp, keyProvider = keyProvider, mlCrypto = mlCrypto, htlcSecretKey = htlcTestKey)
         val accountId: String
         try {
             // 1. Import wallet and sync cleanly -> confirmedBtcTxId is in history & cached on disk
@@ -446,7 +449,7 @@ class BitcoinWalletUiAndViewModelAuditTest {
         // 2. Cold restart while Esplora fails (btcSnap == null):
         //    Cached _bitcoinSnapshot.transactions is empty on cold load, yet F6.1 MUST preserve confirmedBtcTxId!
         failBtcSync.set(true)
-        val vm2 = createVm(mockHttp, keyProvider = keyProvider, mlCrypto = mlCrypto)
+        val vm2 = createVm(mockHttp, keyProvider = keyProvider, mlCrypto = mlCrypto, htlcSecretKey = htlcTestKey)
         try {
             assertTrue("Cold cache load must hydrate BTC history", vm2.nonCustodialTxHistory.value.any { it.txId == confirmedBtcTxId })
             vm2.syncNonCustodialWalletNow(forceFullAudit = true)

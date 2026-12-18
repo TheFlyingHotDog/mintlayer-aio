@@ -208,6 +208,9 @@ class MintlayerBridgeApiClient(
     @Volatile var baseUrl: String = DEFAULT_BRIDGE_BASE_URL,
     private val httpClient: OkHttpClient = SharedNetworkPool.baseHttpClient.newBuilder()
         .connectionSpecs(SharedNetworkPool.tlsOnlyConnectionSpecs)
+        .dns(SharedNetworkPool.publicOnlyDns)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(14, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)

@@ -352,9 +352,9 @@ object SharedNetworkPool {
         chain.proceed(request)
     }
 
+    // Enforce TLS 1.2/1.3 only (matching network_security_config.xml); do not permit legacy TLS 1.0/1.1.
     val tlsOnlyConnectionSpecs: List<ConnectionSpec> = listOf(
-        ConnectionSpec.MODERN_TLS,
-        ConnectionSpec.COMPATIBLE_TLS
+        ConnectionSpec.MODERN_TLS
     )
 
     val baseHttpClient: OkHttpClient by lazy {

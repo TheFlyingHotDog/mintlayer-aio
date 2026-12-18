@@ -20,19 +20,19 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
 
       - name: Cache Robolectric Maven SDK artifacts
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.m2/repository/org/robolectric
           key: ${{ runner.os }}-robolectric-4.16.1-sdk33-34-36-v1
@@ -78,8 +78,26 @@ jobs:
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
           "$SDKMANAGER" "platforms;android-36.1" "build-tools;36.0.0"
 
+      - name: Verify vendored mintlayer-wallet-bindings .aar SHA-256
+        run: |
+          set -euo pipefail
+          EXPECTED="d577951eb071d179c46a3cbcdace671bec62513a0c9eb4dcd89aaa25dd276ea5"
+          ACTUAL="$(sha256sum app/libs/mintlayer-wallet-bindings-0.2.0.aar | awk '{print $1}')"
+          if [ "${ACTUAL}" != "${EXPECTED}" ]; then
+            echo "SHA-256 mismatch for app/libs/mintlayer-wallet-bindings-0.2.0.aar!" >&2
+            echo "  Expected: ${EXPECTED}" >&2
+            echo "  Actual:   ${ACTUAL}" >&2
+            exit 1
+          fi
+
       - name: Ensure gradlew is executable
         run: chmod +x gradlew
 
       - name: Compile Debug Kotlin & Run Robolectric/Unit Tests
         run: ./gradlew compileDebugKotlin testDebugUnitTest --console=plain
+
+      - name: Run Android Lint (Debug)
+        run: ./gradlew lintDebug --console=plain
+
+      - name: Release R8 Minification & ProGuard Smoke Verification
+        run: ./gradlew minifyReleaseWithR8 --console=plain

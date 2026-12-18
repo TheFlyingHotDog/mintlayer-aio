@@ -286,7 +286,7 @@ fun CreateWalletBottomSheet(
                         .padding(10.dp)
                 ) {
                     Text(
-                        text = "Write these $wordCount words down offline in order. Your phrase is encrypted in Android Keystore and never leaves this device.",
+                        text = "Write these $wordCount words down offline in order. Your phrase is encrypted in Android Keystore and never leaves this device. Screen-capture protection is off for Phone Link convenience — pause screen sharing or recording while visible.",
                         color = WhaleGold,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
@@ -602,6 +602,12 @@ fun ImportWalletBottomSheet(
                 text = "Enter your 12-word or 24-word recovery phrase to restore your Mintlayer (ML) and Bitcoin (BTC) balances. Your phrase is encrypted locally on your device.",
                 color = TextSecondary,
                 fontSize = 13.sp
+            )
+            Text(
+                text = "Screen-capture notice: mirroring/recording protection is off for Windows Phone Link convenience — pause screen sharing or recording while entering your phrase.",
+                color = FieryRed.copy(alpha = 0.9f),
+                fontSize = 11.5.sp,
+                lineHeight = 15.sp
             )
 
             OutlinedTextField(
@@ -1496,6 +1502,12 @@ fun WalletSecurityBottomSheet(
                         Text("HIDE", color = WhaleGold, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                     }
                 }
+                Text(
+                    text = "Screen-capture notice: mirroring/recording protection is off for Windows Phone Link convenience — pause screen sharing or recording while your phrase is visible.",
+                    color = FieryRed.copy(alpha = 0.9f),
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp
+                )
                 FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()

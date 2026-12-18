@@ -744,7 +744,11 @@ class V2110BugAuditRegressionTest {
     @Test
     fun p1_5_and_p1_6_bridgeErrorHandlingAndPerDirectionLiveFlags() = runTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val bridgeStore = BridgeTransferPersistenceStore(app, prefsName = "test_v2110_bridge_store")
+        val bridgeStore = BridgeTransferPersistenceStore(
+            app,
+            prefsName = "test_v2110_bridge_store",
+            testSecretKey = TestVaultKeyProviders.generateTestAes256Key()
+        )
         bridgeStore.clearAll()
 
         // AMBIGUOUS maps to FAILED (never CONFIRMING)
