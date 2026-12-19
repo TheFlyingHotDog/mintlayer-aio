@@ -199,6 +199,8 @@ fun NetworkStakingStatusStrip(
 fun WalletStakingStatusTelemetryCard(
     stats: WalletStakingStatusStats,
     projection: FilteredWalletDelegationProjection? = null,
+    poolNamesById: Map<String, String> = emptyMap(),
+    onInspectUnbondingTx: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val postureColor = when {
@@ -518,6 +520,21 @@ fun WalletStakingStatusTelemetryCard(
                 fontSize = 14.sp,
                 softWrap = true
             )
+
+            if (stats.unbondingLocks.isNotEmpty()) {
+                val derivedPriceUsd = if (stats.maturityLockedMl > 0.0 && stats.maturityLockedUsd > 0.0) {
+                    stats.maturityLockedUsd / stats.maturityLockedMl
+                } else {
+                    0.0
+                }
+                UnbondingLocksCountdownSection(
+                    unbondingLocks = stats.unbondingLocks,
+                    poolNamesById = poolNamesById,
+                    spotPriceUsd = derivedPriceUsd,
+                    headerTitle = "LIVE MATURITY LOCK COUNTDOWN (${stats.unbondingLocks.size})",
+                    onInspectTxId = onInspectUnbondingTx
+                )
+            }
         }
     }
 }

@@ -240,13 +240,40 @@ Returns live snapshots of pools operated or tracked in `ML-PoolOps`. Effective A
       "blocks_produced_7d": 12,
       "rewards_earned_24h_ml": 220.5,
       "last_parameter_change_height": 788400,
+      "unbonding_start_height": null,
+      "unbonding_blocks_remaining": 0,
+      "unbonding_total_blocks": 7200,
+      "unbonding_unlock_height": null,
+      "unbonding_eta_seconds": 0,
       "health_flags": []
+    }
+  ],
+  "observed_avg_block_time_sec": 120,
+  "unbonding_delegations": [
+    {
+      "id": "unbond-1796200000000-a1b2c3",
+      "kind": "delegation_unstake",
+      "status": "UNBONDING_LOCK",
+      "pool_id": "mpool1q...",
+      "pool_label": "Home Staker Pool #1",
+      "delegation_id": "mdelg1q...",
+      "amount_ml": 5000.0,
+      "destination_address": "mtc1q...",
+      "tx_hash": "a9f1...",
+      "start_height": 792180,
+      "total_blocks": 7200,
+      "blocks_remaining": 4800,
+      "unlock_height": 799380,
+      "eta_seconds": 576000,
+      "started_at": "2026-12-11T18:10:00.000Z",
+      "matured_at": "",
+      "pending_mempool": false
     }
   ]
 }
 ```
 - `role`: `"OPERATED" | "WATCHED"`.
-- `health_flags`: optional array of machine-readable warnings, e.g. `["STAKING_DISABLED", "NEAR_SATURATION", "LOW_PEERS", "TIP_LAGGING", "DECOMMISSIONED", "MARGIN_CHANGED"]`.
+- `health_flags`: optional array of machine-readable warnings, e.g. `["STAKING_DISABLED", "UNBONDING", "NEAR_SATURATION", "LOW_PEERS", "TIP_LAGGING", "DECOMMISSIONED", "MARGIN_CHANGED"]`.
 
 ---
 
@@ -356,7 +383,7 @@ When Mintlayer AIO is paired with `ML-PoolOps` AND running its standalone Mintla
 
 ---
 
-## 6. Implementation Status (`ML-PoolOps` v1.6.4+ & `Mintlayer AIO` v2.1.14+)
+## 6. Implementation Status (`ML-PoolOps` v1.6.5+ & `Mintlayer AIO` v2.1.15+)
 
 - **Shipped in `ML-PoolOps` (`src/server/companionInterop.ts`, `build/installer.nsh`)**:
   - Dedicated TLS 1.3 companion HTTPS listener (`TCP 3001-3029` fallback range), optional CA-signed Custom HTTPS Tunnel support, UDP LAN discovery responder (`UDP 41235`), scoped NSIS firewall rules (`TCP 3031`, `TCP 3001-3029`, `UDP 41235` on `private,domain`).

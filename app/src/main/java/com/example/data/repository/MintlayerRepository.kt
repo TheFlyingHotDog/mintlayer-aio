@@ -42,6 +42,8 @@ import com.example.data.model.WalletLabelType
 import com.example.data.model.WalletSummary
 import com.example.data.remote.MintlayerApiV2Client
 import com.example.data.remote.MintlayerApiV2Config
+import com.example.data.remote.MintlayerLockType
+import com.example.data.remote.MintlayerParsedUtxo
 import com.example.data.remote.UtxoReconciliationStatus
 import com.example.data.remote.VenueDiscoveryEngine
 import com.example.poolops.PoolOpsSseEvent
@@ -833,7 +835,9 @@ class MintlayerRepository(
         val singleAddressReconciliationBadge: String = utxoReconciliationBadge,
         val singleAddressDelegations: List<WalletDelegationInfo> = delegations,
         val singleAddressFlows: List<WalletCoinFlowEvent> = liveFlows,
-        val singleAddressTokens: List<Mls01TokenBalance> = mls01Tokens
+        val singleAddressTokens: List<Mls01TokenBalance> = mls01Tokens,
+        val unbondingLocks: List<com.example.wallet.WalletUnbondingLockPosition> = emptyList(),
+        val singleAddressUnbondingLocks: List<com.example.wallet.WalletUnbondingLockPosition> = unbondingLocks
     )
 
     private data class FetchedAddressDelegationItem(
@@ -1096,6 +1100,16 @@ class MintlayerRepository(
             internalChangeHopsCount = mergedInternalHops,
             lastActiveTimestamp = maxOf(previous.lastActiveTimestamp, fresh.lastActiveTimestamp),
             dataSourceLabel = mergedSourceLabel,
+            unbondingLocks = when {
+                fresh.unbondingLocks.isNotEmpty() -> fresh.unbondingLocks
+                mergedLockedMl <= 0.0 || fresh.utxoCrossChecked -> emptyList()
+                else -> previous.unbondingLocks
+            },
+            singleAddressUnbondingLocks = when {
+                fresh.singleAddressUnbondingLocks.isNotEmpty() -> fresh.singleAddressUnbondingLocks
+                fresh.singleAddressLockedMl <= 0.0 || fresh.utxoCrossChecked -> emptyList()
+                else -> previous.singleAddressUnbondingLocks
+            },
             statusNote = if (mergedLiquidMl + mergedLockedMl + mergedStakedMl > 0.0 || mergedDelegations.isNotEmpty()) null else fresh.statusNote
         )
     }
@@ -1142,7 +1156,9 @@ class MintlayerRepository(
             singleAddressLockedUtxoCount = summary.singleAddressLockedUtxoCount,
             singleAddressDelegations = summary.singleAddressDelegations,
             singleAddressFlows = summary.singleAddressFlows,
-            singleAddressTokens = summary.singleAddressTokens
+            singleAddressTokens = summary.singleAddressTokens,
+            unbondingLocks = summary.unbondingLocks,
+            singleAddressUnbondingLocks = summary.singleAddressUnbondingLocks
         )
         if (!snapshot.hasMeaningfulOnChainData() && !summary.isAuthoritativeLiveScan) return
         val lower = clean.lowercase()
@@ -6438,7 +6454,9 @@ class MintlayerRepository(
             singleAddressReconciliationBadge = onChainData.singleAddressReconciliationBadge,
             singleAddressDelegations = onChainData.singleAddressDelegations,
             singleAddressFlows = reattributedSingleFlows,
-            singleAddressTokens = onChainData.singleAddressTokens
+            singleAddressTokens = onChainData.singleAddressTokens,
+            unbondingLocks = onChainData.unbondingLocks,
+            singleAddressUnbondingLocks = onChainData.singleAddressUnbondingLocks
         )
     }
 
@@ -6459,7 +6477,9 @@ class MintlayerRepository(
         val zeroAtomDrift: Boolean = true,
         val reconciliationStatus: UtxoReconciliationStatus = UtxoReconciliationStatus.SUMMARY_ONLY_VERIFIED,
         val mls01Tokens: List<Mls01TokenBalance> = emptyList(),
-        val hasTruncatedApiListing: Boolean = false
+        val hasTruncatedApiListing: Boolean = false,
+        val lockedCoinOutpoints: List<MintlayerParsedUtxo> = emptyList(),
+        val chainTipHeight: Long? = null
     )
 
     /**
@@ -8833,6 +8853,36 @@ class MintlayerRepository(
                 (addressNodes.values.any { it.httpStatus in 200..299 || it.httpStatus == 400 || it.httpStatus == 404 } ||
                     apiVerifiedDelegationIds.isNotEmpty())
 
+            val hasAnyLockedOutpoints = addressNodes.values.any { it.lockedCoinOutpoints.isNotEmpty() }
+            val resolvedTipHeight = addressNodes.values
+                .mapNotNull { it.chainTipHeight }
+                .filter { it > 0L }
+                .maxOrNull()
+                ?: if (hasAnyLockedOutpoints) {
+                    apiV2Client.fetchChainTipHeightBlocking()?.takeIf { it > 0L }
+                        ?: _marketOverview.value.latestBlockHeight.takeIf { it > 0L }
+                        ?: 0L
+                } else {
+                    _marketOverview.value.latestBlockHeight.takeIf { it > 0L } ?: 0L
+                }
+            val poolIdByDelegIdLower = sortedDelegations.associate {
+                it.delegationId.trim().lowercase() to it.poolId.trim()
+            }
+            val clusterUnbondingLocks = buildUnbondingLockPositionsForNodes(
+                nodes = addressNodes.values,
+                chainTipHeight = resolvedTipHeight,
+                poolIdByDelegIdLower = poolIdByDelegIdLower
+            )
+            val singleUnbondingLocks = if (seedNode != null) {
+                buildUnbondingLockPositionsForNodes(
+                    nodes = listOf(seedNode),
+                    chainTipHeight = resolvedTipHeight,
+                    poolIdByDelegIdLower = poolIdByDelegIdLower
+                )
+            } else {
+                emptyList()
+            }
+
             CachedOnChainWalletData(
                 timestampMs = now,
                 liquidBalanceMl = totalClusterLiquidMl,
@@ -8876,7 +8926,9 @@ class MintlayerRepository(
                 singleAddressReconciliationBadge = seedNode?.reconciliationStatus?.badgeLabel ?: clusterReconciliationBadge,
                 singleAddressDelegations = singleDelegations,
                 singleAddressFlows = sortedSingleFlows,
-                singleAddressTokens = singleTokens
+                singleAddressTokens = singleTokens,
+                unbondingLocks = clusterUnbondingLocks,
+                singleAddressUnbondingLocks = singleUnbondingLocks
             )
         }
     }
@@ -8914,7 +8966,17 @@ class MintlayerRepository(
                 zeroAtomDrift = report.isZeroDriftMatch,
                 reconciliationStatus = report.status,
                 mls01Tokens = report.mls01Tokens,
-                hasTruncatedApiListing = report.hasTruncatedApiListing
+                hasTruncatedApiListing = report.hasTruncatedApiListing,
+                lockedCoinOutpoints = report.lockedOutpoints.filter {
+                    !it.isTokenV1 &&
+                        it.coinAtoms > BigInteger.ZERO &&
+                        it.lockType != MintlayerLockType.HTLC_CONTRACT &&
+                        it.lockType != MintlayerLockType.POOL_STAKER_LOCK &&
+                        !it.utxoType.equals("Htlc", ignoreCase = true) &&
+                        !it.utxoType.equals("CreateStakePool", ignoreCase = true) &&
+                        !it.utxoType.equals("ProduceBlockFromStake", ignoreCase = true)
+                },
+                chainTipHeight = report.chainTipHeight
             )
             addressNodeSnapshotCache[key] = node
             return node
@@ -8935,6 +8997,84 @@ class MintlayerRepository(
             hasExactAtoms = false,
             utxoVerified = false,
             reconciliationStatus = report.status
+        )
+    }
+
+    private fun buildUnbondingLockPositionsForNodes(
+        nodes: Collection<FetchedAddressNode>,
+        chainTipHeight: Long,
+        poolIdByDelegIdLower: Map<String, String>
+    ): List<com.example.wallet.WalletUnbondingLockPosition> {
+        val seenKeys = HashSet<String>()
+        val result = ArrayList<com.example.wallet.WalletUnbondingLockPosition>()
+        var txLookups = 0
+        val metaCache = HashMap<String, com.example.wallet.WalletHdSyncEngine.TxFundingMetadata?>()
+
+        for (node in nodes) {
+            for (locked in node.lockedCoinOutpoints) {
+                val txId = locked.outpoint.sourceId.trim()
+                val key = "${txId.lowercase()}:${locked.outpoint.index}"
+                if (!seenKeys.add(key)) continue
+
+                val meta = if (txId.length == 64) {
+                    metaCache.getOrPut(txId.lowercase()) {
+                        val cachedJson = txJsonCache[txId.lowercase()]
+                        val json = cachedJson ?: if (txLookups < 6) {
+                            txLookups++
+                            fetchTransactionJsonCached(txId)
+                        } else null
+                        if (json != null) {
+                            com.example.wallet.WalletHdSyncEngine.extractTxFundingMetadata(json)
+                        } else null
+                    }
+                } else null
+
+                val fundingHeight = meta?.blockHeight
+                val fundingTs = meta?.blockTimestampSec
+                val remBlocks = when (locked.lockType) {
+                    MintlayerLockType.UNTIL_HEIGHT -> {
+                        val targetH = locked.lockValue?.takeIf { it >= 0L }
+                        if (targetH != null && chainTipHeight > 0L) {
+                            (targetH - chainTipHeight).coerceAtLeast(0L)
+                        } else null
+                    }
+                    MintlayerLockType.FOR_BLOCK_COUNT -> {
+                        val blockCount = locked.lockValue?.takeIf { it > 0L } ?: 7_200L
+                        if (fundingHeight != null && fundingHeight >= 0L && chainTipHeight > 0L) {
+                            ((fundingHeight + blockCount) - chainTipHeight).coerceAtLeast(0L)
+                        } else {
+                            blockCount
+                        }
+                    }
+                    else -> null
+                }
+                val originDeleg = meta?.originDelegationId.orEmpty()
+                val originPool = meta?.originPoolId.orEmpty().ifBlank {
+                    if (originDeleg.isNotBlank()) poolIdByDelegIdLower[originDeleg.lowercase()].orEmpty() else ""
+                }
+                result.add(
+                    com.example.wallet.WalletUnbondingLockPosition(
+                        sourceTxId = txId,
+                        outputIndex = locked.outpoint.index,
+                        destinationAddress = locked.destination.ifBlank { node.address },
+                        amountAtoms = locked.coinAtoms,
+                        lockType = locked.lockType,
+                        lockValue = locked.lockValue ?: 0L,
+                        remainingBlocksEstimate = remBlocks,
+                        fundingBlockHeight = fundingHeight,
+                        fundingBlockTimestampSec = fundingTs,
+                        originKind = meta?.originKind ?: com.example.wallet.UnbondingLockOriginKind.MATURITY_LOCK,
+                        originPoolId = originPool,
+                        originDelegationId = originDeleg,
+                        metadataResolved = meta != null
+                    )
+                )
+            }
+        }
+        return result.sortedWith(
+            compareBy<com.example.wallet.WalletUnbondingLockPosition> { it.isMatured() }
+                .thenBy { it.remainingSecondsEstimate() ?: Long.MAX_VALUE }
+                .thenByDescending { it.amountAtoms }
         )
     }
 

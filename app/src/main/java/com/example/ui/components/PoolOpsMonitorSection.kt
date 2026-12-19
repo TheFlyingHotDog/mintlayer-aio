@@ -142,6 +142,8 @@ fun PoolOpsMonitorHost(
     val config by viewModel.poolOpsConfig.collectAsState()
     val health by viewModel.poolOpsHealth.collectAsState()
     val pools by viewModel.poolOpsPools.collectAsState()
+    val unbondingDelegations by viewModel.poolOpsUnbondingDelegations.collectAsState()
+    val payloadObservedBlockTimeSec by viewModel.poolOpsObservedBlockTimeSec.collectAsState()
     val events by viewModel.poolOpsRecentEvents.collectAsState()
     val isSyncing by viewModel.isSyncingPoolOps.collectAsState()
     val statusMsg by viewModel.poolOpsStatusMessage.collectAsState()
@@ -538,11 +540,26 @@ fun PoolOpsMonitorHost(
 
                 // Live ML-PoolOps Telemetry Anomalies
                 val telemetryAnomalies = h?.telemetry?.anomalies.orEmpty()
-                val liveNowMs = if (telemetryAnomalies.isNotEmpty() || events.isNotEmpty()) {
+                val hasUnbondingCountdown = pools.any { it.isUnbonding } ||
+                    unbondingDelegations.any { !it.isMatured }
+                val unbondingAnchorKey = remember(pools, unbondingDelegations) {
+                    val poolPart = pools.filter { it.isUnbonding }
+                        .joinToString(",") { "${it.poolId}=${it.unbondingBlocksRemaining}" }
+                    val delgPart = unbondingDelegations
+                        .joinToString(",") { "${it.id}=${it.blocksRemaining}:${it.pendingMempool}" }
+                    "$poolPart|$delgPart"
+                }
+                val liveNowMs = if (telemetryAnomalies.isNotEmpty() || events.isNotEmpty() || hasUnbondingCountdown) {
                     rememberLiveTickerNowMs(intervalMs = 30_000L)
                 } else {
-                    System.currentTimeMillis()
+                    remember { System.currentTimeMillis() }
                 }
+                val unbondingAnchorMs = remember(unbondingAnchorKey) { liveNowMs }
+                val unbondingElapsedSec = ((liveNowMs - unbondingAnchorMs) / 1000L).coerceAtLeast(0L)
+                val observedBlockTimeSec = h?.telemetry?.networkPulse?.observedAvgBlockTimeSec
+                    ?.takeIf { it.isFinite() && it in 30.0..600.0 }
+                    ?: payloadObservedBlockTimeSec.takeIf { it.isFinite() && it in 30.0..600.0 }
+                    ?: (h?.telemetry?.networkPulse?.targetBlockTimeSec?.toDouble() ?: 120.0)
                 if (telemetryAnomalies.isNotEmpty()) {
                     Column(
                         modifier = Modifier
@@ -614,7 +631,34 @@ fun PoolOpsMonitorHost(
                         fontSize = 11.5.sp
                     )
                     pools.forEach { pool ->
-                        PoolOpsPoolRowCard(pool = pool, hideBalances = hideBalances)
+                        PoolOpsPoolRowCard(
+                            pool = pool,
+                            hideBalances = hideBalances,
+                            observedBlockTimeSec = observedBlockTimeSec,
+                            nowMs = liveNowMs,
+                            elapsedSinceAnchorSec = unbondingElapsedSec
+                        )
+                    }
+                }
+
+                // Unbonding / Unstaking Delegations from PoolOps
+                if (unbondingDelegations.isNotEmpty()) {
+                    HorizontalDivider(color = BorderSubtle.copy(alpha = 0.7f))
+                    Text(
+                        text = "UNBONDING DELEGATIONS (${unbondingDelegations.size})",
+                        color = WhaleGold,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.5.sp
+                    )
+                    unbondingDelegations.forEach { delgLock ->
+                        PoolOpsUnbondingDelegationCard(
+                            lock = delgLock,
+                            hideBalances = hideBalances,
+                            observedBlockTimeSec = observedBlockTimeSec,
+                            nowMs = liveNowMs,
+                            elapsedSinceAnchorSec = unbondingElapsedSec
+                        )
                     }
                 }
 
@@ -1997,7 +2041,10 @@ internal fun ColdDecommissionReturnDialog(
 @Composable
 private fun PoolOpsPoolRowCard(
     pool: PoolOpsPoolSnapshot,
-    hideBalances: Boolean = false
+    hideBalances: Boolean = false,
+    observedBlockTimeSec: Double = 120.0,
+    nowMs: Long = System.currentTimeMillis(),
+    elapsedSinceAnchorSec: Long = 0L
 ) {
     val roleAccent = if (pool.role.equals("OPERATED", ignoreCase = true)) MintlayerGreen else NeonCyan
     Column(
@@ -2051,6 +2098,14 @@ private fun PoolOpsPoolRowCard(
             fontSize = 11.sp,
             softWrap = true
         )
+        if (pool.isUnbonding) {
+            PoolOpsPoolUnbondingStrip(
+                pool = pool,
+                observedBlockTimeSec = observedBlockTimeSec,
+                nowMs = nowMs,
+                elapsedSinceAnchorSec = elapsedSinceAnchorSec
+            )
+        }
         if (pool.healthFlags.isNotEmpty() || pool.isDecommissioned) {
             val allFlags = if (pool.isDecommissioned && "DECOMMISSIONED" !in pool.healthFlags) {
                 listOf("DECOMMISSIONED") + pool.healthFlags

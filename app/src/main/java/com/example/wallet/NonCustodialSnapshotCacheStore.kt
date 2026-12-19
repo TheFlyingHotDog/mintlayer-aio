@@ -148,6 +148,7 @@ object NonCustodialSnapshotCacheStore {
 
                 put("unbondingLocks", JSONArray().apply {
                     snapshot.unbondingLocks.forEach { lk ->
+                        if (lk.lockType == MintlayerLockType.POOL_STAKER_LOCK) return@forEach
                         put(JSONObject().apply {
                             put("tx", lk.sourceTxId)
                             put("idx", lk.outputIndex)
@@ -157,6 +158,12 @@ object NonCustodialSnapshotCacheStore {
                             put("lv", lk.lockValue)
                             lk.remainingBlocksEstimate?.let { put("rem", it) }
                             lk.fundingBlockHeight?.let { put("fbh", it) }
+                            lk.fundingBlockTimestampSec?.let { put("fts", it) }
+                            put("ok", lk.originKind.name)
+                            if (lk.originPoolId.isNotBlank()) put("pid", lk.originPoolId)
+                            if (lk.originDelegationId.isNotBlank()) put("did", lk.originDelegationId)
+                            if (lk.isPendingMempool) put("mp", true)
+                            if (lk.metadataResolved) put("mr", true)
                         })
                     }
                 })
@@ -325,6 +332,9 @@ object NonCustodialSnapshotCacheStore {
                     if (tx.isBlank()) continue
                     val lt = runCatching { MintlayerLockType.valueOf(o.optString("lt", "FOR_BLOCK_COUNT")) }
                         .getOrDefault(MintlayerLockType.FOR_BLOCK_COUNT)
+                    if (lt == MintlayerLockType.POOL_STAKER_LOCK) continue
+                    val ok = runCatching { UnbondingLockOriginKind.valueOf(o.optString("ok", "MATURITY_LOCK")) }
+                        .getOrDefault(UnbondingLockOriginKind.MATURITY_LOCK)
                     add(
                         WalletUnbondingLockPosition(
                             sourceTxId = tx,
@@ -334,7 +344,13 @@ object NonCustodialSnapshotCacheStore {
                             lockType = lt,
                             lockValue = o.optLong("lv", 0L),
                             remainingBlocksEstimate = if (o.has("rem")) o.optLong("rem", -1L).takeIf { it >= 0L } else null,
-                            fundingBlockHeight = if (o.has("fbh")) o.optLong("fbh", -1L).takeIf { it >= 0L } else null
+                            fundingBlockHeight = if (o.has("fbh")) o.optLong("fbh", -1L).takeIf { it >= 0L } else null,
+                            fundingBlockTimestampSec = if (o.has("fts")) o.optLong("fts", -1L).takeIf { it > 0L } else null,
+                            originKind = ok,
+                            originPoolId = o.optString("pid", "").trim(),
+                            originDelegationId = o.optString("did", "").trim(),
+                            isPendingMempool = o.optBoolean("mp", false),
+                            metadataResolved = o.optBoolean("mr", false)
                         )
                     )
                 }

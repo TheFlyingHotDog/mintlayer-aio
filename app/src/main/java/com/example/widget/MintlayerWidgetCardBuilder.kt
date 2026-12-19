@@ -441,6 +441,28 @@ internal object MintlayerWidgetCardBuilder {
         views.setTextViewTextSize(R.id.widget_node_meta, TypedValue.COMPLEX_UNIT_SP, if (isCompact) 10f else 11f)
     }
 
+    internal fun formatWalletUnbondingRowText(
+        unbondingMl: Double,
+        nextEtaLabel: String,
+        nextBlocksRemaining: Long,
+        activeCount: Int,
+        isCompact: Boolean
+    ): String {
+        val unbStr = "${MintlayerAioWidgetProvider.formatCompactMl(unbondingMl)} ML"
+        val cleanEta = nextEtaLabel.trim()
+        if (cleanEta.isEmpty()) return "Unbonding: $unbStr"
+        if (cleanEta.equals("Matured", ignoreCase = true)) return "Unbonding: $unbStr • Matured"
+        val extraSuffix = if (activeCount > 1) " (+${activeCount - 1})" else ""
+        return if (isCompact) {
+            "Unbonding: $unbStr • $cleanEta$extraSuffix"
+        } else if (activeCount <= 1 && nextBlocksRemaining > 0L && !cleanEta.startsWith("Mempool", ignoreCase = true)) {
+            val blkUnit = if (nextBlocksRemaining == 1L) "blk" else "blks"
+            "Unbonding: $unbStr • $cleanEta (${String.format(Locale.US, "%,d", nextBlocksRemaining)} $blkUnit)"
+        } else {
+            "Unbonding: $unbStr • $cleanEta$extraSuffix"
+        }
+    }
+
     private fun bindWalletStaking(
         views: RemoteViews,
         snap: MintlayerWidgetSnapshot,
@@ -471,9 +493,17 @@ internal object MintlayerWidgetCardBuilder {
         views.setInt(R.id.widget_wallet_status_pill, "setBackgroundResource", stakePillBg)
 
         if (!maskSensitive && snap.walletUnbondingMl > 0.01) {
-            val unbStr = "${MintlayerAioWidgetProvider.formatCompactMl(snap.walletUnbondingMl)} ML"
             views.setViewVisibility(R.id.widget_wallet_unbonding_row, View.VISIBLE)
-            views.setTextViewText(R.id.widget_wallet_unbonding_row, "Unbonding: $unbStr")
+            views.setTextViewText(
+                R.id.widget_wallet_unbonding_row,
+                formatWalletUnbondingRowText(
+                    unbondingMl = snap.walletUnbondingMl,
+                    nextEtaLabel = snap.walletUnbondingNextEtaLabel,
+                    nextBlocksRemaining = snap.walletUnbondingNextBlocksRemaining,
+                    activeCount = snap.walletUnbondingActiveCount,
+                    isCompact = isCompact
+                )
+            )
         } else {
             views.setViewVisibility(R.id.widget_wallet_unbonding_row, View.GONE)
         }

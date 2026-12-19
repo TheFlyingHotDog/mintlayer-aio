@@ -333,7 +333,62 @@ data class PoolOpsPoolSnapshot(
     val blocksProduced7d: Int = 0,
     val rewardsEarned24hMl: Double = 0.0,
     val lastParameterChangeHeight: Long = 0L,
-    val healthFlags: List<String> = emptyList()
+    val healthFlags: List<String> = emptyList(),
+    val unbondingStartHeight: Long? = null,
+    val unbondingBlocksRemaining: Long = 0L,
+    val unbondingTotalBlocks: Long = 7_200L,
+    val unbondingUnlockHeight: Long? = null,
+    val unbondingEtaSeconds: Long = 0L
+) {
+    val isUnbonding: Boolean
+        get() = statusLabel.equals("UNBONDING_LOCK", ignoreCase = true) ||
+            unbondingBlocksRemaining > 0L
+
+    val unbondingProgressFraction: Float
+        get() {
+            val total = unbondingTotalBlocks.coerceAtLeast(1L)
+            if (statusLabel.equals("SWEPT_COMPLETE", ignoreCase = true)) return 1f
+            val rem = unbondingBlocksRemaining.coerceIn(0L, total)
+            return ((total - rem).toFloat() / total.toFloat()).coerceIn(0f, 1f)
+        }
+}
+
+data class PoolOpsUnbondingDelegationSnapshot(
+    val id: String,
+    val kind: String = "delegation_unstake", // delegation_unstake | delegation_harvest
+    val status: String = "UNBONDING_LOCK", // UNBONDING_LOCK | MATURED
+    val poolId: String = "",
+    val poolLabel: String = "",
+    val delegationId: String = "",
+    val amountMl: Double = 0.0,
+    val destinationAddress: String = "",
+    val txHash: String = "",
+    val startHeight: Long? = null,
+    val totalBlocks: Long = 7_200L,
+    val blocksRemaining: Long = 0L,
+    val unlockHeight: Long? = null,
+    val etaSeconds: Long = 0L,
+    val startedAt: String = "",
+    val maturedAt: String = "",
+    val pendingMempool: Boolean = false
+) {
+    val isMatured: Boolean
+        get() = status.equals("MATURED", ignoreCase = true) || (!pendingMempool && blocksRemaining <= 0L)
+
+    val progressFraction: Float
+        get() {
+            if (isMatured) return 1f
+            if (pendingMempool) return 0f
+            val total = totalBlocks.coerceAtLeast(1L)
+            val rem = blocksRemaining.coerceIn(0L, total)
+            return ((total - rem).toFloat() / total.toFloat()).coerceIn(0f, 1f)
+        }
+}
+
+data class PoolOpsPoolsPayload(
+    val pools: List<PoolOpsPoolSnapshot> = emptyList(),
+    val unbondingDelegations: List<PoolOpsUnbondingDelegationSnapshot> = emptyList(),
+    val observedAvgBlockTimeSec: Double = 120.0
 )
 
 data class PoolOpsSseEvent(

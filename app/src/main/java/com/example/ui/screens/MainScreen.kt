@@ -158,6 +158,12 @@ fun MainScreen(
     val delegationFilterConfig by viewModel.delegationFilterConfig.collectAsState()
     val trackedWallets by viewModel.trackedWallets.collectAsState()
     val walletScopeMode by viewModel.walletScopeMode.collectAsState()
+    val stakingPoolLeaderboard by viewModel.stakingPoolLeaderboard.collectAsState()
+    val leaderboardPoolNamesById = remember(stakingPoolLeaderboard) {
+        stakingPoolLeaderboard
+            .filter { it.poolId.isNotBlank() && it.poolName.isNotBlank() }
+            .associate { it.poolId.trim().lowercase(java.util.Locale.US) to it.poolName }
+    }
 
     val quickPresets = remember(trackedWallets) {
         trackedWallets.take(4).map { it.nickname to it.address }
@@ -452,7 +458,9 @@ fun MainScreen(
                         delegationFilterConfig = delegationFilterConfig,
                         onResetDelegationFilter = { viewModel.resetDelegationFilter() },
                         walletScopeMode = walletScopeMode,
-                        onSelectScopeMode = { viewModel.setWalletScopeMode(it) }
+                        onSelectScopeMode = { viewModel.setWalletScopeMode(it) },
+                        poolNamesById = leaderboardPoolNamesById,
+                        onInspectUnbondingTx = { txId -> viewModel.lookupExplorerEntity(txId) }
                     )
                 }
 

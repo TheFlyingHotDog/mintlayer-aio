@@ -120,6 +120,8 @@ fun WalletDetailBottomSheet(
     onResetDelegationFilter: () -> Unit = {},
     walletScopeMode: WalletScopeMode = WalletScopeMode.HD_CLUSTER,
     onSelectScopeMode: (WalletScopeMode) -> Unit = {},
+    poolNamesById: Map<String, String> = emptyMap(),
+    onInspectUnbondingTx: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -479,9 +481,22 @@ fun WalletDetailBottomSheet(
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
+                val watchedPoolNamesById = remember(wallet.delegations, poolNamesById) {
+                    buildMap {
+                        wallet.delegations
+                            .filter { it.poolId.isNotBlank() && it.poolName.isNotBlank() }
+                            .forEach { put(it.poolId.trim().lowercase(java.util.Locale.US), it.poolName) }
+                        poolNamesById.forEach { (id, name) ->
+                            val key = id.trim().lowercase(java.util.Locale.US)
+                            if (key.isNotBlank() && name.isNotBlank()) put(key, name)
+                        }
+                    }
+                }
                 WalletStakingStatusTelemetryCard(
                     stats = stakingStats,
-                    projection = projection
+                    projection = projection,
+                    poolNamesById = watchedPoolNamesById,
+                    onInspectUnbondingTx = onInspectUnbondingTx
                 )
 
                 // Inline Verified Delegations Breakdown inside Deep Dive

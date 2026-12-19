@@ -69,6 +69,9 @@ data class MintlayerWidgetSnapshot(
     val walletLiquidMl: Double = 0.0,
     val walletStakedMl: Double = 0.0,
     val walletUnbondingMl: Double = 0.0,
+    val walletUnbondingNextEtaLabel: String = "",
+    val walletUnbondingNextBlocksRemaining: Long = -1L,
+    val walletUnbondingActiveCount: Int = 0,
     val walletPendingRewardsMl: Double = 0.0,
     val stakingActive: Boolean = false,
     val activePoolsOperated: Int = 0,
@@ -170,6 +173,9 @@ object MintlayerAioWidgetStore {
             walletLiquidMl = ext?.optDouble("w_liq", 0.0)?.safeFinite() ?: 0.0,
             walletStakedMl = ext?.optDouble("w_stk", 0.0)?.safeFinite() ?: 0.0,
             walletUnbondingMl = ext?.optDouble("w_unb", 0.0)?.safeFinite() ?: 0.0,
+            walletUnbondingNextEtaLabel = ext?.optString("w_unb_eta", "").orEmpty(),
+            walletUnbondingNextBlocksRemaining = ext?.optLong("w_unb_blks", -1L) ?: -1L,
+            walletUnbondingActiveCount = ext?.optInt("w_unb_cnt", 0) ?: 0,
             walletPendingRewardsMl = ext?.optDouble("w_rew", 0.0)?.safeFinite() ?: 0.0,
             stakingActive = ext?.optBoolean("stk_act", false) ?: false,
             activePoolsOperated = ext?.optInt("act_pools", 0) ?: 0,
@@ -231,6 +237,9 @@ object MintlayerAioWidgetStore {
             put("w_liq", snapshot.walletLiquidMl.safeFinite())
             put("w_stk", snapshot.walletStakedMl.safeFinite())
             put("w_unb", snapshot.walletUnbondingMl.safeFinite())
+            put("w_unb_eta", snapshot.walletUnbondingNextEtaLabel)
+            put("w_unb_blks", snapshot.walletUnbondingNextBlocksRemaining)
+            put("w_unb_cnt", snapshot.walletUnbondingActiveCount)
             put("w_rew", snapshot.walletPendingRewardsMl.safeFinite())
             put("stk_act", snapshot.stakingActive)
             put("act_pools", snapshot.activePoolsOperated)
@@ -363,6 +372,71 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
             lastManualRefreshMs.set(0L)
         }
 
+        internal data class WidgetUnbondingSummary(
+            val etaLabel: String = "",
+            val blocksRemaining: Long = -1L,
+            val activeCount: Int = 0
+        )
+
+        internal fun summarizeUnbondingForWidget(
+            locks: List<com.example.wallet.WalletUnbondingLockPosition>,
+            currentChainHeight: Long = 0L,
+            observedBlockTimeSec: Double = 120.0,
+            nowMs: Long = System.currentTimeMillis()
+        ): WidgetUnbondingSummary {
+            val safeBlockSec = if (observedBlockTimeSec.isFinite() && observedBlockTimeSec in 30.0..600.0) {
+                observedBlockTimeSec
+            } else {
+                120.0
+            }
+            val eligible = locks
+                .filter { it.lockType != com.example.data.remote.MintlayerLockType.POOL_STAKER_LOCK }
+                .map { lk ->
+                    val unlockH = lk.unlockBlockHeight
+                    if (!lk.isPendingMempool && currentChainHeight > 0L && unlockH != null) {
+                        val liveRem = (unlockH - currentChainHeight).coerceAtLeast(0L)
+                        if (lk.remainingBlocksEstimate == null || liveRem < lk.remainingBlocksEstimate) {
+                            lk.copy(remainingBlocksEstimate = liveRem)
+                        } else {
+                            lk
+                        }
+                    } else {
+                        lk
+                    }
+                }
+            if (eligible.isEmpty()) return WidgetUnbondingSummary()
+            val active = eligible
+                .filter { !it.isMatured(nowMs) }
+                .sortedWith(
+                    compareBy<com.example.wallet.WalletUnbondingLockPosition> { it.isPendingMempool }
+                        .thenBy {
+                            it.remainingSecondsEstimate(nowMs = nowMs, blockTimeSec = safeBlockSec)
+                                ?: Long.MAX_VALUE
+                        }
+                        .thenByDescending { it.amountAtoms }
+                )
+            val next = active.firstOrNull()
+            if (next != null) {
+                val remSec = next.remainingSecondsEstimate(nowMs = nowMs, blockTimeSec = safeBlockSec)
+                val etaShort = next.formattedEtaShort(nowMs = nowMs, blockTimeSec = safeBlockSec)
+                val etaLabel = when {
+                    next.isPendingMempool -> "Mempool ($etaShort)"
+                    remSec != null && remSec > 0L -> "$etaShort left"
+                    else -> etaShort
+                }
+                return WidgetUnbondingSummary(
+                    etaLabel = etaLabel,
+                    blocksRemaining = next.remainingBlocksEstimate ?: -1L,
+                    activeCount = active.size
+                )
+            }
+            return WidgetUnbondingSummary(
+                etaLabel = "Matured",
+                blocksRemaining = 0L,
+                activeCount = 0
+            )
+        }
+
         private suspend fun executeCancellableJsonBody(
             client: OkHttpClient,
             req: Request
@@ -401,6 +475,7 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                     // progress in finally even if a late endpoint times out.
                     kotlinx.coroutines.withTimeoutOrNull(7_500L) {
                         // 0. Pull cached watch-only local wallet balances (zero network, zero Keystore unlock)
+                        var cachedWalletUnbondingLocks: List<com.example.wallet.WalletUnbondingLockPosition> = emptyList()
                         runCatching {
                             val vault = WalletVaultManager(appCtx)
                             val activeId = vault.getActiveAccountId()
@@ -410,6 +485,9 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                                     walletLiquidMl = 0.0,
                                     walletStakedMl = 0.0,
                                     walletUnbondingMl = 0.0,
+                                    walletUnbondingNextEtaLabel = "",
+                                    walletUnbondingNextBlocksRemaining = -1L,
+                                    walletUnbondingActiveCount = 0,
                                     walletPendingRewardsMl = 0.0,
                                     stakingActive = false
                                 )
@@ -417,14 +495,24 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                             } else {
                                 val cachedMl = NonCustodialSnapshotCacheStore.loadMlSnapshot(appCtx, activeId)
                                 if (cachedMl != null) {
+                                    cachedWalletUnbondingLocks = cachedMl.unbondingLocks
                                     val liq = (cachedMl.spendableMlAtoms.toDouble() / ATOMS_PER_ML).takeIf { it.isFinite() } ?: 0.0
                                     val stk = (cachedMl.stakedMlAtoms.toDouble() / ATOMS_PER_ML).takeIf { it.isFinite() } ?: 0.0
                                     val unb = (cachedMl.unbondingLockedMlAtoms.toDouble() / ATOMS_PER_ML).takeIf { it.isFinite() } ?: 0.0
+                                    val bestHeight = maxOf(working.chainHeight, cachedMl.chainTipHeight)
+                                    val unbSummary = summarizeUnbondingForWidget(
+                                        locks = cachedMl.unbondingLocks,
+                                        currentChainHeight = bestHeight,
+                                        observedBlockTimeSec = working.observedAvgBlockTimeSec.takeIf { it in 30.0..600.0 } ?: 120.0
+                                    )
                                     working = working.copy(
                                         walletLiquidMl = liq,
                                         walletStakedMl = stk,
                                         walletUnbondingMl = unb,
-                                        chainHeight = maxOf(working.chainHeight, cachedMl.chainTipHeight),
+                                        walletUnbondingNextEtaLabel = unbSummary.etaLabel,
+                                        walletUnbondingNextBlocksRemaining = unbSummary.blocksRemaining,
+                                        walletUnbondingActiveCount = unbSummary.activeCount,
+                                        chainHeight = bestHeight,
                                         stakingActive = stk > 0.0 || working.activePoolsOperated > 0
                                     )
                                     hasAnyChange = true
@@ -552,6 +640,21 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                                 }
                             }
                         }
+
+                        // Refresh unbonding countdown summary against freshest live chainHeight / observed block time
+                        if (cachedWalletUnbondingLocks.isNotEmpty()) {
+                            val refreshedUnb = summarizeUnbondingForWidget(
+                                locks = cachedWalletUnbondingLocks,
+                                currentChainHeight = working.chainHeight,
+                                observedBlockTimeSec = working.observedAvgBlockTimeSec.takeIf { it in 30.0..600.0 } ?: 120.0
+                            )
+                            working = working.copy(
+                                walletUnbondingNextEtaLabel = refreshedUnb.etaLabel,
+                                walletUnbondingNextBlocksRemaining = refreshedUnb.blocksRemaining,
+                                walletUnbondingActiveCount = refreshedUnb.activeCount
+                            )
+                            hasAnyChange = true
+                        }
                     }
                 } catch (_: Throwable) {
                 } finally {
@@ -582,6 +685,9 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
             walletLiquidMl: Double? = null,
             walletStakedMl: Double? = null,
             walletUnbondingMl: Double? = null,
+            walletUnbondingNextEtaLabel: String? = null,
+            walletUnbondingNextBlocksRemaining: Long? = null,
+            walletUnbondingActiveCount: Int? = null,
             walletPendingRewardsMl: Double? = null,
             stakingActive: Boolean? = null,
             chainHeight: Long? = null,
@@ -598,6 +704,9 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                     walletLiquidMl = walletLiquidMl?.takeIf { it.isFinite() } ?: current.walletLiquidMl,
                     walletStakedMl = walletStakedMl?.takeIf { it.isFinite() } ?: current.walletStakedMl,
                     walletUnbondingMl = walletUnbondingMl?.takeIf { it.isFinite() } ?: current.walletUnbondingMl,
+                    walletUnbondingNextEtaLabel = walletUnbondingNextEtaLabel ?: current.walletUnbondingNextEtaLabel,
+                    walletUnbondingNextBlocksRemaining = walletUnbondingNextBlocksRemaining ?: current.walletUnbondingNextBlocksRemaining,
+                    walletUnbondingActiveCount = walletUnbondingActiveCount ?: current.walletUnbondingActiveCount,
                     walletPendingRewardsMl = walletPendingRewardsMl?.takeIf { it.isFinite() } ?: current.walletPendingRewardsMl,
                     stakingActive = stakingActive ?: current.stakingActive,
                     chainHeight = chainHeight?.takeIf { it > 0L } ?: current.chainHeight,

@@ -270,6 +270,11 @@ class WalletTransactionHistoryEngine(
             var hasCreateDelegation = false
             var hasDelegateStaking = false
             var hasWithdrawDelegation = false
+            var hasDecommissionPool = false
+            var lockBlockCountDetected: Long? = null
+            var lockUntilHeightDetected: Long? = null
+            var lockForSecondsDetected: Long? = null
+            var lockUntilTimeDetected: Long? = null
             var hasCreateOrder = false
             var hasFillOrder = false
             var hasConcludeOrder = false
@@ -299,7 +304,10 @@ class WalletTransactionHistoryEngine(
                 val outpointLabel = if (sourceId.isNotBlank() && outIdx >= 0) "${sourceId.take(12)}…:$outIdx" else ""
 
                 val utxoDest = utxoObj?.optString("destination", "")?.trim().orEmpty()
-                val accountObj = inputObj.optJSONObject("account") ?: item.optJSONObject("account")
+                val accountObj = inputObj.optJSONObject("account")
+                    ?: inputObj.optJSONObject("account_spending")
+                    ?: item.optJSONObject("account")
+                    ?: item.optJSONObject("account_spending")
                 val inputDest = utxoDest
                     .ifBlank { inputObj.optString("destination", "").trim() }
                     .ifBlank { accountObj?.optString("destination", "")?.trim().orEmpty() }
@@ -330,6 +338,19 @@ class WalletTransactionHistoryEngine(
                     }
                     if (utxoObj.optString("type", "").contains("Htlc", ignoreCase = true)) {
                         hasHtlc = true
+                    }
+                    val spentUtxoType = utxoObj.optString("type", "").trim()
+                    if (spentUtxoType.equals("CreateStakePool", ignoreCase = true) ||
+                        spentUtxoType.equals("ProduceBlockFromStake", ignoreCase = true)
+                    ) {
+                        hasDecommissionPool = true
+                        val spentPoolId = utxoObj.optString("pool_id", "").trim()
+                            .ifBlank { utxoObj.optJSONObject("data")?.optString("pool_id", "")?.trim().orEmpty() }
+                            .ifBlank { inputObj.optString("pool_id", "").trim() }
+                            .ifBlank { item.optString("pool_id", "").trim() }
+                        if (spentPoolId.startsWith("mpool1", ignoreCase = true) && stakingPoolId.isBlank()) {
+                            stakingPoolId = spentPoolId
+                        }
                     }
                 }
 
@@ -451,7 +472,26 @@ class WalletTransactionHistoryEngine(
                 val poolId = outObj.optString("pool_id", "").trim().takeIf { it.isNotBlank() }
                 val dlgId = outObj.optString("delegation_id", "").trim().takeIf { it.isNotBlank() }
                 val ordId = outObj.optString("order_id", "").trim().takeIf { it.isNotBlank() }
-                val lockSummary = extractLockSummary(outObj.optJSONObject("lock"))
+                val lockObj = outObj.optJSONObject("lock")
+                val lockSummary = extractLockSummary(lockObj)
+                if (lockObj != null) {
+                    val lType = lockObj.optString("type", "").trim()
+                    val contentObj = lockObj.optJSONObject("content")
+                    val lVal = contentObj?.optLong("count", -1L)?.takeIf { it > 0L }
+                        ?: contentObj?.optLong("height", -1L)?.takeIf { it > 0L }
+                        ?: contentObj?.optLong("seconds", -1L)?.takeIf { it > 0L }
+                        ?: contentObj?.optLong("timestamp", -1L)?.takeIf { it > 0L }
+                        ?: lockObj.optLong("content", -1L).takeIf { it > 0L }
+                    if (lType.contains("ForBlockCount", ignoreCase = true) && lVal != null && lockBlockCountDetected == null) {
+                        lockBlockCountDetected = lVal
+                    } else if (lType.contains("UntilHeight", ignoreCase = true) && lVal != null && lockUntilHeightDetected == null) {
+                        lockUntilHeightDetected = lVal
+                    } else if (lType.contains("ForSeconds", ignoreCase = true) && lVal != null && lockForSecondsDetected == null) {
+                        lockForSecondsDetected = lVal
+                    } else if (lType.contains("UntilTime", ignoreCase = true) && lVal != null && lockUntilTimeDetected == null) {
+                        lockUntilTimeDetected = lVal
+                    }
+                }
 
                 when {
                     outType.contains("CreateDelegation", ignoreCase = true) -> {
@@ -578,19 +618,94 @@ class WalletTransactionHistoryEngine(
                 else -> WalletTxActionType.ON_CHAIN_CONTRACT
             }
 
-            val stakingMeta = if (hasCreateDelegation || hasDelegateStaking || hasWithdrawDelegation) {
+            val stakingMeta = if (hasCreateDelegation || hasDelegateStaking || hasWithdrawDelegation || hasDecommissionPool) {
+                val maturityNote = if (hasWithdrawDelegation || hasDecommissionPool) {
+                    fun formatShortDuration(sec: Long): String {
+                        val days = sec / 86_400L
+                        val hours = (sec % 86_400L) / 3_600L
+                        val mins = (sec % 3_600L) / 60L
+                        return when {
+                            days > 0L -> "~${days}d ${hours}h"
+                            hours > 0L -> "~${hours}h ${mins}m"
+                            mins > 0L -> "~${mins}m"
+                            else -> "<1m"
+                        }
+                    }
+                    when {
+                        lockUntilTimeDetected != null -> {
+                            val nowSec = System.currentTimeMillis() / 1000L
+                            val remSec = (lockUntilTimeDetected - nowSec).coerceAtLeast(0L)
+                            if (remSec == 0L) {
+                                "Maturity lock completed — funds spendable"
+                            } else {
+                                "${formatShortDuration(remSec)} remaining until timestamp lock release"
+                            }
+                        }
+                        lockForSecondsDetected != null -> {
+                            val nowSec = System.currentTimeMillis() / 1000L
+                            val txTsSec = if (timestampMs > 0L) timestampMs / 1000L else 0L
+                            val remSec = if (txTsSec > 0L && blockHeight != null) {
+                                ((txTsSec + lockForSecondsDetected) - nowSec).coerceAtLeast(0L)
+                            } else {
+                                lockForSecondsDetected
+                            }
+                            if (remSec == 0L && blockHeight != null) {
+                                "Maturity lock completed — funds spendable"
+                            } else {
+                                "${formatShortDuration(remSec)} remaining (${String.format(java.util.Locale.US, "%,d", lockForSecondsDetected)}s time lock)"
+                            }
+                        }
+                        lockUntilHeightDetected != null -> {
+                            val effectiveTip = chainTipHeight.takeIf { it > 0L }
+                                ?: if (blockHeight != null && confirmations > 0L) blockHeight + confirmations - 1L else 0L
+                            val remBlocks = if (effectiveTip > 0L) {
+                                (lockUntilHeightDetected - effectiveTip).coerceAtLeast(0L)
+                            } else null
+                            val unlockSuffix = " • Unlock #${String.format(java.util.Locale.US, "%,d", lockUntilHeightDetected)}"
+                            when {
+                                remBlocks == 0L ->
+                                    "Maturity lock completed (0 blocks remaining) — funds spendable"
+                                remBlocks != null && remBlocks > 0L ->
+                                    "~${String.format(java.util.Locale.US, "%,d", remBlocks)} blocks (${formatShortDuration(remBlocks * 120L)}) remaining$unlockSuffix"
+                                else ->
+                                    "Locked until block #${String.format(java.util.Locale.US, "%,d", lockUntilHeightDetected)} before funds become spendable"
+                            }
+                        }
+                        else -> {
+                            val lockBlocks = lockBlockCountDetected ?: 7_200L
+                            val effectiveTip = chainTipHeight.takeIf { it > 0L }
+                                ?: if (blockHeight != null && confirmations > 0L) blockHeight + confirmations - 1L else 0L
+                            val remBlocks = if (blockHeight != null && effectiveTip > 0L) {
+                                ((blockHeight + lockBlocks) - effectiveTip).coerceAtLeast(0L)
+                            } else null
+                            val unlockHeight = blockHeight?.let { it + lockBlocks }
+                            when {
+                                remBlocks == 0L ->
+                                    "Maturity lock completed (0 blocks remaining) — funds spendable"
+                                remBlocks != null && remBlocks > 0L -> {
+                                    val etaText = formatShortDuration(remBlocks * 120L)
+                                    val unlockSuffix = unlockHeight?.let { " • Unlock #${String.format(java.util.Locale.US, "%,d", it)}" }.orEmpty()
+                                    "~${String.format(java.util.Locale.US, "%,d", remBlocks)} / ${String.format(java.util.Locale.US, "%,d", lockBlocks)} blocks ($etaText) remaining$unlockSuffix"
+                                }
+                                blockHeight == null ->
+                                    "Pending block confirmation — ~${String.format(java.util.Locale.US, "%,d", lockBlocks)}-block maturity cooldown begins once confirmed"
+                                else ->
+                                    "~${String.format(java.util.Locale.US, "%,d", lockBlocks)} blocks (${formatShortDuration(lockBlocks * 120L)}) consensus maturity cooldown before funds become spendable"
+                            }
+                        }
+                    }
+                } else ""
                 DecodedStakingTxMeta(
                     poolId = stakingPoolId,
                     delegationId = stakingDelegationId,
                     actionSummary = when {
+                        hasDecommissionPool -> "Decommission Staking Pool (LockThenTransfer Maturity Lock)"
                         hasWithdrawDelegation -> "Withdraw From Delegation (LockThenTransfer Maturity Lock)"
                         hasCreateDelegation && hasDelegateStaking -> "Create Delegation & Delegate Stake"
                         hasCreateDelegation -> "Create Delegation ID (mdelg1)"
                         else -> "Delegate ML Stake to Pool"
                     },
-                    maturityLockNote = if (hasWithdrawDelegation) {
-                        "~7,200 blocks (~10 days) consensus maturity cooldown before funds become spendable"
-                    } else ""
+                    maturityLockNote = maturityNote
                 )
             } else null
 

@@ -227,7 +227,12 @@ class PoolOpsCompanionClient(
     suspend fun fetchPools(
         config: PoolOpsPairingConfig,
         bearerToken: String
-    ): Result<List<PoolOpsPoolSnapshot>> = withContext(Dispatchers.IO) {
+    ): Result<List<PoolOpsPoolSnapshot>> = fetchPoolsPayload(config, bearerToken).map { it.pools }
+
+    suspend fun fetchPoolsPayload(
+        config: PoolOpsPairingConfig,
+        bearerToken: String
+    ): Result<PoolOpsPoolsPayload> = withContext(Dispatchers.IO) {
         runCatching {
             val (normalizedUrl, client) = resolveClientForEndpoint(
                 base = restClient,
@@ -245,7 +250,7 @@ class PoolOpsCompanionClient(
                     throw PoolOpsHttpStatusException(resp.code, "PoolOps pools fetch failed (HTTP ${resp.code}).")
                 }
                 val body = resp.body.readBoundedUtf8(MAX_REST_BODY_BYTES).orEmpty()
-                parsePoolsJson(body)
+                parsePoolsPayloadJson(body)
             }
         }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
     }
@@ -857,51 +862,119 @@ class PoolOpsCompanionClient(
             )
         }
 
-        fun parsePoolsJson(rawJson: String): List<PoolOpsPoolSnapshot> {
+        fun parsePoolsJson(rawJson: String): List<PoolOpsPoolSnapshot> =
+            parsePoolsPayloadJson(rawJson).pools
+
+        fun parsePoolsPayloadJson(rawJson: String): PoolOpsPoolsPayload {
             val root = JSONObject(rawJson)
-            val arr = root.optJSONArray("pools") ?: return emptyList()
-            return buildList {
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val poolId = o.optCleanString("pool_id")
-                    if (poolId.isEmpty()) continue
-                    val flagsArr = o.optJSONArray("health_flags")
-                    val flags = buildList {
-                        if (flagsArr != null) {
-                            for (j in 0 until flagsArr.length()) {
-                                if (flagsArr.isNull(j)) continue
-                                val f = flagsArr.optString(j, "").trim()
-                                if (f.isNotEmpty() && !f.equals("null", ignoreCase = true)) add(f)
+            val observedBlockTimeSec = root.optDouble("observed_avg_block_time_sec", 120.0)
+                .takeIf { it.isFinite() && it in 30.0..600.0 } ?: 120.0
+            val arr = root.optJSONArray("pools")
+            val pools = buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val poolId = o.optCleanString("pool_id")
+                        if (poolId.isEmpty()) continue
+                        val flagsArr = o.optJSONArray("health_flags")
+                        val flags = buildList {
+                            if (flagsArr != null) {
+                                for (j in 0 until flagsArr.length()) {
+                                    if (flagsArr.isNull(j)) continue
+                                    val f = flagsArr.optString(j, "").trim()
+                                    if (f.isNotEmpty() && !f.equals("null", ignoreCase = true)) add(f)
+                                }
                             }
                         }
-                    }
-                    add(
-                        PoolOpsPoolSnapshot(
-                            poolId = poolId,
-                            poolName = o.optCleanString("pool_name", poolId.take(14)),
-                            role = o.optCleanString("role", "OPERATED"),
-                            operatorAddress = o.optCleanString("operator_address"),
-                            decommissionDestination = o.optCleanString("decommission_destination"),
-                            vrfPublicKey = o.optCleanString("vrf_public_key"),
-                            isDecommissioned = o.optBoolean("is_decommissioned", false),
-                            statusLabel = o.optCleanString("status_label"),
-                            totalStakedMl = o.optDouble("total_staked_ml", 0.0).takeIf { it.isFinite() } ?: 0.0,
-                            operatorPledgeMl = o.optDouble("operator_pledge_ml", 0.0).takeIf { it.isFinite() } ?: 0.0,
-                            delegatedBalanceMl = o.optDouble("delegated_balance_ml", 0.0).takeIf { it.isFinite() } ?: 0.0,
-                            marginPercent = o.optDouble("margin_percent", 0.0).takeIf { it.isFinite() } ?: 0.0,
-                            costPerBlockMl = o.optDouble("cost_per_block_ml", 0.0).takeIf { it.isFinite() } ?: 0.0,
-                            effectiveApyPercent = o.optDouble("effective_apy_percent", 0.0).takeIf { it.isFinite() } ?: 0.0,
-                            saturationPercent = o.optDouble("saturation_percent", 0.0).takeIf { it.isFinite() } ?: 0.0,
-                            delegatorCount = o.optInt("delegator_count", 0),
-                            blocksProduced24h = o.optInt("blocks_produced_24h", 0),
-                            blocksProduced7d = o.optInt("blocks_produced_7d", 0),
-                            rewardsEarned24hMl = o.optDouble("rewards_earned_24h_ml", 0.0).takeIf { it.isFinite() } ?: 0.0,
-                            lastParameterChangeHeight = o.optLong("last_parameter_change_height", 0L),
-                            healthFlags = flags
+                        val unbondStart = if (o.has("unbonding_start_height") && !o.isNull("unbonding_start_height")) {
+                            o.optLong("unbonding_start_height", -1L).takeIf { it > 0L }
+                        } else null
+                        val unbondTotal = o.optLong("unbonding_total_blocks", 7_200L).takeIf { it > 0L } ?: 7_200L
+                        val unbondRem = o.optLong("unbonding_blocks_remaining", 0L).coerceAtLeast(0L)
+                        val unbondUnlock = if (o.has("unbonding_unlock_height") && !o.isNull("unbonding_unlock_height")) {
+                            o.optLong("unbonding_unlock_height", -1L).takeIf { it > 0L }
+                        } else unbondStart?.let { it + unbondTotal }
+                        val unbondEta = o.optLong("unbonding_eta_seconds", -1L).takeIf { it >= 0L }
+                            ?: if (unbondRem > 0L) (unbondRem * observedBlockTimeSec).toLong() else 0L
+                        add(
+                            PoolOpsPoolSnapshot(
+                                poolId = poolId,
+                                poolName = o.optCleanString("pool_name", poolId.take(14)),
+                                role = o.optCleanString("role", "OPERATED"),
+                                operatorAddress = o.optCleanString("operator_address"),
+                                decommissionDestination = o.optCleanString("decommission_destination"),
+                                vrfPublicKey = o.optCleanString("vrf_public_key"),
+                                isDecommissioned = o.optBoolean("is_decommissioned", false),
+                                statusLabel = o.optCleanString("status_label"),
+                                totalStakedMl = o.optDouble("total_staked_ml", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                                operatorPledgeMl = o.optDouble("operator_pledge_ml", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                                delegatedBalanceMl = o.optDouble("delegated_balance_ml", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                                marginPercent = o.optDouble("margin_percent", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                                costPerBlockMl = o.optDouble("cost_per_block_ml", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                                effectiveApyPercent = o.optDouble("effective_apy_percent", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                                saturationPercent = o.optDouble("saturation_percent", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                                delegatorCount = o.optInt("delegator_count", 0),
+                                blocksProduced24h = o.optInt("blocks_produced_24h", 0),
+                                blocksProduced7d = o.optInt("blocks_produced_7d", 0),
+                                rewardsEarned24hMl = o.optDouble("rewards_earned_24h_ml", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                                lastParameterChangeHeight = o.optLong("last_parameter_change_height", 0L),
+                                healthFlags = flags,
+                                unbondingStartHeight = unbondStart,
+                                unbondingBlocksRemaining = unbondRem,
+                                unbondingTotalBlocks = unbondTotal,
+                                unbondingUnlockHeight = unbondUnlock,
+                                unbondingEtaSeconds = unbondEta
+                            )
                         )
-                    )
+                    }
                 }
             }
+            val delgArr = root.optJSONArray("unbonding_delegations")
+            val unbondingDelegations = buildList {
+                if (delgArr != null) {
+                    for (i in 0 until delgArr.length()) {
+                        val o = delgArr.optJSONObject(i) ?: continue
+                        val id = o.optCleanString("id")
+                        if (id.isEmpty()) continue
+                        val total = o.optLong("total_blocks", 7_200L).takeIf { it > 0L } ?: 7_200L
+                        val rem = o.optLong("blocks_remaining", 0L).coerceAtLeast(0L)
+                        val startH = if (o.has("start_height") && !o.isNull("start_height")) {
+                            o.optLong("start_height", -1L).takeIf { it > 0L }
+                        } else null
+                        val unlockH = if (o.has("unlock_height") && !o.isNull("unlock_height")) {
+                            o.optLong("unlock_height", -1L).takeIf { it > 0L }
+                        } else startH?.let { it + total }
+                        val etaSec = o.optLong("eta_seconds", -1L).takeIf { it >= 0L }
+                            ?: if (rem > 0L) (rem * observedBlockTimeSec).toLong() else 0L
+                        add(
+                            PoolOpsUnbondingDelegationSnapshot(
+                                id = id,
+                                kind = o.optCleanString("kind", "delegation_unstake"),
+                                status = o.optCleanString("status", "UNBONDING_LOCK"),
+                                poolId = o.optCleanString("pool_id"),
+                                poolLabel = o.optCleanString("pool_label"),
+                                delegationId = o.optCleanString("delegation_id"),
+                                amountMl = o.optDouble("amount_ml", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                                destinationAddress = o.optCleanString("destination_address"),
+                                txHash = o.optCleanString("tx_hash"),
+                                startHeight = startH,
+                                totalBlocks = total,
+                                blocksRemaining = rem,
+                                unlockHeight = unlockH,
+                                etaSeconds = etaSec,
+                                startedAt = o.optCleanString("started_at"),
+                                maturedAt = o.optCleanString("matured_at"),
+                                pendingMempool = o.optBoolean("pending_mempool", false)
+                            )
+                        )
+                    }
+                }
+            }
+            return PoolOpsPoolsPayload(
+                pools = pools,
+                unbondingDelegations = unbondingDelegations,
+                observedAvgBlockTimeSec = observedBlockTimeSec
+            )
         }
 
         fun parseSseEventJson(

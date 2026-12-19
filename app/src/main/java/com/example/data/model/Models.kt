@@ -968,7 +968,9 @@ data class WalletSummary(
     val singleAddressReconciliationBadge: String = utxoReconciliationBadge,
     val singleAddressDelegations: List<WalletDelegationInfo> = delegations,
     val singleAddressFlows: List<WalletCoinFlowEvent> = liveFlows,
-    val singleAddressTokens: List<Mls01TokenBalance> = mls01Tokens
+    val singleAddressTokens: List<Mls01TokenBalance> = mls01Tokens,
+    val unbondingLocks: List<com.example.wallet.WalletUnbondingLockPosition> = emptyList(),
+    val singleAddressUnbondingLocks: List<com.example.wallet.WalletUnbondingLockPosition> = unbondingLocks
 )
 
 fun WalletSummary.projectForScope(mode: WalletScopeMode): WalletSummary {
@@ -1043,6 +1045,7 @@ fun WalletSummary.projectForScope(mode: WalletScopeMode): WalletSummary {
         delegations = singleAddressDelegations,
         liveFlows = singleAddressFlows,
         mls01Tokens = singleAddressTokens,
+        unbondingLocks = singleAddressUnbondingLocks,
         spendableUtxoCount = singleAddressSpendableUtxoCount,
         lockedUtxoCount = singleAddressLockedUtxoCount,
         timelockUtxoCount = singleAddressTimelockUtxoCount,
@@ -1472,7 +1475,8 @@ data class WalletStakingStatusStats(
     val lifetimeWithdrawnMl: Double,
     val isInMaturityCooldown: Boolean,
     val maturityCooldownBlocks: Int = MintlayerStakingMath.MATURITY_LOCK_COOLDOWN_BLOCKS,
-    val stakingPostureBadge: String
+    val stakingPostureBadge: String,
+    val unbondingLocks: List<com.example.wallet.WalletUnbondingLockPosition> = emptyList()
 )
 
 fun WalletSummary.computeStakingStatusStats(
@@ -1607,7 +1611,8 @@ fun WalletSummary.computeStakingStatusStats(
         lifetimeWithdrawnMl = lifetimeWithdrawn,
         isInMaturityCooldown = lockedBalanceMl > 0.0,
         maturityCooldownBlocks = MintlayerStakingMath.MATURITY_LOCK_COOLDOWN_BLOCKS,
-        stakingPostureBadge = posture
+        stakingPostureBadge = posture,
+        unbondingLocks = unbondingLocks
     )
 }
 

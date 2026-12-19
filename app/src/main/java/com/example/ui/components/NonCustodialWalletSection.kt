@@ -155,6 +155,8 @@ fun NonCustodialWalletCard(
     onActivateBitcoinWallet: (() -> Unit)? = null,
     isActivatingBitcoinWallet: Boolean = false,
     canUpgradeHardwareAuth: Boolean = false,
+    poolNamesById: Map<String, String> = emptyMap(),
+    onInspectUnbondingTx: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val spacing = currentCardSpacing()
@@ -588,6 +590,19 @@ fun NonCustodialWalletCard(
                         BalanceBucketPill("STAKED", snapshot?.stakedMl ?: 0.0, NeonCyan, hideBalances)
                         BalanceBucketPill("UNBONDING", snapshot?.unbondingLockedMl ?: 0.0, WhaleGold, hideBalances)
                         BalanceBucketPill("IN ORDERS", snapshot?.dexLockedMl ?: 0.0, PurpleAccent, hideBalances)
+                    }
+
+                    val walletUnbondingLocks = snapshot?.unbondingLocks.orEmpty()
+                    if (walletUnbondingLocks.isNotEmpty()) {
+                        HorizontalDivider(color = BorderSubtle.copy(alpha = 0.7f), thickness = 1.dp)
+                        UnbondingLocksCountdownSection(
+                            unbondingLocks = walletUnbondingLocks,
+                            poolNamesById = poolNamesById,
+                            spotPriceUsd = spotPriceUsd,
+                            hideBalances = hideBalances,
+                            headerTitle = "UNBONDING / UNSTAKING COUNTDOWNS (${walletUnbondingLocks.size})",
+                            onInspectTxId = onInspectUnbondingTx
+                        )
                     }
                 }
 
@@ -1126,6 +1141,10 @@ fun NonCustodialWalletHost(
     val isSyncing by viewModel.isSyncingNonCustodialWallet.collectAsState()
     val statusMsg by viewModel.nonCustodialStatusMessage.collectAsState()
     val market by viewModel.marketOverview.collectAsState()
+    val stakingPools by viewModel.stakingPoolLeaderboard.collectAsState()
+    val poolNamesById = remember(stakingPools) {
+        stakingPools.associate { it.poolId.trim().lowercase(Locale.US) to it.poolName }
+    }
     val inspectedTx by viewModel.inspectedTxDetail.collectAsState()
     val hideBalances by viewModel.hideBalances.collectAsState()
     val appLockEnabled by viewModel.appLockEnabled.collectAsState()
@@ -1215,6 +1234,8 @@ fun NonCustodialWalletHost(
         onActivateBitcoinWallet = { activateBitcoinWalletWithAuth() },
         isActivatingBitcoinWallet = isActivatingBitcoinWallet,
         canUpgradeHardwareAuth = profile?.let { viewModel.canUpgradeActiveAccountToHardwareAuth(it.accountId) } == true,
+        poolNamesById = poolNamesById,
+        onInspectUnbondingTx = { txId -> viewModel.lookupExplorerEntity(txId) },
         accountCount = accounts.size.coerceAtLeast(if (profile != null) 1 else 0),
         onOpenAccountSwitcher = { showAccountSwitcher = true },
         onOpenPortfolioSummary = {

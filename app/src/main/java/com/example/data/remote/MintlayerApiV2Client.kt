@@ -195,6 +195,20 @@ class MintlayerApiV2Client(
     }
 
     /**
+     * Blocking variant of [fetchChainTipHeight] for synchronous repository scan pipelines.
+     */
+    fun fetchChainTipHeightBlocking(): Long? {
+        val url = buildApiUrl("chain", "tip") ?: return null
+        val payload = executeGetBlocking(url)
+        if (!payload.isSuccess) return null
+        return runCatching {
+            val json = JSONObject(payload.body!!)
+            val h = json.optLong("block_height", -1L)
+            if (h >= 0L) h else null
+        }.getOrNull()
+    }
+
+    /**
      * Resolves and caches MLS-01 fungible token metadata (`GET /token/{token_id}`),
      * including `token_ticker` and `number_of_decimals` for exact `TokenV1` atom scaling.
      */

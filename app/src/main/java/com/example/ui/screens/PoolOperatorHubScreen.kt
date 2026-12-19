@@ -104,6 +104,7 @@ import com.example.ui.components.PoolOpsMonitorHost
 import com.example.ui.components.SecretInputSecurityScope
 import com.example.ui.components.SecretScreenLifecycleEffect
 import com.example.ui.components.SimpleConfirmDialog
+import com.example.ui.components.UnbondingLocksCountdownSection
 import com.example.ui.components.copyPlainTextToClipboardSafe
 import com.example.ui.components.copySensitiveToClipboardSafe
 import com.example.ui.components.currentCardSpacing
@@ -156,6 +157,11 @@ fun PoolOperatorHubScreen(
     val coldDecommState by viewModel.coldDecommWalletState.collectAsStateWithLifecycle()
     val mainWalletProfile by viewModel.nonCustodialVaultProfile.collectAsStateWithLifecycle()
     val hideBalances by viewModel.hideBalances.collectAsState()
+    val market by viewModel.marketOverview.collectAsState()
+    val stakingPools by viewModel.stakingPoolLeaderboard.collectAsState()
+    val poolNamesById = remember(stakingPools) {
+        stakingPools.associate { it.poolId.trim().lowercase(Locale.US) to it.poolName }
+    }
     val spacing = currentCardSpacing()
 
     var createDialogRole by remember { mutableStateOf<PoolOperatorWalletRole?>(null) }
@@ -192,6 +198,9 @@ fun PoolOperatorHubScreen(
                 state = payoutsDestState,
                 hideBalances = hideBalances,
                 isMigratingLegacyVault = isMigratingLegacyVault,
+                poolNamesById = poolNamesById,
+                spotPriceUsd = market.price,
+                onInspectUnbondingTx = { txId -> viewModel.lookupExplorerEntity(txId) },
                 onSelectAccount = { accountId -> viewModel.selectPoolPayoutsMainAccount(accountId) },
                 onRefresh = { viewModel.syncPoolPayoutsDestinationNow() },
                 onCreateDedicatedAccount = { createMainPayoutsAccountDialog = true },
@@ -220,6 +229,9 @@ fun PoolOperatorHubScreen(
                 hideBalances = hideBalances,
                 cardTestTag = "pool_operator_cold_card",
                 canUpgradeHardwareAuth = canUpgradeColdHw,
+                poolNamesById = poolNamesById,
+                spotPriceUsd = market.price,
+                onInspectUnbondingTx = { txId -> viewModel.lookupExplorerEntity(txId) },
                 onCreateWallet = { createDialogRole = PoolOperatorWalletRole.COLD_DECOMMISSION },
                 onImportWallet = { importDialogRole = PoolOperatorWalletRole.COLD_DECOMMISSION },
                 onRefresh = { viewModel.syncPoolOperatorWallet(PoolOperatorWalletRole.COLD_DECOMMISSION) },
@@ -744,10 +756,13 @@ private fun RoleSummaryRow(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun StreamlinedPoolPayoutsMainWalletCard(
+internal fun StreamlinedPoolPayoutsMainWalletCard(
     state: PoolPayoutsDestinationUiState,
     hideBalances: Boolean,
     isMigratingLegacyVault: Boolean = false,
+    poolNamesById: Map<String, String> = emptyMap(),
+    spotPriceUsd: Double = 0.0,
+    onInspectUnbondingTx: ((String) -> Unit)? = null,
     onSelectAccount: (String) -> Unit,
     onRefresh: () -> Unit,
     onCreateDedicatedAccount: () -> Unit,
@@ -1133,6 +1148,54 @@ private fun StreamlinedPoolPayoutsMainWalletCard(
                     }
                 }
 
+                // Unbonding balance & live maturity countdowns (harvested delegation payouts land under a 7,200-block lock)
+                val lockedAtoms = snapshot?.unbondingLockedMlAtoms ?: BigInteger.ZERO
+                if (lockedAtoms > BigInteger.ZERO) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(ObsidianBackground)
+                            .border(1.dp, WhaleGold.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                            .padding(9.dp)
+                            .testTag("pool_payouts_unbonding_balance_box"),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "UNBONDING LOCKED (HARVEST / UNSTAKE)",
+                            color = WhaleGold,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp
+                        )
+                        Text(
+                            text = if (hideBalances) {
+                                "•••••• ML"
+                            } else {
+                                "${String.format(Locale.US, "%,.4f", snapshot?.unbondingLockedMl ?: 0.0)} ML"
+                            },
+                            color = WhaleGold,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 14.sp
+                        )
+                    }
+                }
+
+                val payoutUnbondingLocks = snapshot?.unbondingLocks.orEmpty()
+                if (payoutUnbondingLocks.isNotEmpty()) {
+                    Box(modifier = Modifier.fillMaxWidth().testTag("pool_payouts_unbonding_countdown_host")) {
+                        UnbondingLocksCountdownSection(
+                            unbondingLocks = payoutUnbondingLocks,
+                            poolNamesById = poolNamesById,
+                            spotPriceUsd = spotPriceUsd,
+                            hideBalances = hideBalances,
+                            headerTitle = "PAYOUT UNBONDING COUNTDOWN (${payoutUnbondingLocks.size})",
+                            onInspectTxId = onInspectUnbondingTx
+                        )
+                    }
+                }
+
                 state.statusMessage?.takeIf { it.isNotBlank() }?.let { msg ->
                     Text(
                         text = msg,
@@ -1162,7 +1225,10 @@ private fun PoolOperatorRoleWalletCard(
     onOpenKeys: () -> Unit,
     onOpenSweep: () -> Unit,
     onOpenColdSign: (() -> Unit)? = null,
-    canUpgradeHardwareAuth: Boolean = false
+    canUpgradeHardwareAuth: Boolean = false,
+    poolNamesById: Map<String, String> = emptyMap(),
+    spotPriceUsd: Double = 0.0,
+    onInspectUnbondingTx: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val spacing = currentCardSpacing()
@@ -1562,27 +1628,17 @@ private fun PoolOperatorRoleWalletCard(
                     }
                 }
 
-                // Unbonding lock countdowns (relevant especially for Cold Decommission pledges)
+                // Unbonding lock countdowns (relevant especially for Cold Decommission pledges & delegations)
                 val locks = snapshot?.unbondingLocks.orEmpty()
                 if (locks.isNotEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(ObsidianBackground)
-                            .border(1.dp, WhaleGold.copy(alpha = 0.35f), RoundedCornerShape(7.dp))
-                            .padding(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        locks.take(3).forEach { lock ->
-                            Text(
-                                text = "Locked ${if (hideBalances) "•••• ML" else "${String.format(Locale.US, "%,.2f", lock.amountMl)} ML"} • ${lock.countdownLabel()}",
-                                color = WhaleGold,
-                                fontFamily = RobotoMonoFontFamily,
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
+                    UnbondingLocksCountdownSection(
+                        unbondingLocks = locks,
+                        poolNamesById = poolNamesById,
+                        spotPriceUsd = spotPriceUsd,
+                        hideBalances = hideBalances,
+                        headerTitle = "UNBONDING MATURITY COUNTDOWN (${locks.size})",
+                        onInspectTxId = onInspectUnbondingTx
+                    )
                 }
 
                 // Role-Isolated Actions: Cold Decommission Sign + Send Matured + Keys & Phrase

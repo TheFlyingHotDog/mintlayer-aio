@@ -119,11 +119,15 @@ fun ActiveStakingPositionsCard(
     onSelectResidualThreshold: ((Double) -> Unit)? = null,
     onToggleHideDelegation: ((String) -> Unit)? = null,
     isSyncingPools: Boolean = false,
+    onInspectUnbondingTx: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val spacing = currentCardSpacing()
     val bech32mMode = LocalBech32mDisplayMode.current
     val poolById = remember(pools) { pools.associateBy { it.poolId.lowercase() } }
+    val poolNamesById = remember(pools) {
+        pools.associate { it.poolId.trim().lowercase(Locale.US) to it.poolName }
+    }
 
     Surface(
         color = SurfaceDark,
@@ -173,7 +177,25 @@ fun ActiveStakingPositionsCard(
                 }
             } else {
                 val delegations = snapshot?.delegations.orEmpty()
-                val unbondingLocks = snapshot?.unbondingLocks.orEmpty()
+                val unbondingLocks = remember(snapshot?.unbondingLocks) {
+                    snapshot?.unbondingLocks.orEmpty()
+                        .filter { it.lockType != com.example.data.remote.MintlayerLockType.POOL_STAKER_LOCK }
+                }
+                val hasActiveInlineUnbonding = remember(unbondingLocks) {
+                    unbondingLocks.any { !it.isMatured() }
+                }
+                val inlineAnchorKey = remember(unbondingLocks) {
+                    unbondingLocks.joinToString("|") {
+                        "${it.sourceTxId}:${it.outputIndex}:${it.lockType.name}:${it.lockValue}:${it.remainingBlocksEstimate}:${it.fundingBlockTimestampSec}:${it.isPendingMempool}"
+                    }
+                }
+                val inlineLiveNowMs = if (hasActiveInlineUnbonding) {
+                    rememberLiveTickerNowMs(intervalMs = 30_000L)
+                } else {
+                    remember { System.currentTimeMillis() }
+                }
+                val inlineAnchorMs = remember(inlineAnchorKey) { inlineLiveNowMs }
+                val inlineElapsedSinceAnchorSec = ((inlineLiveNowMs - inlineAnchorMs) / 1000L).coerceAtLeast(0L)
                 val totalStakedMl = snapshot?.stakedMl ?: 0.0
                 val totalUnbondingMl = snapshot?.unbondingLockedMl ?: 0.0
                 val estAnnualRewardsMl = remember(delegations, poolById) {
@@ -621,6 +643,88 @@ fun ActiveStakingPositionsCard(
                                         }
                                     }
 
+                                    // Inline active unbonding countdown strip when this delegation has active unbonding UTXOs
+                                    // Never attribute POOL_DECOMMISSION pledge locks to a delegation card.
+                                    val matchingUnbondingLocks = unbondingLocks
+                                        .filter { lk ->
+                                            !lk.isMatured(inlineLiveNowMs) &&
+                                                lk.originKind != com.example.wallet.UnbondingLockOriginKind.POOL_DECOMMISSION && (
+                                                lk.originDelegationId.equals(dlg.delegationId, ignoreCase = true) ||
+                                                    (lk.originKind == com.example.wallet.UnbondingLockOriginKind.DELEGATION_UNBOND &&
+                                                        lk.originDelegationId.isBlank() &&
+                                                        lk.originPoolId.equals(dlg.poolId, ignoreCase = true))
+                                                )
+                                        }
+                                        .sortedWith(
+                                            compareBy<com.example.wallet.WalletUnbondingLockPosition> { it.isPendingMempool }
+                                                .thenBy {
+                                                    it.remainingSecondsEstimate(
+                                                        nowMs = inlineLiveNowMs,
+                                                        elapsedSinceAnchorSec = inlineElapsedSinceAnchorSec
+                                                    ) ?: Long.MAX_VALUE
+                                                }
+                                                .thenByDescending { it.amountAtoms }
+                                        )
+                                    if (matchingUnbondingLocks.isNotEmpty()) {
+                                        val nextUnlock = matchingUnbondingLocks.first()
+                                        val totalMatchingMl = matchingUnbondingLocks.sumOf { it.amountMl }
+                                        val remSec = nextUnlock.remainingSecondsEstimate(
+                                            nowMs = inlineLiveNowMs,
+                                            elapsedSinceAnchorSec = inlineElapsedSinceAnchorSec
+                                        )
+                                        val etaText = nextUnlock.formattedEtaShort(
+                                            nowMs = inlineLiveNowMs,
+                                            elapsedSinceAnchorSec = inlineElapsedSinceAnchorSec
+                                        )
+                                        val blocksSuffix = nextUnlock.remainingBlocksEstimate
+                                            ?.takeIf { it > 0L }
+                                            ?.let { " (${String.format(Locale.US, "%,d", it)} blks)" }
+                                            .orEmpty()
+                                        val multiSuffix = if (matchingUnbondingLocks.size > 1) {
+                                            " • next of ${matchingUnbondingLocks.size}"
+                                        } else ""
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(WhaleGold.copy(alpha = 0.14f))
+                                                .border(1.dp, WhaleGold.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                                                .testTag("delegation_inline_unbonding_countdown_${dlg.delegationId}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.LockClock,
+                                                contentDescription = null,
+                                                tint = WhaleGold,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = buildString {
+                                                    append("Unstaking ")
+                                                    append(
+                                                        if (hideBalances) "•••• ML"
+                                                        else "${String.format(Locale.US, "%,.2f", totalMatchingMl)} ML"
+                                                    )
+                                                    if (nextUnlock.isPendingMempool) {
+                                                        append(" • Mempool ($etaText)")
+                                                    } else if (remSec != null && remSec > 0L) {
+                                                        append(" • $etaText left$blocksSuffix")
+                                                    } else {
+                                                        append(" • $etaText")
+                                                    }
+                                                    append(multiSuffix)
+                                                },
+                                                color = WhaleGold,
+                                                fontFamily = RobotoMonoFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 11.sp,
+                                                softWrap = true
+                                            )
+                                        }
+                                    }
+
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                         if (canTopUp) {
                                             Button(
@@ -662,59 +766,16 @@ fun ActiveStakingPositionsCard(
                     }
                 }
 
-                // Live Maturity-Lock Unbonding UTXO Countdown Badges
+                // Live Maturity-Lock Unbonding UTXO Countdown Cards (Pools & Delegations)
                 if (unbondingLocks.isNotEmpty()) {
                     HorizontalDivider(color = BorderSubtle, thickness = 1.dp)
-                    Text(
-                        text = "UNBONDING • LOCK PERIOD (${unbondingLocks.size})",
-                        color = WhaleGold,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp
+                    UnbondingLocksCountdownSection(
+                        unbondingLocks = unbondingLocks,
+                        poolNamesById = poolNamesById,
+                        spotPriceUsd = spotPriceUsd,
+                        hideBalances = hideBalances,
+                        onInspectTxId = onInspectUnbondingTx
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        unbondingLocks.forEach { lock ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(WhaleGold.copy(alpha = 0.12f))
-                                    .border(1.dp, WhaleGold.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 10.dp, vertical = 8.dp)
-                                    .testTag("unbonding_lock_countdown_badge_${lock.sourceTxId}_${lock.outputIndex}"),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Icon(Icons.Default.LockClock, contentDescription = null, tint = WhaleGold, modifier = Modifier.size(16.dp))
-                                    Column {
-                                        Text(
-                                            text = if (hideBalances) "•••• ML Unbonding" else "${String.format(Locale.US, "%,.4f", lock.amountMl)} ML Unbonding",
-                                            color = TextPrimary,
-                                            fontFamily = RobotoMonoFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 13.sp
-                                        )
-                                        Text(
-                                            text = lock.countdownLabel(),
-                                            color = WhaleGold,
-                                            fontFamily = RobotoMonoFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 12.sp
-                                        )
-                                    }
-                                }
-                                if (spotPriceUsd > 0.0) {
-                                    Text(
-                                        text = if (hideBalances) "$••••" else "$${String.format(Locale.US, "%,.2f", lock.amountMl * spotPriceUsd)}",
-                                        color = TextSecondary,
-                                        fontFamily = RobotoMonoFontFamily,
-                                        fontSize = 12.sp
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -771,6 +832,9 @@ fun ActiveStakingPositionsHost(
         },
         onWithdrawDelegation = { delegation, pool ->
             viewModel.openWithdrawDelegationSheet(delegation, pool)
+        },
+        onInspectUnbondingTx = { txId ->
+            viewModel.lookupExplorerEntity(txId)
         },
         modifier = modifier
     )

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.LockClock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Star
@@ -73,6 +74,7 @@ import com.example.ui.components.LocalBech32mDisplayMode
 import com.example.ui.components.SimpleConfirmDialog
 import com.example.ui.components.TapToCopyIdentifier
 import com.example.ui.components.currentCardSpacing
+import com.example.ui.components.rememberLiveTickerNowMs
 import com.example.ui.theme.AppThemeBorderWidth
 import com.example.ui.theme.AppThemeFlushCardShape
 import com.example.ui.theme.BorderSubtle
@@ -608,6 +610,102 @@ fun SavedWalletCard(
                     softWrap = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                val summaryUnbondingLocks = remember(verifiedSummary.unbondingLocks) {
+                    verifiedSummary.unbondingLocks.filter {
+                        it.lockType != com.example.data.remote.MintlayerLockType.POOL_STAKER_LOCK
+                    }
+                }
+                if (summaryUnbondingLocks.isNotEmpty()) {
+                    val hasActiveUnbonding = remember(summaryUnbondingLocks) {
+                        summaryUnbondingLocks.any { !it.isMatured() }
+                    }
+                    val lockAnchorKey = remember(summaryUnbondingLocks) {
+                        summaryUnbondingLocks.joinToString("|") {
+                            "${it.sourceTxId}:${it.outputIndex}:${it.lockType.name}:${it.lockValue}:${it.remainingBlocksEstimate}:${it.fundingBlockTimestampSec}:${it.isPendingMempool}"
+                        }
+                    }
+                    val lockNowMs = if (hasActiveUnbonding) {
+                        rememberLiveTickerNowMs(intervalMs = 30_000L)
+                    } else {
+                        remember { System.currentTimeMillis() }
+                    }
+                    val lockAnchorMs = remember(lockAnchorKey) { lockNowMs }
+                    val lockElapsedSec = ((lockNowMs - lockAnchorMs) / 1000L).coerceAtLeast(0L)
+                    val activeLocks = summaryUnbondingLocks
+                        .filter { !it.isMatured(lockNowMs) }
+                        .sortedWith(
+                            compareBy<com.example.wallet.WalletUnbondingLockPosition> { it.isPendingMempool }
+                                .thenBy {
+                                    it.remainingSecondsEstimate(
+                                        nowMs = lockNowMs,
+                                        elapsedSinceAnchorSec = lockElapsedSec
+                                    ) ?: Long.MAX_VALUE
+                                }
+                                .thenByDescending { it.amountAtoms }
+                        )
+                    val nextLock = activeLocks.firstOrNull()
+                    val allMatured = activeLocks.isEmpty() && summaryUnbondingLocks.any { it.isMatured(lockNowMs) }
+                    if (nextLock != null || allMatured) {
+                        val badgeAccent = if (nextLock != null) WhaleGold else MintlayerGreen
+                        val badgeLabel = if (nextLock != null) {
+                            val remSec = nextLock.remainingSecondsEstimate(
+                                nowMs = lockNowMs,
+                                elapsedSinceAnchorSec = lockElapsedSec
+                            )
+                            val etaText = nextLock.formattedEtaShort(
+                                nowMs = lockNowMs,
+                                elapsedSinceAnchorSec = lockElapsedSec
+                            )
+                            val blocksSuffix = nextLock.remainingBlocksEstimate
+                                ?.takeIf { it > 0L }
+                                ?.let { blks ->
+                                    val unit = if (blks == 1L) "blk" else "blks"
+                                    " (${String.format(java.util.Locale.US, "%,d", blks)} $unit)"
+                                }
+                                .orEmpty()
+                            val extraSuffix = if (activeLocks.size > 1) {
+                                " • +${activeLocks.size - 1} more"
+                            } else {
+                                ""
+                            }
+                            when {
+                                nextLock.isPendingMempool -> "Next unlock: Mempool ($etaText)$extraSuffix"
+                                remSec != null && remSec > 0L -> "Next unlock: $etaText left$blocksSuffix$extraSuffix"
+                                else -> "Next unlock: $etaText$extraSuffix"
+                            }
+                        } else {
+                            "Unbonding matured • Ready to spend"
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(badgeAccent.copy(alpha = 0.14f))
+                                .border(1.dp, badgeAccent.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                                .testTag("saved_wallet_unbonding_countdown_${wallet.address}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.LockClock,
+                                contentDescription = null,
+                                tint = badgeAccent,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = badgeLabel,
+                                color = badgeAccent,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.5.sp,
+                                softWrap = true
+                            )
+                        }
+                    }
+                }
             }
         }
     }

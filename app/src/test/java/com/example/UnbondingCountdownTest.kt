@@ -1,0 +1,2148 @@
+package com.example
+
+import android.app.Application
+import android.content.Context
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.TextView
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.AppDatabase
+import com.example.data.local.AppPrivacyAndLockStore
+import com.example.data.local.TrackedWalletEntity
+import com.example.data.model.HdDerivedAddressInfo
+import com.example.data.model.MintlayerBech32mCodec
+import com.example.data.model.StakingPoolLeaderboardEntry
+import com.example.data.model.WalletScopeMode
+import com.example.data.model.WalletSummary
+import com.example.data.model.computeStakingStatusStats
+import com.example.data.model.projectForScope
+import com.example.data.remote.AddressUtxoReconciliationReport
+import com.example.data.remote.MintlayerLockType
+import com.example.data.remote.MintlayerOutpoint
+import com.example.data.remote.MintlayerParsedUtxo
+import com.example.data.remote.UtxoReconciliationStatus
+import com.example.data.repository.MintlayerRepository
+import com.example.poolops.PoolOpsCompanionClient
+import com.example.poolops.PoolOpsPoolSnapshot
+import com.example.poolops.PoolOpsUnbondingDelegationSnapshot
+import com.example.ui.components.ActiveStakingPositionsCard
+import com.example.ui.components.PoolOpsPoolUnbondingStrip
+import com.example.ui.components.PoolOpsUnbondingDelegationCard
+import com.example.ui.components.UnbondingLockCountdownRowCard
+import com.example.ui.components.UnbondingLocksCountdownSection
+import com.example.ui.components.WalletStakingStatusTelemetryCard
+import com.example.ui.components.formatUnbondingEtaDuration
+import com.example.ui.dialogs.WalletDetailBottomSheet
+import com.example.ui.screens.SavedWalletCard
+import com.example.ui.screens.StreamlinedPoolPayoutsMainWalletCard
+import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
+import com.example.wallet.DelegationWithdrawInputSpec
+import com.example.wallet.DerivedAccountKeyMaterial
+import com.example.wallet.DerivedHdAddressState
+import com.example.wallet.HdChainType
+import com.example.wallet.MintlayerCryptoEngine
+import com.example.wallet.NonCustodialSnapshotCacheStore
+import com.example.wallet.NonCustodialVaultProfile
+import com.example.wallet.NonCustodialWalletSnapshot
+import com.example.wallet.PoolPayoutsDestinationUiState
+import com.example.wallet.SignedTransferTransactionResult
+import com.example.wallet.SpendableUtxoInputSpec
+import com.example.wallet.TransferOutputSpec
+import com.example.wallet.UnbondingLockOriginKind
+import com.example.wallet.WalletDelegationPosition
+import com.example.wallet.WalletHdIndexerPort
+import com.example.wallet.WalletHdSyncEngine
+import com.example.wallet.WalletTransactionHistoryEngine
+import com.example.wallet.WalletUnbondingLockPosition
+import com.example.widget.MintlayerAioWidgetProvider
+import com.example.widget.MintlayerAioWidgetStore
+import com.example.widget.MintlayerWidgetCardBuilder
+import com.example.widget.MintlayerWidgetSnapshot
+import com.example.widget.WidgetCardKind
+import com.example.widget.WidgetSizeProfile
+import java.math.BigInteger
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w412dp-h915dp-xxhdpi")
+class UnbondingCountdownTest {
+
+    @get:Rule
+    val composeTestRule = createComposeRule()
+
+    private fun deterministicBech32m(hrp: String, seed: Int): String {
+        val payload = ByteArray(32)
+        payload[0] = 0x01
+        payload[1] = (seed and 0xFF).toByte()
+        for (i in 2 until 32) payload[i] = ((seed * 29 + i * 13) and 0xFF).toByte()
+        return MintlayerBech32mCodec.encode(hrp, payload)
+    }
+
+    private fun deterministicMtc(branch: Int, index: Int): String {
+        val payload = ByteArray(21)
+        payload[0] = 0x01
+        payload[1] = branch.toByte()
+        payload[2] = index.toByte()
+        for (i in 3 until 21) payload[i] = ((branch * 31 + index * 17 + i) and 0xFF).toByte()
+        return MintlayerBech32mCodec.encode("mtc", payload)
+    }
+
+    private val receiveAddr0 = deterministicMtc(0, 0)
+    private val poolId1 = deterministicBech32m("mpool", 11)
+    private val poolId2 = deterministicBech32m("mpool", 22)
+    private val delegationId1 = deterministicBech32m("mdelg", 33)
+
+    private val fakeCryptoEngine = object : MintlayerCryptoEngine {
+        override fun deriveMainnetAccount(mnemonic: String, passphrase: String?): DerivedAccountKeyMaterial =
+            DerivedAccountKeyMaterial(ByteArray(32) { 1 }, ByteArray(33) { 2 }, receiveAddr0)
+
+        override fun deriveReceivingAddress(accountPubKeyBlob: ByteArray, index: Int): String =
+            deterministicMtc(0, index)
+
+        override fun deriveChangeAddress(accountPubKeyBlob: ByteArray, index: Int): String =
+            deterministicMtc(1, index)
+
+        override fun estimateTransferSizeBytes(
+            inputs: List<SpendableUtxoInputSpec>,
+            outputs: List<TransferOutputSpec>
+        ): Long = 260L
+
+        override fun buildAndSignTransfer(
+            mnemonic: String,
+            passphrase: String?,
+            inputs: List<SpendableUtxoInputSpec>,
+            outputs: List<TransferOutputSpec>,
+            inclusionBlockHeight: Long
+        ): SignedTransferTransactionResult = error("unused in countdown test")
+
+        override fun predictDelegationId(inputs: List<SpendableUtxoInputSpec>): String = delegationId1
+    }
+
+    @Test
+    fun walletUnbondingLockPosition_computesProgressUnlockHeightAndAllLockTypes() {
+        val nowMs = 1_800_000_000_000L
+        val nowSec = nowMs / 1000L
+
+        // FOR_BLOCK_COUNT mid-lock
+        val blockLock = WalletUnbondingLockPosition(
+            sourceTxId = "aa".repeat(32),
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("50000000000000"),
+            lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 3_600L,
+            fundingBlockHeight = 800_000L,
+            originKind = UnbondingLockOriginKind.DELEGATION_UNBOND,
+            originPoolId = poolId1,
+            originDelegationId = delegationId1
+        )
+        assertEquals(7_200L, blockLock.totalLockBlocks)
+        assertEquals(807_200L, blockLock.unlockBlockHeight)
+        assertFalse(blockLock.isMatured(nowMs))
+        assertEquals(0.5f, blockLock.progressFraction(nowMs)!!, 0.001f)
+        assertEquals("~5d 0h 0m", blockLock.formattedEtaShort(nowMs))
+        assertTrue(blockLock.countdownLabel().contains("3,600 blocks"))
+        assertNotNull(blockLock.estimatedUnlockDateLabel(nowMs))
+
+        // Matured FOR_BLOCK_COUNT
+        val matured = blockLock.copy(remainingBlocksEstimate = 0L)
+        assertTrue(matured.isMatured(nowMs))
+        assertEquals(1f, matured.progressFraction(nowMs)!!, 0.001f)
+        assertEquals("Matured", matured.formattedEtaShort(nowMs))
+        assertNull(matured.estimatedUnlockDateLabel(nowMs))
+
+        // FOR_SECONDS with funding timestamp
+        val secLock = WalletUnbondingLockPosition(
+            sourceTxId = "bb".repeat(32),
+            outputIndex = 1,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("10000000000000"),
+            lockType = MintlayerLockType.FOR_SECONDS,
+            lockValue = 7_200L,
+            fundingBlockTimestampSec = nowSec - 3_600L
+        )
+        assertFalse(secLock.isMatured(nowMs))
+        assertEquals(3_600L, secLock.remainingSecondsEstimate(nowMs))
+        assertEquals(0.5f, secLock.progressFraction(nowMs)!!, 0.001f)
+        assertEquals("~1h 0m", secLock.formattedEtaShort(nowMs))
+
+        val secMatured = secLock.copy(fundingBlockTimestampSec = nowSec - 7_201L)
+        assertTrue(secMatured.isMatured(nowMs))
+        assertEquals("Matured", secMatured.formattedEtaShort(nowMs))
+
+        // UNTIL_TIME
+        val untilFuture = WalletUnbondingLockPosition(
+            sourceTxId = "cc".repeat(32),
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("10000000000000"),
+            lockType = MintlayerLockType.UNTIL_TIME,
+            lockValue = nowSec + 90_000L
+        )
+        assertFalse(untilFuture.isMatured(nowMs))
+        assertEquals("~1d 1h 0m", untilFuture.formattedEtaShort(nowMs))
+        assertTrue(untilFuture.copy(lockValue = nowSec - 10L).isMatured(nowMs))
+
+        // Pending mempool lock never shows matured or progress > 0
+        val pending = blockLock.copy(isPendingMempool = true, remainingBlocksEstimate = 7_200L)
+        assertFalse(pending.isMatured(nowMs))
+        assertEquals(0f, pending.progressFraction(nowMs)!!, 0.001f)
+        assertNull(pending.estimatedUnlockDateLabel(nowMs))
+
+        assertEquals("Matured", formatUnbondingEtaDuration(0L))
+        assertEquals("<1m", formatUnbondingEtaDuration(45L))
+        assertEquals("~12m", formatUnbondingEtaDuration(720L))
+    }
+
+    @Test
+    fun walletHdSyncEngine_classifiesPoolDecommAndDelegationUnbondAndCrossLinksPoolId() = runBlocking {
+        val poolDecommTx = "11".repeat(32)
+        val delegUnbondTx = "22".repeat(32)
+        var currentTip = 805_000L
+
+        val indexer = object : WalletHdIndexerPort {
+            override suspend fun fetchChainTipHeight(): Long = currentTip
+            override suspend fun reconcileAddress(address: String): AddressUtxoReconciliationReport {
+                return if (address == receiveAddr0) {
+                    AddressUtxoReconciliationReport(
+                        address = address,
+                        status = UtxoReconciliationStatus.EXACT_UTXO_AND_SUMMARY_MATCH,
+                        httpStatus = 200,
+                        chainTipHeight = currentTip,
+                        lockedAtoms = BigInteger("4500000000000000"),
+                        lockedOutpoints = listOf(
+                            MintlayerParsedUtxo(
+                                outpoint = MintlayerOutpoint("Transaction", poolDecommTx, 0, true),
+                                utxoType = "LockThenTransfer",
+                                destination = receiveAddr0,
+                                isTokenV1 = false,
+                                coinAtoms = BigInteger("4000000000000000"),
+                                lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+                                lockValue = 7_200L
+                            ),
+                            MintlayerParsedUtxo(
+                                outpoint = MintlayerOutpoint("Transaction", delegUnbondTx, 0, true),
+                                utxoType = "LockThenTransfer",
+                                destination = receiveAddr0,
+                                isTokenV1 = false,
+                                coinAtoms = BigInteger("500000000000000"),
+                                lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+                                lockValue = 7_200L
+                            )
+                        ),
+                        transactionHistoryIds = listOf(poolDecommTx, delegUnbondTx)
+                    )
+                } else {
+                    AddressUtxoReconciliationReport(address, UtxoReconciliationStatus.UNINDEXED_ZERO_ADDRESS, 404)
+                }
+            }
+
+            override suspend fun fetchSpendableUtxos(address: String) = emptyList<MintlayerParsedUtxo>()
+            override suspend fun fetchDelegations(address: String): JSONArray? {
+                return if (address == receiveAddr0) {
+                    JSONArray().put(
+                        JSONObject()
+                            .put("delegation_id", delegationId1)
+                            .put("pool_id", poolId1)
+                            .put("spend_destination", receiveAddr0)
+                            .put("balance", JSONObject().put("atoms", "1000000000000"))
+                            .put("next_nonce", 2)
+                    )
+                } else null
+            }
+
+            override suspend fun fetchOpenOrders(offset: Int, items: Int): JSONArray = JSONArray()
+            override suspend fun resolveTokenDecimalsAndSymbol(tokenId: String) = Triple("TKN", 8, "")
+            override suspend fun fetchNftMetadata(nftId: String): JSONObject? = null
+            override suspend fun fetchTransactionDetailJson(txId: String): JSONObject? {
+                return when (txId.lowercase()) {
+                    poolDecommTx -> JSONObject()
+                        .put("id", poolDecommTx)
+                        .put("block_height", 803_000L)
+                        .put("timestamp", JSONObject().put("timestamp", 1_796_000_000L))
+                        .put(
+                            "inputs",
+                            JSONArray().put(
+                                JSONObject().put(
+                                    "utxo",
+                                    JSONObject()
+                                        .put("type", "CreateStakePool")
+                                        .put("pool_id", poolId2)
+                                )
+                            )
+                        )
+                    delegUnbondTx -> JSONObject()
+                        .put("id", delegUnbondTx)
+                        .put("block_height", 800_000L)
+                        .put("timestamp", 1_795_500_000L)
+                        .put(
+                            "inputs",
+                            JSONArray().put(
+                                JSONObject().put(
+                                    "input",
+                                    JSONObject()
+                                        .put("input_type", "Account")
+                                        .put("account_type", "DelegationBalance")
+                                        .put("delegation_id", delegationId1)
+                                )
+                            )
+                        )
+                    else -> null
+                }
+            }
+        }
+
+        val engine = WalletHdSyncEngine(cryptoEngine = fakeCryptoEngine, indexer = indexer, gapLimit = 2)
+        val snap = engine.syncAccount(ByteArray(33) { 2 })
+
+        assertEquals(2, snap.unbondingLocks.size)
+        // Sorted soonest unlock first: delegUnbondTx (800_000 + 7200 - 805_000 = 2200) before poolDecommTx (5200)
+        val first = snap.unbondingLocks[0]
+        val second = snap.unbondingLocks[1]
+
+        assertEquals(UnbondingLockOriginKind.DELEGATION_UNBOND, first.originKind)
+        assertEquals(delegationId1, first.originDelegationId)
+        assertEquals(poolId1, first.originPoolId) // Cross-linked via wallet delegations!
+        assertEquals(2_200L, first.remainingBlocksEstimate)
+        assertEquals(807_200L, first.unlockBlockHeight)
+        assertEquals(1_795_500_000L, first.fundingBlockTimestampSec)
+
+        assertEquals(UnbondingLockOriginKind.POOL_DECOMMISSION, second.originKind)
+        assertEquals(poolId2, second.originPoolId)
+        assertEquals(5_200L, second.remainingBlocksEstimate)
+        assertEquals(810_200L, second.unlockBlockHeight)
+        assertEquals(1_796_000_000L, second.fundingBlockTimestampSec)
+
+        // Verify cache persistence round-trip preserves origin classification & timestamps
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        NonCustodialSnapshotCacheStore.saveMlSnapshot(context, "test-acct-unbond", snap)
+        val reloaded = NonCustodialSnapshotCacheStore.loadMlSnapshot(context, "test-acct-unbond")
+        assertNotNull(reloaded)
+        assertEquals(2, reloaded!!.unbondingLocks.size)
+        assertEquals(UnbondingLockOriginKind.DELEGATION_UNBOND, reloaded.unbondingLocks[0].originKind)
+        assertEquals(poolId1, reloaded.unbondingLocks[0].originPoolId)
+        assertEquals(delegationId1, reloaded.unbondingLocks[0].originDelegationId)
+        assertEquals(UnbondingLockOriginKind.POOL_DECOMMISSION, reloaded.unbondingLocks[1].originKind)
+        assertEquals(poolId2, reloaded.unbondingLocks[1].originPoolId)
+    }
+
+    @Test
+    fun poolOpsCompanionClient_parsesPoolAndDelegationUnbondingCountdownsAndLegacyFallback() {
+        val json = JSONObject()
+            .put("schema_version", 1)
+            .put("observed_avg_block_time_sec", 118.5)
+            .put(
+                "pools",
+                JSONArray().put(
+                    JSONObject()
+                        .put("pool_id", poolId1)
+                        .put("pool_name", "Pool #1")
+                        .put("status_label", "UNBONDING_LOCK")
+                        .put("is_decommissioned", true)
+                        .put("unbonding_start_height", 810_000L)
+                        .put("unbonding_blocks_remaining", 2_400L)
+                        .put("unbonding_total_blocks", 7_200L)
+                        .put("unbonding_unlock_height", 817_200L)
+                        .put("unbonding_eta_seconds", 284_400L)
+                        .put("health_flags", JSONArray().put("UNBONDING").put("DECOMMISSIONED"))
+                )
+            )
+            .put(
+                "unbonding_delegations",
+                JSONArray().put(
+                    JSONObject()
+                        .put("id", "unbond-1")
+                        .put("kind", "delegation_unstake")
+                        .put("status", "UNBONDING_LOCK")
+                        .put("pool_id", poolId1)
+                        .put("pool_label", "Pool #1")
+                        .put("delegation_id", delegationId1)
+                        .put("amount_ml", 1250.5)
+                        .put("destination_address", receiveAddr0)
+                        .put("start_height", 812_000L)
+                        .put("total_blocks", 7_200L)
+                        .put("blocks_remaining", 4_400L)
+                        .put("unlock_height", 819_200L)
+                        .put("eta_seconds", 521_400L)
+                        .put("pending_mempool", false)
+                )
+            )
+            .toString()
+
+        val payload = PoolOpsCompanionClient.parsePoolsPayloadJson(json)
+        assertEquals(118.5, payload.observedAvgBlockTimeSec, 0.01)
+        assertEquals(1, payload.pools.size)
+        val p = payload.pools.first()
+        assertTrue(p.isUnbonding)
+        assertEquals(810_000L, p.unbondingStartHeight)
+        assertEquals(2_400L, p.unbondingBlocksRemaining)
+        assertEquals(7_200L, p.unbondingTotalBlocks)
+        assertEquals(817_200L, p.unbondingUnlockHeight)
+        assertEquals(284_400L, p.unbondingEtaSeconds)
+
+        assertEquals(1, payload.unbondingDelegations.size)
+        val d = payload.unbondingDelegations.first()
+        assertEquals("delegation_unstake", d.kind)
+        assertEquals(delegationId1, d.delegationId)
+        assertEquals(4_400L, d.blocksRemaining)
+        assertEquals(819_200L, d.unlockHeight)
+        assertFalse(d.isMatured)
+
+        // Legacy server payload without unbonding_delegations or unbonding_* fields
+        val legacyJson = JSONObject()
+            .put("schema_version", 1)
+            .put(
+                "pools",
+                JSONArray().put(
+                    JSONObject()
+                        .put("pool_id", poolId2)
+                        .put("pool_name", "Legacy Pool")
+                        .put("status_label", "STAKING_ACTIVE")
+                )
+            )
+            .toString()
+        val legacyPayload = PoolOpsCompanionClient.parsePoolsPayloadJson(legacyJson)
+        assertEquals(1, legacyPayload.pools.size)
+        assertFalse(legacyPayload.pools.first().isUnbonding)
+        assertTrue(legacyPayload.unbondingDelegations.isEmpty())
+    }
+
+    @Test
+    fun transactionHistoryDecoder_computesLiveCountdownForPoolDecommAndDelegationWithdraw() {
+        val decommTx = JSONObject()
+            .put("id", "33".repeat(32))
+            .put("block_height", 800_000L)
+            .put("timestamp", 1_796_000_000L)
+            .put(
+                "inputs",
+                JSONArray().put(
+                    JSONObject().put(
+                        "utxo",
+                        JSONObject()
+                            .put("type", "CreateStakePool")
+                            .put("pool_id", poolId1)
+                            .put("value", JSONObject().put("type", "Coin").put("amount", JSONObject().put("atoms", "4000000000000000")))
+                    )
+                )
+            )
+            .put(
+                "outputs",
+                JSONArray().put(
+                    JSONObject()
+                        .put("type", "LockThenTransfer")
+                        .put("destination", receiveAddr0)
+                        .put("lock", JSONObject().put("type", "ForBlockCount").put("content", JSONObject().put("count", 7200)))
+                        .put("value", JSONObject().put("type", "Coin").put("amount", JSONObject().put("atoms", "3999990000000000")))
+                )
+            )
+
+        val midLockRec = WalletTransactionHistoryEngine.decodeTransactionJson(
+            txId = "33".repeat(32),
+            json = decommTx,
+            chainTipHeight = 803_600L
+        )
+        assertNotNull(midLockRec.stakingMeta)
+        assertEquals(poolId1, midLockRec.stakingMeta!!.poolId)
+        assertTrue(midLockRec.stakingMeta!!.actionSummary.contains("Decommission Staking Pool"))
+        assertTrue(midLockRec.stakingMeta!!.maturityLockNote.contains("3,600 / 7,200 blocks"))
+        assertTrue(midLockRec.stakingMeta!!.maturityLockNote.contains("Unlock #807,200"))
+
+        val maturedRec = WalletTransactionHistoryEngine.decodeTransactionJson(
+            txId = "33".repeat(32),
+            json = decommTx,
+            chainTipHeight = 807_250L
+        )
+        assertTrue(maturedRec.stakingMeta!!.maturityLockNote.contains("completed"))
+    }
+
+    @Test
+    fun composeUnbondingCountdownUi_rendersPoolAndDelegationCountdowns() {
+        val poolLock = WalletUnbondingLockPosition(
+            sourceTxId = "44".repeat(32),
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("4000000000000000"),
+            lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 3_600L,
+            fundingBlockHeight = 800_000L,
+            originKind = UnbondingLockOriginKind.POOL_DECOMMISSION,
+            originPoolId = poolId2
+        )
+        val delegLock = WalletUnbondingLockPosition(
+            sourceTxId = "55".repeat(32),
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("50000000000000"),
+            lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 1_800L,
+            fundingBlockHeight = 801_800L,
+            originKind = UnbondingLockOriginKind.DELEGATION_UNBOND,
+            originPoolId = poolId1,
+            originDelegationId = delegationId1
+        )
+        val snapshot = NonCustodialWalletSnapshot(
+            primaryReceiveAddress = receiveAddr0,
+            nextUnusedReceiveAddress = receiveAddr0,
+            nextUnusedReceiveIndex = 1,
+            nextUnusedChangeAddress = deterministicMtc(1, 0),
+            nextUnusedChangeIndex = 0,
+            chainTipHeight = 803_600L,
+            spendableMlAtoms = BigInteger("10000000000000"),
+            stakedMlAtoms = BigInteger("200000000000000"),
+            unbondingLockedMlAtoms = poolLock.amountAtoms + delegLock.amountAtoms,
+            dexLockedMlAtoms = BigInteger.ZERO,
+            derivedAddresses = listOf(DerivedHdAddressState(receiveAddr0, HdChainType.EXTERNAL, 0)),
+            spendableUtxos = emptyList(),
+            delegations = listOf(
+                WalletDelegationPosition(
+                    delegationId = delegationId1,
+                    poolId = poolId1,
+                    spendDestination = receiveAddr0,
+                    balanceAtoms = BigInteger("200000000000000"),
+                    nextNonce = 2L
+                )
+            ),
+            unbondingLocks = listOf(delegLock, poolLock),
+            dexLockedOrders = emptyList(),
+            tokenHoldings = emptyList(),
+            mergedTransactionIds = emptyList(),
+            syncedAtMs = 1_800_000_000_000L
+        )
+        val profile = NonCustodialVaultProfile(
+            walletName = "Main Vault",
+            primaryReceiveAddress = receiveAddr0,
+            accountPubKeyHex = "02".repeat(33),
+            wordCount = 24,
+            hasPassphrase = false,
+            createdAtMs = 1_700_000_000_000L,
+            backupVerified = true
+        )
+        val samplePool = StakingPoolLeaderboardEntry(
+            rank = 1,
+            poolId = poolId1,
+            poolName = "Alpha Pool",
+            operatorAddress = receiveAddr0,
+            totalStakedMl = 450_000.0,
+            operatorPledgeMl = 40_000.0,
+            delegatedBalanceMl = 410_000.0,
+            marginPercent = 3.0,
+            costPerBlockMl = 2.0,
+            effectiveApyPercent = 14.5,
+            saturationPercent = 75.0,
+            delegatorCount = 12,
+            statusLabel = "OPTIMAL YIELD",
+            isDecommissioned = false
+        )
+        val poolOpsPool = PoolOpsPoolSnapshot(
+            poolId = poolId2,
+            poolName = "Decomm PoolOps #1",
+            statusLabel = "UNBONDING_LOCK",
+            isDecommissioned = true,
+            unbondingStartHeight = 800_000L,
+            unbondingBlocksRemaining = 2_400L,
+            unbondingTotalBlocks = 7_200L,
+            unbondingUnlockHeight = 807_200L,
+            unbondingEtaSeconds = 288_000L
+        )
+        val poolOpsDelg = PoolOpsUnbondingDelegationSnapshot(
+            id = "unbond-po-1",
+            kind = "delegation_unstake",
+            status = "UNBONDING_LOCK",
+            poolId = poolId2,
+            poolLabel = "Decomm PoolOps #1",
+            delegationId = delegationId1,
+            amountMl = 800.0,
+            totalBlocks = 7_200L,
+            blocksRemaining = 1_200L,
+            unlockHeight = 808_400L,
+            etaSeconds = 144_000L
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    ActiveStakingPositionsCard(
+                        profile = profile,
+                        snapshot = snapshot,
+                        pools = listOf(samplePool),
+                        spotPriceUsd = 0.05,
+                        onStakeTopUp = { _, _ -> },
+                        onWithdrawDelegation = { _, _ -> }
+                    )
+                    PoolOpsPoolUnbondingStrip(pool = poolOpsPool)
+                    PoolOpsUnbondingDelegationCard(lock = poolOpsDelg)
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithTag("delegation_inline_unbonding_countdown_$delegationId1")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("unbonding_lock_countdown_badge_${delegLock.sourceTxId}_0")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("unbonding_lock_countdown_badge_${poolLock.sourceTxId}_0")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("POOL UNBONDING").assertIsDisplayed()
+        assertEquals(
+            2,
+            composeTestRule.onAllNodesWithText("DELEGATION UNSTAKING").fetchSemanticsNodes().size
+        )
+        composeTestRule.onNodeWithTag("poolops_pool_unbonding_countdown_$poolId2")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("poolops_delegation_unbonding_countdown_unbond-po-1")
+            .performScrollTo()
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun walletStakingStatusTelemetryCard_rendersLiveUnbondingCountdownForWatchedWallet() {
+        val watchedLock = WalletUnbondingLockPosition(
+            sourceTxId = "66".repeat(32),
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("250000000000000"),
+            lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 1_440L,
+            fundingBlockHeight = 800_000L,
+            originKind = UnbondingLockOriginKind.DELEGATION_UNBOND,
+            originPoolId = poolId1,
+            originDelegationId = delegationId1
+        )
+        val summary = WalletSummary(
+            address = receiveAddr0,
+            lockedBalanceMl = 2_500.0,
+            unbondingLocks = listOf(watchedLock)
+        )
+        val stats = summary.computeStakingStatusStats(spotPriceUsd = 0.05)
+        assertEquals(1, stats.unbondingLocks.size)
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    WalletStakingStatusTelemetryCard(stats = stats)
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithTag("unbonding_lock_countdown_badge_${watchedLock.sourceTxId}_0")
+            .performScrollTo()
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun legacyCacheUpgrade_reclassifiesOldLocksOnce_andExcludesActivePoolStakerLockAndZeroTipUntilHeight() = runBlocking {
+        val poolDecommTx = "77".repeat(32)
+        val activePoolTx = "88".repeat(32)
+        val untilHeightTx = "99".repeat(32)
+        var currentTip = 804_000L
+        var txFetchCount = 0
+
+        val indexer = object : WalletHdIndexerPort {
+            override suspend fun fetchChainTipHeight(): Long = currentTip
+            override suspend fun reconcileAddress(address: String): AddressUtxoReconciliationReport {
+                return if (address == receiveAddr0) {
+                    AddressUtxoReconciliationReport(
+                        address = address,
+                        status = UtxoReconciliationStatus.EXACT_UTXO_AND_SUMMARY_MATCH,
+                        httpStatus = 200,
+                        chainTipHeight = currentTip,
+                        lockedAtoms = BigInteger("8100000000000000"),
+                        lockedOutpoints = listOf(
+                            // Decommissioned pool LockThenTransfer UTXO
+                            MintlayerParsedUtxo(
+                                outpoint = MintlayerOutpoint("Transaction", poolDecommTx, 0, true),
+                                utxoType = "LockThenTransfer",
+                                destination = receiveAddr0,
+                                isTokenV1 = false,
+                                coinAtoms = BigInteger("4000000000000000"),
+                                lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+                                lockValue = 7_200L
+                            ),
+                            // Active stake pool UTXO — MUST NOT appear as an unbonding lock!
+                            MintlayerParsedUtxo(
+                                outpoint = MintlayerOutpoint("Transaction", activePoolTx, 0, true),
+                                utxoType = "ProduceBlockFromStake",
+                                destination = receiveAddr0,
+                                isTokenV1 = false,
+                                coinAtoms = BigInteger("4000000000000000"),
+                                lockType = MintlayerLockType.POOL_STAKER_LOCK,
+                                lockValue = null
+                            ),
+                            // UntilHeight lock
+                            MintlayerParsedUtxo(
+                                outpoint = MintlayerOutpoint("Transaction", untilHeightTx, 0, true),
+                                utxoType = "LockThenTransfer",
+                                destination = receiveAddr0,
+                                isTokenV1 = false,
+                                coinAtoms = BigInteger("100000000000000"),
+                                lockType = MintlayerLockType.UNTIL_HEIGHT,
+                                lockValue = 850_000L
+                            )
+                        ),
+                        transactionHistoryIds = listOf(poolDecommTx, activePoolTx, untilHeightTx)
+                    )
+                } else {
+                    AddressUtxoReconciliationReport(address, UtxoReconciliationStatus.UNINDEXED_ZERO_ADDRESS, 404)
+                }
+            }
+            override suspend fun fetchSpendableUtxos(address: String) = emptyList<MintlayerParsedUtxo>()
+            override suspend fun fetchDelegations(address: String): JSONArray? = null
+            override suspend fun fetchOpenOrders(offset: Int, items: Int): JSONArray = JSONArray()
+            override suspend fun resolveTokenDecimalsAndSymbol(tokenId: String) = Triple("TKN", 8, "")
+            override suspend fun fetchNftMetadata(nftId: String): JSONObject? = null
+            override suspend fun fetchTransactionDetailJson(txId: String): JSONObject? {
+                txFetchCount++
+                return when (txId.lowercase()) {
+                    poolDecommTx -> JSONObject()
+                        .put("id", poolDecommTx)
+                        .put("block_height", 800_000L)
+                        .put("timestamp", 1_796_000_000L)
+                        .put(
+                            "inputs",
+                            JSONArray().put(
+                                JSONObject().put(
+                                    "utxo",
+                                    JSONObject()
+                                        .put("type", "ProduceBlockFromStake")
+                                        .put("data", JSONObject().put("pool_id", poolId2))
+                                )
+                            )
+                        )
+                    untilHeightTx -> JSONObject()
+                        .put("id", untilHeightTx)
+                        .put("block_height", 800_100L)
+                        .put("timestamp", 1_796_010_000L)
+                        .put("inputs", JSONArray())
+                    else -> null
+                }
+            }
+        }
+
+        // Simulate legacy pre-upgrade snapshot: fundingBlockHeight known, but metadataResolved=false & MATURITY_LOCK
+        val legacySnap = NonCustodialWalletSnapshot(
+            primaryReceiveAddress = receiveAddr0,
+            nextUnusedReceiveAddress = receiveAddr0,
+            nextUnusedReceiveIndex = 1,
+            nextUnusedChangeAddress = deterministicMtc(1, 0),
+            nextUnusedChangeIndex = 0,
+            chainTipHeight = 803_000L,
+            spendableMlAtoms = BigInteger.ZERO,
+            stakedMlAtoms = BigInteger.ZERO,
+            unbondingLockedMlAtoms = BigInteger("4000000000000000"),
+            dexLockedMlAtoms = BigInteger.ZERO,
+            derivedAddresses = listOf(DerivedHdAddressState(receiveAddr0, HdChainType.EXTERNAL, 0)),
+            spendableUtxos = emptyList(),
+            delegations = emptyList(),
+            unbondingLocks = listOf(
+                WalletUnbondingLockPosition(
+                    sourceTxId = poolDecommTx,
+                    outputIndex = 0,
+                    destinationAddress = receiveAddr0,
+                    amountAtoms = BigInteger("4000000000000000"),
+                    lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+                    lockValue = 7_200L,
+                    remainingBlocksEstimate = 4_200L,
+                    fundingBlockHeight = 800_000L,
+                    originKind = UnbondingLockOriginKind.MATURITY_LOCK,
+                    metadataResolved = false
+                )
+            ),
+            dexLockedOrders = emptyList(),
+            tokenHoldings = emptyList(),
+            mergedTransactionIds = listOf(poolDecommTx),
+            syncedAtMs = 1_799_000_000_000L
+        )
+
+        val engine = WalletHdSyncEngine(cryptoEngine = fakeCryptoEngine, indexer = indexer, gapLimit = 2)
+        val snap1 = engine.syncAccount(ByteArray(33) { 2 }, previousSnapshot = legacySnap)
+
+        // Active ProduceBlockFromStake UTXO MUST be excluded; only the 2 real timelocks remain
+        assertEquals(2, snap1.unbondingLocks.size)
+        assertFalse(snap1.unbondingLocks.any { it.sourceTxId == activePoolTx })
+        val decomm = snap1.unbondingLocks.first { it.sourceTxId == poolDecommTx }
+        assertEquals(UnbondingLockOriginKind.POOL_DECOMMISSION, decomm.originKind)
+        assertEquals(poolId2, decomm.originPoolId)
+        assertEquals(3_200L, decomm.remainingBlocksEstimate)
+        assertTrue(decomm.metadataResolved)
+
+        val untilH = snap1.unbondingLocks.first { it.sourceTxId == untilHeightTx }
+        assertEquals(46_000L, untilH.remainingBlocksEstimate)
+        assertTrue(untilH.metadataResolved)
+
+        // Second sync MUST reuse cached metadata (0 additional tx fetches!)
+        val fetchesAfterFirstSync = txFetchCount
+        currentTip = 805_000L
+        val snap2 = engine.syncAccount(ByteArray(33) { 2 }, previousSnapshot = snap1)
+        assertEquals(fetchesAfterFirstSync, txFetchCount)
+        assertEquals(2_200L, snap2.unbondingLocks.first { it.sourceTxId == poolDecommTx }.remainingBlocksEstimate)
+
+        // Zero chain tip with UNTIL_HEIGHT must yield null remainingBlocksEstimate (NEVER bogus targetH = 850,000!)
+        currentTip = 0L
+        val snapZeroTip = engine.syncAccount(ByteArray(33) { 2 }, previousSnapshot = snap2)
+        assertNull(snapZeroTip.unbondingLocks.first { it.sourceTxId == untilHeightTx }.remainingBlocksEstimate)
+    }
+
+    @Test
+    fun watchedWalletRepository_fetchesLiveChainTipExcludesActivePoolsAndClearsSpentLocks() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val watchedAddr = deterministicMtc(0, 42)
+        val unbondTx = "ab".repeat(32)
+        val activePoolTx = "cd".repeat(32)
+
+        val routes = ConcurrentHashMap<String, Pair<Int, String>>()
+        routes["/api/v2/chain/tip"] = 200 to """{"block_height": 804000}"""
+        routes["/api/v2/address/$watchedAddr"] = 200 to """
+            {
+              "coin_balance": {"atoms": "10000000000000", "decimal": "100"},
+              "locked_coin_balance": {"atoms": "4500000000000000", "decimal": "45000"},
+              "transaction_history": ["$unbondTx"]
+            }
+        """.trimIndent()
+        routes["/api/v2/address/$watchedAddr/spendable-utxos"] = 200 to """
+            [
+              {"outpoint":{"source_id":"${"ee".repeat(32)}","index":0},"utxo":{"type":"Transfer","destination":"$watchedAddr","value":{"type":"Coin","amount":{"atoms":"10000000000000"}}}}
+            ]
+        """.trimIndent()
+        routes["/api/v2/address/$watchedAddr/all-utxos"] = 200 to """
+            [
+              {"outpoint":{"source_id":"${"ee".repeat(32)}","index":0},"utxo":{"type":"Transfer","destination":"$watchedAddr","value":{"type":"Coin","amount":{"atoms":"10000000000000"}}}},
+              {"outpoint":{"source_id":"$unbondTx","index":0},"utxo":{"type":"LockThenTransfer","destination":"$watchedAddr","lock":{"type":"ForBlockCount","content":{"count":7200}},"value":{"type":"Coin","amount":{"atoms":"500000000000000"}}}},
+              {"outpoint":{"source_id":"$activePoolTx","index":0},"utxo":{"type":"CreateStakePool","destination":"$watchedAddr","pool_id":"$poolId2","value":{"type":"Coin","amount":{"atoms":"4000000000000000"}}}}
+            ]
+        """.trimIndent()
+        routes["/api/v2/address/$watchedAddr/delegations"] = 200 to """
+            [
+              {"delegation_id":"$delegationId1","pool_id":"$poolId1","spend_destination":"$watchedAddr","balance":{"atoms":"10000000000000"}}
+            ]
+        """.trimIndent()
+        routes["/api/v2/transaction/$unbondTx"] = 200 to """
+            {
+              "id": "$unbondTx",
+              "block_height": 800000,
+              "timestamp": 1796000000,
+              "inputs": [
+                {"input":{"input_type":"Account","account_spending":{"type":"DelegationBalance","delegation_id":"$delegationId1"}}}
+              ],
+              "outputs": [
+                {"type":"LockThenTransfer","destination":"$watchedAddr","lock":{"type":"ForBlockCount","content":7200},"value":{"type":"Coin","amount":{"atoms":"500000000000000"}}}
+              ]
+            }
+        """.trimIndent()
+
+        val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor(
+                Interceptor { chain ->
+                    val req = chain.request()
+                    val hit = routes[req.url.encodedPath]
+                    val (code, bodyStr) = hit ?: (404 to """{"error":"not found"}""")
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(code)
+                        .message("OK")
+                        .body(bodyStr.toResponseBody(jsonMediaType))
+                        .build()
+                }
+            )
+            .build()
+
+        val repo = MintlayerRepository(
+            trackedWalletDao = db.trackedWalletDao(),
+            scope = scope,
+            autoStartSimulation = false,
+            httpClientOverride = mockHttp
+        )
+        try {
+            val summary = repo.getWalletSummary(watchedAddr)
+            // Must contain ONLY the delegation unbonding lock (active CreateStakePool excluded)
+            assertEquals(1, summary.unbondingLocks.size)
+            val lk = summary.unbondingLocks.first()
+            assertEquals(UnbondingLockOriginKind.DELEGATION_UNBOND, lk.originKind)
+            assertEquals(delegationId1, lk.originDelegationId)
+            assertEquals(poolId1, lk.originPoolId)
+            // Live chain tip (804,000) MUST produce 3,200 remaining blocks (NOT stuck at 7,200!)
+            assertEquals(3_200L, lk.remainingBlocksEstimate)
+            assertEquals(807_200L, lk.unlockBlockHeight)
+
+            // Now simulate lock matured & spent: authoritative scan with 0 locked balance MUST clear unbondingLocks!
+            routes["/api/v2/address/$watchedAddr"] = 200 to """
+                {
+                  "coin_balance": {"atoms": "510000000000000", "decimal": "5100"},
+                  "locked_coin_balance": {"atoms": "0", "decimal": "0"},
+                  "transaction_history": ["$unbondTx"]
+                }
+            """.trimIndent()
+            routes["/api/v2/address/$watchedAddr/spendable-utxos"] = 200 to """
+                [
+                  {"outpoint":{"source_id":"${"ff".repeat(32)}","index":0},"utxo":{"type":"Transfer","destination":"$watchedAddr","value":{"type":"Coin","amount":{"atoms":"510000000000000"}}}}
+                ]
+            """.trimIndent()
+            routes["/api/v2/address/$watchedAddr/all-utxos"] = routes["/api/v2/address/$watchedAddr/spendable-utxos"]!!
+
+            val refreshed = repo.forceRefreshWalletSummary(watchedAddr)
+            assertTrue(
+                "Authoritative zero-locked scan must clear old spent unbonding locks",
+                refreshed.unbondingLocks.isEmpty()
+            )
+        } finally {
+            scope.cancel()
+            db.close()
+        }
+    }
+
+    @Test
+    fun intraBlockTicking_keepsUnlockDateStable_andDelegationCardIgnoresPoolDecommLocks() {
+        val anchorMs = 1_800_000_000_000L
+        val blockLock = WalletUnbondingLockPosition(
+            sourceTxId = "aa".repeat(32),
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("50000000000000"),
+            lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 3_600L,
+            fundingBlockHeight = 800_000L,
+            originKind = UnbondingLockOriginKind.DELEGATION_UNBOND,
+            originPoolId = poolId1,
+            originDelegationId = delegationId1
+        )
+        // Advancing 60s within the same 120s block ticks remainingSeconds down by 60s and keeps unlockDate identical!
+        assertEquals(
+            blockLock.estimatedUnlockDateLabel(nowMs = anchorMs, elapsedSinceAnchorSec = 0L),
+            blockLock.estimatedUnlockDateLabel(nowMs = anchorMs + 60_000L, elapsedSinceAnchorSec = 60L)
+        )
+        assertEquals(
+            3_600L * 120L - 60L,
+            blockLock.remainingSecondsEstimate(nowMs = anchorMs + 60_000L, elapsedSinceAnchorSec = 60L)
+        )
+        // 1 block remaining with huge elapsed time MUST clamp to >= 1s and NEVER falsely claim Matured
+        val oneBlock = blockLock.copy(remainingBlocksEstimate = 1L)
+        assertEquals(1L, oneBlock.remainingSecondsEstimate(nowMs = anchorMs + 999_000L, elapsedSinceAnchorSec = 999L))
+        assertEquals("<1m", oneBlock.formattedEtaShort(nowMs = anchorMs + 999_000L, elapsedSinceAnchorSec = 999L))
+
+        // Pool decommission lock on the same poolId MUST NOT appear as an inline "Unstaking" banner on delegation card
+        val poolDecommLockSamePool = WalletUnbondingLockPosition(
+            sourceTxId = "bc".repeat(32),
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("4000000000000000"),
+            lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 3_000L,
+            fundingBlockHeight = 800_000L,
+            originKind = UnbondingLockOriginKind.POOL_DECOMMISSION,
+            originPoolId = poolId1,
+            originDelegationId = ""
+        )
+        val unknownLock = WalletUnbondingLockPosition(
+            sourceTxId = "bd".repeat(32),
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("10000000000000"),
+            lockType = MintlayerLockType.UNTIL_HEIGHT,
+            lockValue = 900_000L,
+            remainingBlocksEstimate = null
+        )
+        val snapshot = NonCustodialWalletSnapshot(
+            primaryReceiveAddress = receiveAddr0,
+            nextUnusedReceiveAddress = receiveAddr0,
+            nextUnusedReceiveIndex = 1,
+            nextUnusedChangeAddress = deterministicMtc(1, 0),
+            nextUnusedChangeIndex = 0,
+            chainTipHeight = 803_000L,
+            spendableMlAtoms = BigInteger("10000000000000"),
+            stakedMlAtoms = BigInteger("200000000000000"),
+            unbondingLockedMlAtoms = poolDecommLockSamePool.amountAtoms,
+            dexLockedMlAtoms = BigInteger.ZERO,
+            derivedAddresses = listOf(DerivedHdAddressState(receiveAddr0, HdChainType.EXTERNAL, 0)),
+            spendableUtxos = emptyList(),
+            delegations = listOf(
+                WalletDelegationPosition(
+                    delegationId = delegationId1,
+                    poolId = poolId1,
+                    spendDestination = receiveAddr0,
+                    balanceAtoms = BigInteger("200000000000000"),
+                    nextNonce = 2L
+                )
+            ),
+            unbondingLocks = listOf(poolDecommLockSamePool),
+            dexLockedOrders = emptyList(),
+            tokenHoldings = emptyList(),
+            mergedTransactionIds = emptyList(),
+            syncedAtMs = anchorMs
+        )
+        val profile = NonCustodialVaultProfile(
+            walletName = "Main Vault",
+            primaryReceiveAddress = receiveAddr0,
+            accountPubKeyHex = "02".repeat(33),
+            wordCount = 24,
+            hasPassphrase = false,
+            createdAtMs = 1_700_000_000_000L,
+            backupVerified = true
+        )
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    ActiveStakingPositionsCard(
+                        profile = profile,
+                        snapshot = snapshot,
+                        pools = emptyList(),
+                        spotPriceUsd = 0.05,
+                        onStakeTopUp = { _, _ -> },
+                        onWithdrawDelegation = { _, _ -> }
+                    )
+                    UnbondingLockCountdownRowCard(lock = unknownLock)
+                }
+            }
+        }
+        assertEquals(
+            "POOL_DECOMMISSION lock must NOT trigger inline delegation unstaking badge",
+            0,
+            composeTestRule.onAllNodesWithTag("delegation_inline_unbonding_countdown_$delegationId1")
+                .fetchSemanticsNodes().size
+        )
+        // Unknown-tip UNTIL_HEIGHT lock must NEVER render bogus "Block-Height Timelock left"
+        assertEquals(
+            0,
+            composeTestRule.onAllNodesWithText("Block-Height Timelock left").fetchSemanticsNodes().size
+        )
+    }
+
+    @Test
+    fun transactionHistoryDecoder_handlesUntilHeightSubHourAndForSecondsLocks() {
+        val untilHeightTx = JSONObject()
+            .put("id", "a1".repeat(32))
+            .put("block_height", 800_000L)
+            .put("timestamp", 1_796_000_000L)
+            .put(
+                "inputs",
+                JSONArray().put(
+                    JSONObject().put(
+                        "input",
+                        JSONObject()
+                            .put("input_type", "Account")
+                            .put("account_spending", JSONObject().put("type", "DelegationBalance").put("delegation_id", delegationId1))
+                    )
+                )
+            )
+            .put(
+                "outputs",
+                JSONArray().put(
+                    JSONObject()
+                        .put("type", "LockThenTransfer")
+                        .put("destination", receiveAddr0)
+                        .put("lock", JSONObject().put("type", "UntilHeight").put("content", JSONObject().put("height", 800_010L)))
+                        .put("value", JSONObject().put("type", "Coin").put("amount", JSONObject().put("atoms", "10000000000000")))
+                )
+            )
+        val rec = WalletTransactionHistoryEngine.decodeTransactionJson(
+            txId = "a1".repeat(32),
+            json = untilHeightTx,
+            chainTipHeight = 800_005L
+        )
+        assertNotNull(rec.stakingMeta)
+        val note = rec.stakingMeta!!.maturityLockNote
+        assertTrue("Sub-hour lock should display minutes, got: $note", note.contains("~10m"))
+        assertFalse("UntilHeight lock must NOT show bogus '/ 7,200 blocks', got: $note", note.contains("/ 7,200"))
+        assertTrue(note.contains("Unlock #800,010"))
+    }
+
+    @Test
+    fun viewModel_preservesMergesProjectsAndPersistsWatchedWalletUnbondingLocks() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = app.getSharedPreferences(
+            MintlayerSurveillanceViewModel.VERIFIED_WALLET_SNAPSHOTS_PREFS,
+            Context.MODE_PRIVATE
+        )
+        prefs.edit()
+            .clear()
+            .putInt("snapshot_schema_version", MintlayerSurveillanceViewModel.CURRENT_SNAPSHOT_SCHEMA_VERSION)
+            .commit()
+
+        val seedAddr = deterministicMtc(0, 60)
+        val childAddr = deterministicMtc(0, 61)
+        val seedLock = WalletUnbondingLockPosition(
+            sourceTxId = "a2".repeat(32),
+            outputIndex = 0,
+            destinationAddress = seedAddr,
+            amountAtoms = BigInteger("150000000000000"),
+            lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 1_500L,
+            fundingBlockHeight = 800_000L,
+            originKind = UnbondingLockOriginKind.DELEGATION_UNBOND,
+            originPoolId = poolId1,
+            originDelegationId = delegationId1,
+            metadataResolved = true
+        )
+        val childLock = WalletUnbondingLockPosition(
+            sourceTxId = "a3".repeat(32),
+            outputIndex = 1,
+            destinationAddress = childAddr,
+            amountAtoms = BigInteger("4000000000000000"),
+            lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 3_200L,
+            fundingBlockHeight = 801_000L,
+            originKind = UnbondingLockOriginKind.POOL_DECOMMISSION,
+            originPoolId = poolId2,
+            metadataResolved = true
+        )
+        val legacyPoolStakerLock = WalletUnbondingLockPosition(
+            sourceTxId = "a4".repeat(32),
+            outputIndex = 0,
+            destinationAddress = seedAddr,
+            amountAtoms = BigInteger("4000000000000000"),
+            lockType = MintlayerLockType.POOL_STAKER_LOCK,
+            lockValue = 0L
+        )
+
+        val previousSummary = WalletSummary(
+            address = seedAddr,
+            clusterRootAddress = seedAddr,
+            liquidBalanceMl = 100.0,
+            lockedBalanceMl = 41_500.0,
+            totalControlledMl = 41_600.0,
+            utxoCrossChecked = true,
+            hasSingleAddressSnapshot = true,
+            singleAddressLiquidMl = 100.0,
+            singleAddressLockedMl = 1_500.0,
+            derivedAddresses = listOf(
+                HdDerivedAddressInfo(address = seedAddr, roleLabel = "Seed", liquidBalanceMl = 100.0, lockedBalanceMl = 1_500.0, txCount = 3),
+                HdDerivedAddressInfo(address = childAddr, roleLabel = "Derived", liquidBalanceMl = 0.0, lockedBalanceMl = 40_000.0, txCount = 2)
+            ),
+            unbondingLocks = listOf(seedLock, childLock, legacyPoolStakerLock),
+            singleAddressUnbondingLocks = listOf(seedLock)
+        )
+        // Partial non-authoritative incoming summary: not UTXO-cross-checked & no single-address snapshot
+        val partialIncoming = WalletSummary(
+            address = seedAddr,
+            clusterRootAddress = seedAddr,
+            liquidBalanceMl = 100.0,
+            lockedBalanceMl = 41_500.0,
+            totalControlledMl = 41_600.0,
+            utxoCrossChecked = false,
+            hasSingleAddressSnapshot = false,
+            isAuthoritativeLiveScan = false,
+            unbondingLocks = emptyList(),
+            singleAddressUnbondingLocks = emptyList()
+        )
+
+        val vm = MintlayerSurveillanceViewModel(app)
+        val mergedPartial = vm.mergeWalletSummariesMonotonically(previousSummary, partialIncoming)
+        assertEquals(
+            "Partial non-UTXO-cross-checked merge must preserve valid unbondingLocks and drop POOL_STAKER_LOCK",
+            2,
+            mergedPartial.unbondingLocks.size
+        )
+        assertEquals(1, mergedPartial.singleAddressUnbondingLocks.size)
+        assertEquals(seedLock.sourceTxId, mergedPartial.singleAddressUnbondingLocks.first().sourceTxId)
+
+        // UTXO-cross-checked incoming with empty locks MUST clear old spent locks
+        val spentIncoming = partialIncoming.copy(
+            utxoCrossChecked = true,
+            hasSingleAddressSnapshot = true,
+            singleAddressLockedMl = 0.0,
+            lockedBalanceMl = 0.0,
+            unbondingLocks = emptyList(),
+            singleAddressUnbondingLocks = emptyList()
+        )
+        val mergedSpent = vm.mergeWalletSummariesMonotonically(previousSummary, spentIncoming)
+        assertTrue(mergedSpent.unbondingLocks.isEmpty())
+        assertTrue(mergedSpent.singleAddressUnbondingLocks.isEmpty())
+
+        // storeAndPersistVerifiedSummary MUST filter singleAddressUnbondingLocks per HD cluster member!
+        vm.storeAndPersistVerifiedSummary(seedAddr, mergedPartial)
+        val seedStored = vm.verifiedSummariesFlow.value[seedAddr.lowercase()]
+        val childStored = vm.verifiedSummariesFlow.value[childAddr.lowercase()]
+        assertNotNull(seedStored)
+        assertNotNull(childStored)
+        assertEquals(listOf(seedLock.sourceTxId), seedStored!!.singleAddressUnbondingLocks.map { it.sourceTxId })
+        assertEquals(listOf(childLock.sourceTxId), childStored!!.singleAddressUnbondingLocks.map { it.sourceTxId })
+        assertEquals(
+            "Single-Address projection on non-seed HD member must show ONLY that member's locks",
+            listOf(childLock.sourceTxId),
+            childStored.projectForScope(WalletScopeMode.SINGLE_ADDRESS).unbondingLocks.map { it.sourceTxId }
+        )
+
+        // Disk persistence round-trip across simulated cold restart (fresh ViewModel instance)
+        vm.persistVerifiedWalletSnapshotToPrefsNow(mergedPartial)
+        val restartedVm = MintlayerSurveillanceViewModel(app)
+        val restoredSeed = restartedVm.verifiedSummariesFlow.value[seedAddr.lowercase()]
+        val restoredChild = restartedVm.verifiedSummariesFlow.value[childAddr.lowercase()]
+        assertNotNull("Restored seed summary must exist after restart", restoredSeed)
+        assertNotNull("Restored child summary must exist after restart", restoredChild)
+        assertEquals(2, restoredSeed!!.unbondingLocks.size)
+        assertEquals(listOf(seedLock.sourceTxId), restoredSeed.singleAddressUnbondingLocks.map { it.sourceTxId })
+        assertEquals(
+            "Restored non-seed member must keep member-scoped singleAddressUnbondingLocks after restart",
+            listOf(childLock.sourceTxId),
+            restoredChild!!.singleAddressUnbondingLocks.map { it.sourceTxId }
+        )
+        assertEquals(UnbondingLockOriginKind.POOL_DECOMMISSION, restoredChild.singleAddressUnbondingLocks.first().originKind)
+        assertEquals(poolId2, restoredChild.singleAddressUnbondingLocks.first().originPoolId)
+    }
+
+    @Test
+    fun legacyCachedPoolStakerLock_isFilteredOnCacheLoadAndSyncEngineCarryOver() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val addr0 = receiveAddr0
+        val addr1 = deterministicMtc(0, 1)
+        val realTx = "b1".repeat(32)
+        val stakerTx = "b2".repeat(32)
+
+        // 1. Simulate pre-upgrade JSON in NonCustodialSnapshotCacheStore containing POOL_STAKER_LOCK
+        val legacyJson = JSONObject().apply {
+            put("primaryReceiveAddress", addr0)
+            put("chainTipHeight", 805_000L)
+            put("unbondingLockedMlAtoms", "4500000000000000")
+            put(
+                "unbondingLocks",
+                JSONArray()
+                    .put(
+                        JSONObject()
+                            .put("tx", stakerTx)
+                            .put("idx", 0)
+                            .put("dest", addr1)
+                            .put("amt", "4000000000000000")
+                            .put("lt", MintlayerLockType.POOL_STAKER_LOCK.name)
+                            .put("lv", 0L)
+                    )
+                    .put(
+                        JSONObject()
+                            .put("tx", realTx)
+                            .put("idx", 0)
+                            .put("dest", addr1)
+                            .put("amt", "500000000000000")
+                            .put("lt", MintlayerLockType.FOR_BLOCK_COUNT.name)
+                            .put("lv", 7_200L)
+                            .put("rem", 2_000L)
+                            .put("fbh", 799_800L)
+                            .put("ok", UnbondingLockOriginKind.DELEGATION_UNBOND.name)
+                            .put("mr", true)
+                    )
+            )
+        }
+        context.getSharedPreferences("ml_noncustodial_snapshot_cache_v1", Context.MODE_PRIVATE)
+            .edit()
+            .putString("ml_snap_legacy_staker_test", legacyJson.toString())
+            .commit()
+
+        val loaded = NonCustodialSnapshotCacheStore.loadMlSnapshot(context, "legacy_staker_test")
+        assertNotNull(loaded)
+        assertEquals(
+            "loadMlSnapshot must filter out legacy POOL_STAKER_LOCK entries",
+            listOf(realTx),
+            loaded!!.unbondingLocks.map { it.sourceTxId }
+        )
+
+        // 2. Carry-over in WalletHdSyncEngine when addr1 hits a transient error (NOT freshly verified)
+        val prevSnapWithLegacyStaker = NonCustodialWalletSnapshot(
+            primaryReceiveAddress = addr0,
+            nextUnusedReceiveAddress = deterministicMtc(0, 2),
+            nextUnusedReceiveIndex = 2,
+            nextUnusedChangeAddress = deterministicMtc(1, 0),
+            nextUnusedChangeIndex = 0,
+            chainTipHeight = 805_000L,
+            spendableMlAtoms = BigInteger.ZERO,
+            stakedMlAtoms = BigInteger.ZERO,
+            unbondingLockedMlAtoms = BigInteger("4500000000000000"),
+            dexLockedMlAtoms = BigInteger.ZERO,
+            derivedAddresses = listOf(
+                DerivedHdAddressState(addr0, HdChainType.EXTERNAL, 0, liquidAtoms = BigInteger("1000000000000"), txHistoryIds = listOf("01".repeat(32))),
+                DerivedHdAddressState(addr1, HdChainType.EXTERNAL, 1, lockedAtoms = BigInteger("4500000000000000"), txHistoryIds = listOf(realTx, stakerTx))
+            ),
+            spendableUtxos = emptyList(),
+            delegations = emptyList(),
+            unbondingLocks = listOf(
+                WalletUnbondingLockPosition(
+                    sourceTxId = stakerTx,
+                    outputIndex = 0,
+                    destinationAddress = addr1,
+                    amountAtoms = BigInteger("4000000000000000"),
+                    lockType = MintlayerLockType.POOL_STAKER_LOCK,
+                    lockValue = 0L
+                ),
+                WalletUnbondingLockPosition(
+                    sourceTxId = realTx,
+                    outputIndex = 0,
+                    destinationAddress = addr1,
+                    amountAtoms = BigInteger("500000000000000"),
+                    lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+                    lockValue = 7_200L,
+                    remainingBlocksEstimate = 2_000L,
+                    fundingBlockHeight = 799_800L,
+                    originKind = UnbondingLockOriginKind.DELEGATION_UNBOND,
+                    metadataResolved = true
+                )
+            ),
+            dexLockedOrders = emptyList(),
+            tokenHoldings = emptyList(),
+            mergedTransactionIds = listOf(realTx, stakerTx),
+            syncedAtMs = 1_800_000_000_000L,
+            isCompleteGapVerified = true
+        )
+
+        val indexerWithAddr1Error = object : WalletHdIndexerPort {
+            override suspend fun fetchChainTipHeight(): Long = 805_100L
+            override suspend fun reconcileAddress(address: String): AddressUtxoReconciliationReport {
+                return when (address) {
+                    addr0 -> AddressUtxoReconciliationReport(
+                        address = addr0,
+                        status = UtxoReconciliationStatus.EXACT_UTXO_AND_SUMMARY_MATCH,
+                        httpStatus = 200,
+                        chainTipHeight = 805_100L,
+                        liquidAtoms = BigInteger("1000000000000"),
+                        transactionHistoryIds = listOf("01".repeat(32))
+                    )
+                    addr1 -> AddressUtxoReconciliationReport(
+                        address = addr1,
+                        status = UtxoReconciliationStatus.TRANSIENT_INDEXER_ERROR,
+                        httpStatus = 503
+                    )
+                    else -> AddressUtxoReconciliationReport(address, UtxoReconciliationStatus.UNINDEXED_ZERO_ADDRESS, 404)
+                }
+            }
+            override suspend fun fetchSpendableUtxos(address: String) = emptyList<MintlayerParsedUtxo>()
+            override suspend fun fetchDelegations(address: String): JSONArray? = null
+            override suspend fun fetchOpenOrders(offset: Int, items: Int): JSONArray = JSONArray()
+            override suspend fun resolveTokenDecimalsAndSymbol(tokenId: String) = Triple("TKN", 8, "")
+            override suspend fun fetchNftMetadata(nftId: String): JSONObject? = null
+        }
+
+        val engine = WalletHdSyncEngine(cryptoEngine = fakeCryptoEngine, indexer = indexerWithAddr1Error, gapLimit = 2)
+        val fastSnap = engine.refreshFastPath(ByteArray(33) { 2 }, previousSnapshot = prevSnapWithLegacyStaker)
+        assertNotNull(fastSnap)
+        assertEquals(
+            "Fast-path carry-over must filter POOL_STAKER_LOCK while retaining real unbonding locks",
+            listOf(realTx),
+            fastSnap!!.unbondingLocks.map { it.sourceTxId }
+        )
+        assertEquals(BigInteger("4500000000000000"), fastSnap.unbondingLockedMlAtoms)
+
+        val fullSnap = engine.syncAccount(ByteArray(33) { 2 }, previousSnapshot = prevSnapWithLegacyStaker)
+        assertEquals(
+            "Full-sync carry-over must filter POOL_STAKER_LOCK while retaining real unbonding locks",
+            listOf(realTx),
+            fullSnap.unbondingLocks.map { it.sourceTxId }
+        )
+        assertEquals(BigInteger("4500000000000000"), fullSnap.unbondingLockedMlAtoms)
+    }
+
+    @Test
+    fun countdownSubHourFormatting_maturedCopy_andInlineDelegationSorting() {
+        val nowMs = 1_800_000_000_000L
+        val nowSec = nowMs / 1000L
+
+        // Sub-hour countdownLabel MUST format minutes / <1m (never "~0.0h" or "~0.0h left")
+        val tenBlockLock = WalletUnbondingLockPosition(
+            sourceTxId = "c1".repeat(32),
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("10000000000000"),
+            lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 10L
+        )
+        val oneBlockLock = tenBlockLock.copy(remainingBlocksEstimate = 1L)
+        val untilTime45s = WalletUnbondingLockPosition(
+            sourceTxId = "c2".repeat(32),
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("10000000000000"),
+            lockType = MintlayerLockType.UNTIL_TIME,
+            lockValue = nowSec + 45L
+        )
+        val forSeconds15m = WalletUnbondingLockPosition(
+            sourceTxId = "c3".repeat(32),
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("10000000000000"),
+            lockType = MintlayerLockType.FOR_SECONDS,
+            lockValue = 3_600L,
+            fundingBlockTimestampSec = nowSec - 2_700L
+        )
+
+        assertEquals("~10 blocks (~20m)", tenBlockLock.countdownLabel(nowMs))
+        assertEquals("~1 block (~2m)", oneBlockLock.countdownLabel(nowMs))
+        assertEquals("<1m left", untilTime45s.countdownLabel(nowMs))
+        assertEquals("~15m left", forSeconds15m.countdownLabel(nowMs))
+        assertFalse(oneBlockLock.countdownLabel(nowMs).contains("0.0h"))
+        assertFalse(untilTime45s.countdownLabel(nowMs).contains("0.0h"))
+        assertFalse(forSeconds15m.countdownLabel(nowMs).contains("0.0h"))
+
+        // Matured UnbondingLockCountdownRowCard must say "ML Matured" (never "ML Unbonding")
+        val maturedLock = tenBlockLock.copy(remainingBlocksEstimate = 0L)
+        // Unsorted matching locks for ActiveStakingPositionsCard: longer lock placed FIRST, soonest lock SECOND
+        val longerLock = WalletUnbondingLockPosition(
+            sourceTxId = "c4".repeat(32),
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("30000000000000"),
+            lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 5_000L,
+            originKind = UnbondingLockOriginKind.DELEGATION_UNBOND,
+            originPoolId = poolId1,
+            originDelegationId = delegationId1
+        )
+        val soonestLock = longerLock.copy(
+            sourceTxId = "c5".repeat(32),
+            amountAtoms = BigInteger("20000000000000"),
+            remainingBlocksEstimate = 60L // 2h 0m
+        )
+        val snapshot = NonCustodialWalletSnapshot(
+            primaryReceiveAddress = receiveAddr0,
+            nextUnusedReceiveAddress = receiveAddr0,
+            nextUnusedReceiveIndex = 1,
+            nextUnusedChangeAddress = deterministicMtc(1, 0),
+            nextUnusedChangeIndex = 0,
+            chainTipHeight = 805_000L,
+            spendableMlAtoms = BigInteger("10000000000000"),
+            stakedMlAtoms = BigInteger("200000000000000"),
+            unbondingLockedMlAtoms = longerLock.amountAtoms + soonestLock.amountAtoms,
+            dexLockedMlAtoms = BigInteger.ZERO,
+            derivedAddresses = listOf(DerivedHdAddressState(receiveAddr0, HdChainType.EXTERNAL, 0)),
+            spendableUtxos = emptyList(),
+            delegations = listOf(
+                WalletDelegationPosition(
+                    delegationId = delegationId1,
+                    poolId = poolId1,
+                    spendDestination = receiveAddr0,
+                    balanceAtoms = BigInteger("200000000000000"),
+                    nextNonce = 2L
+                )
+            ),
+            // Intentionally unsorted: 5,000 blocks before 60 blocks!
+            unbondingLocks = listOf(longerLock, soonestLock),
+            dexLockedOrders = emptyList(),
+            tokenHoldings = emptyList(),
+            mergedTransactionIds = emptyList(),
+            syncedAtMs = nowMs
+        )
+        val profile = NonCustodialVaultProfile(
+            walletName = "Main Vault",
+            primaryReceiveAddress = receiveAddr0,
+            accountPubKeyHex = "02".repeat(33),
+            wordCount = 24,
+            hasPassphrase = false,
+            createdAtMs = 1_700_000_000_000L,
+            backupVerified = true
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    UnbondingLockCountdownRowCard(lock = maturedLock, nowMs = nowMs)
+                    ActiveStakingPositionsCard(
+                        profile = profile,
+                        snapshot = snapshot,
+                        pools = emptyList(),
+                        spotPriceUsd = 0.05,
+                        onStakeTopUp = { _, _ -> },
+                        onWithdrawDelegation = { _, _ -> }
+                    )
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithText("100.0000 ML Matured").assertIsDisplayed()
+        assertEquals(
+            "Matured lock card must NEVER say '100.0000 ML Unbonding'",
+            0,
+            composeTestRule.onAllNodesWithText("100.0000 ML Unbonding").fetchSemanticsNodes().size
+        )
+        composeTestRule.onNodeWithText("Unstaking 500.00 ML • ~2h 0m left (60 blks) • next of 2", substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun missingUiSurfaces_payoutsCard_walletDetailSheet_savedWalletCard_andWidgets() {
+        val lockTxId = "d1".repeat(32)
+        val lock1 = WalletUnbondingLockPosition(
+            sourceTxId = lockTxId,
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("75000000000000"),
+            lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 1_200L, // 40h = 1d 16h 0m
+            fundingBlockHeight = 800_000L,
+            originKind = UnbondingLockOriginKind.POOL_DECOMMISSION,
+            originPoolId = poolId2
+        )
+        val lock2 = WalletUnbondingLockPosition(
+            sourceTxId = "d2".repeat(32),
+            outputIndex = 1,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("25000000000000"),
+            lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 3_600L,
+            fundingBlockHeight = 802_400L,
+            originKind = UnbondingLockOriginKind.DELEGATION_UNBOND,
+            originPoolId = poolId1,
+            originDelegationId = delegationId1
+        )
+        val profile = NonCustodialVaultProfile(
+            walletName = "Pool Payouts",
+            primaryReceiveAddress = receiveAddr0,
+            accountPubKeyHex = "02".repeat(33),
+            wordCount = 24,
+            hasPassphrase = false,
+            createdAtMs = 1_700_000_000_000L,
+            backupVerified = true
+        )
+        val payoutsSnap = NonCustodialWalletSnapshot(
+            primaryReceiveAddress = receiveAddr0,
+            nextUnusedReceiveAddress = receiveAddr0,
+            nextUnusedReceiveIndex = 1,
+            nextUnusedChangeAddress = deterministicMtc(1, 0),
+            nextUnusedChangeIndex = 0,
+            chainTipHeight = 806_000L,
+            spendableMlAtoms = BigInteger("10000000000000"),
+            stakedMlAtoms = BigInteger.ZERO,
+            unbondingLockedMlAtoms = lock1.amountAtoms + lock2.amountAtoms,
+            dexLockedMlAtoms = BigInteger.ZERO,
+            derivedAddresses = listOf(DerivedHdAddressState(receiveAddr0, HdChainType.EXTERNAL, 0)),
+            spendableUtxos = emptyList(),
+            delegations = emptyList(),
+            unbondingLocks = listOf(lock2, lock1), // Intentionally unsorted for SavedWalletCard sorting test
+            dexLockedOrders = emptyList(),
+            tokenHoldings = emptyList(),
+            mergedTransactionIds = emptyList(),
+            syncedAtMs = 1_800_000_000_000L
+        )
+        val watchedSummary = WalletSummary(
+            address = receiveAddr0,
+            liquidBalanceMl = 100.0,
+            lockedBalanceMl = 1_000.0,
+            totalControlledMl = 1_100.0,
+            delegations = emptyList(), // No active delegations -> pool name must come from leaderboard poolNamesById!
+            unbondingLocks = listOf(lock2, lock1)
+        )
+        val trackedEntity = TrackedWalletEntity(
+            address = receiveAddr0,
+            nickname = "Watched Staker",
+            category = "Staker",
+            notes = "",
+            cachedBalance = 1_100.0
+        )
+
+        var inspectedTxId: String? = null
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    StreamlinedPoolPayoutsMainWalletCard(
+                        state = PoolPayoutsDestinationUiState(
+                            selectedAccount = profile,
+                            availableAccounts = listOf(profile),
+                            snapshot = payoutsSnap
+                        ),
+                        hideBalances = false,
+                        poolNamesById = mapOf(poolId2.lowercase() to "Phoenix Decomm Pool"),
+                        spotPriceUsd = 0.05,
+                        onInspectUnbondingTx = { inspectedTxId = it },
+                        onSelectAccount = {},
+                        onRefresh = {},
+                        onCreateDedicatedAccount = {},
+                        onOpenMainWalletTab = {},
+                        onShowQr = {},
+                        onMigrateLegacyVault = {}
+                    )
+                    SavedWalletCard(
+                        wallet = trackedEntity,
+                        verifiedSummary = watchedSummary,
+                        onInspect = {},
+                        onDelete = {}
+                    )
+                }
+            }
+        }
+
+        // 1. StreamlinedPoolPayoutsMainWalletCard renders unbonding balance + countdown & wires tx tap
+        composeTestRule.onNodeWithTag("pool_payouts_unbonding_balance_box")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("pool_payouts_unbonding_countdown_host")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("Phoenix Decomm Pool")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("unbonding_lock_countdown_badge_${lockTxId}_0")
+            .performScrollTo()
+            .performClick()
+        assertEquals(lockTxId, inspectedTxId)
+
+        // 2. SavedWalletCard shows compact next-unlock countdown (picking soonest 1,200 blks + "+1 more")
+        composeTestRule.onNodeWithTag("saved_wallet_unbonding_countdown_$receiveAddr0", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText(
+            "Next unlock: ~1d 16h 0m left (1,200 blks) • +1 more",
+            substring = true,
+            useUnmergedTree = true
+        )
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        // 3. Android Home-Screen Widget countdown summary, persistence, rendering, & privacy masking
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        AppPrivacyAndLockStore.setHideBalancesEnabled(context, false)
+        AppPrivacyAndLockStore.setAppLockEnabled(context, false)
+
+        val widgetSummary = MintlayerAioWidgetProvider.summarizeUnbondingForWidget(
+            locks = listOf(lock2, lock1),
+            currentChainHeight = 806_000L, // lock1 unlock is 807_200 -> 1,200 remaining; lock2 unlock is 809_600 -> 3,600
+            observedBlockTimeSec = 120.0
+        )
+        assertEquals("~1d 16h 0m left", widgetSummary.etaLabel)
+        assertEquals(1_200L, widgetSummary.blocksRemaining)
+        assertEquals(2, widgetSummary.activeCount)
+
+        // Advancing chain tip by 600 blocks shrinks remaining blocks to 600 (~20h 0m) without wallet rescan
+        val advancedSummary = MintlayerAioWidgetProvider.summarizeUnbondingForWidget(
+            locks = listOf(lock1),
+            currentChainHeight = 806_600L,
+            observedBlockTimeSec = 120.0
+        )
+        assertEquals("~20h 0m left", advancedSummary.etaLabel)
+        assertEquals(600L, advancedSummary.blocksRemaining)
+        assertEquals(1, advancedSummary.activeCount)
+
+        val widgetSnap = MintlayerWidgetSnapshot(
+            walletLiquidMl = 100.0,
+            walletStakedMl = 2_000.0,
+            walletUnbondingMl = 1_000.0,
+            walletUnbondingNextEtaLabel = widgetSummary.etaLabel,
+            walletUnbondingNextBlocksRemaining = widgetSummary.blocksRemaining,
+            walletUnbondingActiveCount = widgetSummary.activeCount
+        )
+        MintlayerAioWidgetStore.save(context, widgetSnap)
+        val reloadedWidgetSnap = MintlayerAioWidgetStore.load(context)
+        assertEquals("~1d 16h 0m left", reloadedWidgetSnap.walletUnbondingNextEtaLabel)
+        assertEquals(1_200L, reloadedWidgetSnap.walletUnbondingNextBlocksRemaining)
+        assertEquals(2, reloadedWidgetSnap.walletUnbondingActiveCount)
+
+        val items = MintlayerWidgetCardBuilder.buildCardItems(
+            context = context,
+            appWidgetId = 901,
+            snap = reloadedWidgetSnap,
+            isPoolOpsLayout = false,
+            sizeProfile = WidgetSizeProfile.DEFAULT
+        )
+        val walletCardItem = items.first { it.kind == WidgetCardKind.WALLET_STAKING }
+        val parent = FrameLayout(context)
+        val inflated = walletCardItem.remoteViews.apply(context, parent)
+        val unbRow = inflated.findViewById<TextView>(R.id.widget_wallet_unbonding_row)
+        assertEquals(View.VISIBLE, unbRow.visibility)
+        assertTrue(
+            "Widget unbonding row must include countdown ETA, got: ${unbRow.text}",
+            unbRow.text.toString().contains("~1d 16h 0m left") && unbRow.text.toString().contains("(+1)")
+        )
+
+        // Privacy mode hides the widget unbonding countdown row completely
+        AppPrivacyAndLockStore.setHideBalancesEnabled(context, true)
+        try {
+            val maskedItems = MintlayerWidgetCardBuilder.buildCardItems(
+                context = context,
+                appWidgetId = 901,
+                snap = reloadedWidgetSnap,
+                isPoolOpsLayout = false,
+                sizeProfile = WidgetSizeProfile.DEFAULT
+            )
+            val maskedWallet = maskedItems.first { it.kind == WidgetCardKind.WALLET_STAKING }
+            val maskedView = maskedWallet.remoteViews.apply(context, FrameLayout(context))
+            assertEquals(View.GONE, maskedView.findViewById<View>(R.id.widget_wallet_unbonding_row).visibility)
+        } finally {
+            AppPrivacyAndLockStore.setHideBalancesEnabled(context, false)
+        }
+    }
+
+    @Test
+    fun walletDetailBottomSheet_resolvesLeaderboardPoolNameAndWiresInspectTxCallback() {
+        val lockTxId = "e1".repeat(32)
+        val decommLock = WalletUnbondingLockPosition(
+            sourceTxId = lockTxId,
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("4000000000000000"),
+            lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 1_800L,
+            fundingBlockHeight = 800_000L,
+            originKind = UnbondingLockOriginKind.POOL_DECOMMISSION,
+            originPoolId = poolId2
+        )
+        val summaryWithoutDelegations = WalletSummary(
+            address = receiveAddr0,
+            liquidBalanceMl = 50.0,
+            lockedBalanceMl = 40_000.0,
+            totalControlledMl = 40_050.0,
+            delegations = emptyList(),
+            unbondingLocks = listOf(decommLock)
+        )
+        var tappedTx: String? = null
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                WalletDetailBottomSheet(
+                    wallet = summaryWithoutDelegations,
+                    currentPriceUsd = 0.05,
+                    onDismiss = {},
+                    onSaveWallet = { _, _, _, _, _ -> },
+                    onRemoveWallet = {},
+                    poolNamesById = mapOf(poolId2.lowercase() to "Decommissioned Pool Atlas"),
+                    onInspectUnbondingTx = { tappedTx = it }
+                )
+            }
+        }
+        composeTestRule.onNodeWithText("Decommissioned Pool Atlas")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("unbonding_lock_countdown_badge_${lockTxId}_0")
+            .performScrollTo()
+            .performClick()
+        assertEquals(lockTxId, tappedTx)
+    }
+
+    @Test
+    fun reviewRegressions_viewModelPartialTimeoutAndNoSingleSnapMerge_repeatSyncPoolStakerAccounting_andNegativeBlocks() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val seedAddr = deterministicMtc(0, 70)
+        val childAddr = deterministicMtc(0, 71)
+        val seedLock = WalletUnbondingLockPosition(
+            sourceTxId = "f1".repeat(32),
+            outputIndex = 0,
+            destinationAddress = seedAddr,
+            amountAtoms = BigInteger("150000000000000"),
+            lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 3_000L,
+            fundingBlockHeight = 800_000L,
+            originKind = UnbondingLockOriginKind.DELEGATION_UNBOND,
+            originPoolId = poolId1,
+            originDelegationId = delegationId1,
+            metadataResolved = true
+        )
+        val childLock = WalletUnbondingLockPosition(
+            sourceTxId = "f2".repeat(32),
+            outputIndex = 1,
+            destinationAddress = childAddr,
+            amountAtoms = BigInteger("4000000000000000"),
+            lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 4_200L,
+            fundingBlockHeight = 801_000L,
+            originKind = UnbondingLockOriginKind.POOL_DECOMMISSION,
+            originPoolId = poolId2,
+            metadataResolved = true
+        )
+        val poolStakerLock = WalletUnbondingLockPosition(
+            sourceTxId = "f3".repeat(32),
+            outputIndex = 0,
+            destinationAddress = seedAddr,
+            amountAtoms = BigInteger("4000000000000000"),
+            lockType = MintlayerLockType.POOL_STAKER_LOCK,
+            lockValue = 0L
+        )
+
+        val prev = WalletSummary(
+            address = seedAddr,
+            clusterRootAddress = seedAddr,
+            liquidBalanceMl = 100.0,
+            lockedBalanceMl = 41_500.0,
+            totalControlledMl = 41_600.0,
+            utxoCrossChecked = true,
+            hasSingleAddressSnapshot = true,
+            singleAddressLiquidMl = 100.0,
+            singleAddressLockedMl = 1_500.0,
+            derivedAddresses = listOf(
+                HdDerivedAddressInfo(address = seedAddr, roleLabel = "Seed", liquidBalanceMl = 100.0, lockedBalanceMl = 1_500.0, txCount = 4),
+                HdDerivedAddressInfo(address = childAddr, roleLabel = "Derived", liquidBalanceMl = 0.0, lockedBalanceMl = 40_000.0, txCount = 2)
+            ),
+            unbondingLocks = listOf(seedLock, childLock, poolStakerLock),
+            singleAddressUnbondingLocks = listOf(seedLock)
+        )
+        val vm = MintlayerSurveillanceViewModel(app)
+
+        // 1a. UTXO-cross-checked zero-locked incoming WITHOUT hasSingleAddressSnapshot MUST clear singleAddressUnbondingLocks too
+        val spentNoSingleSnap = WalletSummary(
+            address = seedAddr,
+            clusterRootAddress = seedAddr,
+            liquidBalanceMl = 41_600.0,
+            lockedBalanceMl = 0.0,
+            totalControlledMl = 41_600.0,
+            utxoCrossChecked = true,
+            hasSingleAddressSnapshot = false,
+            unbondingLocks = emptyList(),
+            singleAddressUnbondingLocks = emptyList()
+        )
+        val mergedSpentNoSingle = vm.mergeWalletSummariesMonotonically(prev, spentNoSingleSnap)
+        assertTrue(mergedSpentNoSingle.unbondingLocks.isEmpty())
+        assertTrue(
+            "Spent locks must NOT be resurrected in singleAddressUnbondingLocks when hasSingleAddressSnapshot is false",
+            mergedSpentNoSingle.singleAddressUnbondingLocks.isEmpty()
+        )
+
+        // 1b. Updated unbondingLocks without hasSingleAddressSnapshot must refresh singleAddressUnbondingLocks (not serve stale 3,000 blks)
+        val updatedNoSingleSnap = WalletSummary(
+            address = seedAddr,
+            clusterRootAddress = seedAddr,
+            liquidBalanceMl = 100.0,
+            lockedBalanceMl = 41_500.0,
+            totalControlledMl = 41_600.0,
+            utxoCrossChecked = true,
+            hasSingleAddressSnapshot = false,
+            unbondingLocks = listOf(seedLock.copy(remainingBlocksEstimate = 2_500L), childLock)
+        )
+        val mergedUpdatedNoSingle = vm.mergeWalletSummariesMonotonically(prev, updatedNoSingleSnap)
+        assertEquals(
+            listOf(2_500L),
+            mergedUpdatedNoSingle.singleAddressUnbondingLocks.map { it.remainingBlocksEstimate }
+        )
+
+        // 1c. Partial HD cluster timeout (childAddr times out with txCount=0, locked=0) MUST preserve childLock alongside fresh seedLock
+        val partialTimeoutIncoming = WalletSummary(
+            address = seedAddr,
+            clusterRootAddress = seedAddr,
+            liquidBalanceMl = 100.0,
+            lockedBalanceMl = 1_500.0,
+            totalControlledMl = 1_600.0,
+            utxoCrossChecked = true,
+            hasSingleAddressSnapshot = true,
+            singleAddressLiquidMl = 100.0,
+            singleAddressLockedMl = 1_500.0,
+            derivedAddresses = listOf(
+                HdDerivedAddressInfo(address = seedAddr, roleLabel = "Seed", liquidBalanceMl = 100.0, lockedBalanceMl = 1_500.0, txCount = 4),
+                HdDerivedAddressInfo(address = childAddr, roleLabel = "Derived", liquidBalanceMl = 0.0, lockedBalanceMl = 0.0, txCount = 0)
+            ),
+            unbondingLocks = listOf(seedLock.copy(remainingBlocksEstimate = 2_800L)),
+            singleAddressUnbondingLocks = listOf(seedLock.copy(remainingBlocksEstimate = 2_800L))
+        )
+        val mergedPartialTimeout = vm.mergeWalletSummariesMonotonically(prev, partialTimeoutIncoming)
+        assertEquals(
+            "Timed-out HD member lock must be preserved alongside freshly scanned seed lock",
+            setOf(seedLock.sourceTxId, childLock.sourceTxId),
+            mergedPartialTimeout.unbondingLocks.map { it.sourceTxId }.toSet()
+        )
+        assertEquals(
+            2_800L,
+            mergedPartialTimeout.unbondingLocks.first { it.sourceTxId == seedLock.sourceTxId }.remainingBlocksEstimate
+        )
+
+        // 1d. Empty incoming for same-cluster childAddr must scope singleAddressUnbondingLocks to childAddr and strip POOL_STAKER_LOCK
+        vm.storeAndPersistVerifiedSummary(seedAddr, prev)
+        val emptyChildIncoming = WalletSummary(address = childAddr)
+        val mergedEmptyChild = vm.mergeWalletSummariesMonotonically(prev, emptyChildIncoming)
+        assertFalse(mergedEmptyChild.unbondingLocks.any { it.lockType == MintlayerLockType.POOL_STAKER_LOCK })
+        assertEquals(
+            "Fallback to previous for childAddr must scope singleAddressUnbondingLocks to childAddr",
+            listOf(childLock.sourceTxId),
+            mergedEmptyChild.singleAddressUnbondingLocks.map { it.sourceTxId }
+        )
+
+        // 2. Repeat sync after POOL_STAKER_LOCK was stripped MUST preserve addr1's 40,000 ML active staker lockedAtoms on 503
+        val addr0 = receiveAddr0
+        val addr1 = deterministicMtc(0, 1)
+        val realTx = "f4".repeat(32)
+        val postUpgradeSnap = NonCustodialWalletSnapshot(
+            primaryReceiveAddress = addr0,
+            nextUnusedReceiveAddress = deterministicMtc(0, 2),
+            nextUnusedReceiveIndex = 2,
+            nextUnusedChangeAddress = deterministicMtc(1, 0),
+            nextUnusedChangeIndex = 0,
+            chainTipHeight = 805_000L,
+            spendableMlAtoms = BigInteger("1000000000000"),
+            stakedMlAtoms = BigInteger.ZERO,
+            unbondingLockedMlAtoms = BigInteger("4500000000000000"),
+            dexLockedMlAtoms = BigInteger.ZERO,
+            derivedAddresses = listOf(
+                DerivedHdAddressState(addr0, HdChainType.EXTERNAL, 0, liquidAtoms = BigInteger("1000000000000"), txHistoryIds = listOf("01".repeat(32))),
+                DerivedHdAddressState(addr1, HdChainType.EXTERNAL, 1, lockedAtoms = BigInteger("4500000000000000"), txHistoryIds = listOf(realTx))
+            ),
+            spendableUtxos = emptyList(),
+            delegations = emptyList(),
+            // POOL_STAKER_LOCK already stripped on prior sync/cache load; only 5,000 ML real unbond remains in list
+            unbondingLocks = listOf(
+                WalletUnbondingLockPosition(
+                    sourceTxId = realTx,
+                    outputIndex = 0,
+                    destinationAddress = addr1,
+                    amountAtoms = BigInteger("500000000000000"),
+                    lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+                    lockValue = 7_200L,
+                    remainingBlocksEstimate = 2_000L,
+                    fundingBlockHeight = 799_800L,
+                    originKind = UnbondingLockOriginKind.DELEGATION_UNBOND,
+                    metadataResolved = true
+                )
+            ),
+            dexLockedOrders = emptyList(),
+            tokenHoldings = emptyList(),
+            mergedTransactionIds = listOf(realTx),
+            syncedAtMs = 1_800_000_000_000L,
+            isCompleteGapVerified = true
+        )
+        val indexer503 = object : WalletHdIndexerPort {
+            override suspend fun fetchChainTipHeight(): Long = 805_100L
+            override suspend fun reconcileAddress(address: String): AddressUtxoReconciliationReport = when (address) {
+                addr0 -> AddressUtxoReconciliationReport(
+                    address = addr0,
+                    status = UtxoReconciliationStatus.EXACT_UTXO_AND_SUMMARY_MATCH,
+                    httpStatus = 200,
+                    chainTipHeight = 805_100L,
+                    liquidAtoms = BigInteger("1000000000000"),
+                    transactionHistoryIds = listOf("01".repeat(32))
+                )
+                addr1 -> AddressUtxoReconciliationReport(addr1, UtxoReconciliationStatus.TRANSIENT_INDEXER_ERROR, 503)
+                else -> AddressUtxoReconciliationReport(address, UtxoReconciliationStatus.UNINDEXED_ZERO_ADDRESS, 404)
+            }
+            override suspend fun fetchSpendableUtxos(address: String) = emptyList<MintlayerParsedUtxo>()
+            override suspend fun fetchDelegations(address: String): JSONArray? = null
+            override suspend fun fetchOpenOrders(offset: Int, items: Int): JSONArray = JSONArray()
+            override suspend fun resolveTokenDecimalsAndSymbol(tokenId: String) = Triple("TKN", 8, "")
+            override suspend fun fetchNftMetadata(nftId: String): JSONObject? = null
+        }
+        val engine = WalletHdSyncEngine(cryptoEngine = fakeCryptoEngine, indexer = indexer503, gapLimit = 2)
+        val secondFastSnap = engine.refreshFastPath(ByteArray(33) { 2 }, previousSnapshot = postUpgradeSnap)
+        assertNotNull(secondFastSnap)
+        assertEquals(listOf(realTx), secondFastSnap!!.unbondingLocks.map { it.sourceTxId })
+        assertEquals(
+            "Repeat fast-path 503 sync must preserve 40,000 ML residual active staker lockedAtoms without re-adding POOL_STAKER_LOCK",
+            BigInteger("4500000000000000"),
+            secondFastSnap.unbondingLockedMlAtoms
+        )
+        val secondFullSnap = engine.syncAccount(ByteArray(33) { 2 }, previousSnapshot = postUpgradeSnap)
+        assertEquals(listOf(realTx), secondFullSnap.unbondingLocks.map { it.sourceTxId })
+        assertEquals(
+            "Repeat full-sync 503 must preserve 40,000 ML residual active staker lockedAtoms",
+            BigInteger("4500000000000000"),
+            secondFullSnap.unbondingLockedMlAtoms
+        )
+
+        // 3. Negative remainingBlocksEstimate must be treated as matured, and pending FOR_SECONDS must not fabricate 7,200 blocks
+        val negativeRemLock = seedLock.copy(remainingBlocksEstimate = -3L)
+        assertTrue(negativeRemLock.isMatured())
+        assertEquals("Matured (0 blocks remaining)", negativeRemLock.countdownLabel())
+        assertEquals("Matured", negativeRemLock.formattedEtaShort())
+
+        val pendingForSecLock = WalletUnbondingLockPosition(
+            sourceTxId = "f5".repeat(32),
+            outputIndex = 0,
+            destinationAddress = seedAddr,
+            amountAtoms = BigInteger("10000000000000"),
+            lockType = MintlayerLockType.FOR_SECONDS,
+            lockValue = 3_600L,
+            isPendingMempool = true
+        )
+        assertEquals("Pending confirmation (~1h 0m)", pendingForSecLock.countdownLabel())
+        assertFalse(pendingForSecLock.countdownLabel().contains("7,200"))
+    }
+
+    @Test
+    fun liveComposeVirtualClockTicking_anchorReset_mempoolFallback_andWidgetMaxLines() {
+        val lockTxId = "f6".repeat(32)
+        val poolStakerTx = "f7".repeat(32)
+        val baseLock = WalletUnbondingLockPosition(
+            sourceTxId = lockTxId,
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("25000000000000"),
+            lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 10L, // 20m
+            fundingBlockHeight = 800_000L,
+            originKind = UnbondingLockOriginKind.DELEGATION_UNBOND,
+            originPoolId = poolId1,
+            originDelegationId = delegationId1
+        )
+        val strayPoolStaker = WalletUnbondingLockPosition(
+            sourceTxId = poolStakerTx,
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("4000000000000000"),
+            lockType = MintlayerLockType.POOL_STAKER_LOCK,
+            lockValue = 0L
+        )
+        val negativeMaturedLock = baseLock.copy(
+            sourceTxId = "f8".repeat(32),
+            remainingBlocksEstimate = -2L
+        )
+        val zeroRemMempoolPoolOps = PoolOpsUnbondingDelegationSnapshot(
+            id = "po-mem-zero",
+            kind = "delegation_harvest",
+            status = "UNBONDING_LOCK",
+            poolId = poolId1,
+            poolLabel = "Alpha Pool",
+            delegationId = delegationId1,
+            amountMl = 50.0,
+            totalBlocks = 7_200L,
+            blocksRemaining = 0L,
+            etaSeconds = 0L,
+            pendingMempool = true
+        )
+        val lockState = mutableStateOf(baseLock)
+        val tracked = TrackedWalletEntity(
+            address = receiveAddr0,
+            nickname = "Ticking Wallet",
+            category = "Staker",
+            notes = "",
+            cachedBalance = 250.0
+        )
+
+        composeTestRule.mainClock.autoAdvance = false
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                val activeLock = lockState.value
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    SavedWalletCard(
+                        wallet = tracked,
+                        verifiedSummary = WalletSummary(
+                            address = receiveAddr0,
+                            lockedBalanceMl = 250.0,
+                            totalControlledMl = 250.0,
+                            unbondingLocks = listOf(activeLock, strayPoolStaker)
+                        ),
+                        onInspect = {},
+                        onDelete = {}
+                    )
+                    UnbondingLocksCountdownSection(
+                        unbondingLocks = listOf(activeLock, strayPoolStaker)
+                    )
+                    UnbondingLockCountdownRowCard(lock = negativeMaturedLock)
+                    PoolOpsUnbondingDelegationCard(lock = zeroRemMempoolPoolOps)
+                }
+            }
+        }
+        composeTestRule.mainClock.advanceTimeByFrame()
+        composeTestRule.waitForIdle()
+
+        // Initial render at 10 blocks -> ~20m left; stray POOL_STAKER_LOCK filtered out
+        composeTestRule.onNodeWithText("Next unlock: ~20m left (10 blks)", substring = true, useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+        assertEquals(
+            "UnbondingLocksCountdownSection must defensively filter out POOL_STAKER_LOCK",
+            0,
+            composeTestRule.onAllNodesWithTag("unbonding_lock_countdown_badge_${poolStakerTx}_0")
+                .fetchSemanticsNodes().size
+        )
+        // Negative-remaining lock renders MATURED / READY TO SPEND and NEVER "Matured left"
+        assertEquals(0, composeTestRule.onAllNodesWithText("Matured left", substring = true).fetchSemanticsNodes().size)
+        // Pending mempool PoolOps delegation with 0 blocksRemaining & 0 etaSeconds falls back to totalBlocks (~10d 0h 0m), NOT <1m
+        composeTestRule.onNodeWithText("MEMPOOL • ~10d 0h 0m", substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        // Advance virtual clock by 60s -> live ticker MUST tick countdown down from ~20m to ~19m!
+        composeTestRule.mainClock.advanceTimeBy(60_000L)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Next unlock: ~19m left (10 blks)", substring = true, useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        // Simulate new block arrival (10 -> 9 blocks) -> anchor MUST reset cleanly to 0s elapsed (~18m, NOT ~17m!)
+        composeTestRule.runOnUiThread {
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                lockState.value = baseLock.copy(remainingBlocksEstimate = 9L)
+            }
+        }
+        composeTestRule.mainClock.advanceTimeBy(100L)
+        composeTestRule.waitForIdle()
+        val postBlockTexts = composeTestRule
+            .onNodeWithTag("saved_wallet_unbonding_countdown_$receiveAddr0", useUnmergedTree = true)
+            .fetchSemanticsNode()
+            .children
+            .flatMap { it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() } }
+            .joinToString(" | ") { it.text }
+        assertTrue(
+            "Expected anchor reset to '~18m left (9 blks)', actual badge text was: '$postBlockTexts'",
+            postBlockTexts.contains("Next unlock: ~18m left (9 blks)")
+        )
+
+        // Verify standard-width widget layout allows 2 lines (never clips countdown/blocks) & uses singular "1 blk"
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        AppPrivacyAndLockStore.setHideBalancesEnabled(context, false)
+        AppPrivacyAndLockStore.setAppLockEnabled(context, false)
+        val oneBlkText = MintlayerWidgetCardBuilder.formatWalletUnbondingRowText(
+            unbondingMl = 40_500.0,
+            nextEtaLabel = "~2m left",
+            nextBlocksRemaining = 1L,
+            activeCount = 1,
+            isCompact = false
+        )
+        assertEquals("Unbonding: 40.5K ML • ~2m left (1 blk)", oneBlkText)
+
+        val defaultItems = MintlayerWidgetCardBuilder.buildCardItems(
+            context = context,
+            appWidgetId = 902,
+            snap = MintlayerWidgetSnapshot(
+                walletLiquidMl = 100.0,
+                walletStakedMl = 2_000.0,
+                walletUnbondingMl = 40_500.0,
+                walletUnbondingNextEtaLabel = "~9d 23h 59m left",
+                walletUnbondingNextBlocksRemaining = 7_199L,
+                walletUnbondingActiveCount = 1
+            ),
+            isPoolOpsLayout = false,
+            sizeProfile = WidgetSizeProfile.DEFAULT
+        )
+        val walletCard = defaultItems.first { it.kind == WidgetCardKind.WALLET_STAKING }
+        val inflated = walletCard.remoteViews.apply(context, FrameLayout(context))
+        val unbRow = inflated.findViewById<TextView>(R.id.widget_wallet_unbonding_row)
+        assertEquals(View.VISIBLE, unbRow.visibility)
+        assertEquals("Standard widget unbonding row must allow 2 lines to avoid ellipsizing countdown", 2, unbRow.maxLines)
+    }
+}

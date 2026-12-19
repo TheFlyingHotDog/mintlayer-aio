@@ -1,0 +1,643 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.LockClock
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.model.formatBech32mIdentifier
+import com.example.data.remote.MintlayerLockType
+import com.example.poolops.PoolOpsPoolSnapshot
+import com.example.poolops.PoolOpsUnbondingDelegationSnapshot
+import com.example.ui.theme.BorderSubtle
+import com.example.ui.theme.FieryRed
+import com.example.ui.theme.MintlayerGreen
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.ObsidianBackground
+import com.example.ui.theme.RobotoMonoFontFamily
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.WhaleGold
+import com.example.wallet.UnbondingLockOriginKind
+import com.example.wallet.WalletUnbondingLockPosition
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+fun formatUnbondingEtaDuration(remainingSeconds: Long): String {
+    if (remainingSeconds <= 0L) return "Matured"
+    val days = remainingSeconds / 86_400L
+    val hours = (remainingSeconds % 86_400L) / 3_600L
+    val mins = (remainingSeconds % 3_600L) / 60L
+    return when {
+        days > 0L -> "~${days}d ${hours}h ${mins}m"
+        hours > 0L -> "~${hours}h ${mins}m"
+        mins > 0L -> "~${mins}m"
+        else -> "<1m"
+    }
+}
+
+fun formatEstimatedUnlockDate(
+    remainingSeconds: Long,
+    nowMs: Long = System.currentTimeMillis()
+): String? {
+    if (remainingSeconds <= 0L) return null
+    val targetMs = nowMs + remainingSeconds * 1000L
+    return "Est. ${SimpleDateFormat("MMM dd, HH:mm", Locale.US).format(Date(targetMs))}"
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun UnbondingLocksCountdownSection(
+    unbondingLocks: List<WalletUnbondingLockPosition>,
+    poolNamesById: Map<String, String> = emptyMap(),
+    spotPriceUsd: Double = 0.0,
+    hideBalances: Boolean = false,
+    headerTitle: String? = null,
+    onInspectTxId: ((String) -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val eligibleLocks = remember(unbondingLocks) {
+        unbondingLocks.filter { it.lockType != MintlayerLockType.POOL_STAKER_LOCK }
+    }
+    if (eligibleLocks.isEmpty()) return
+    val hasActive = eligibleLocks.any { !it.isMatured() }
+    val anchorKey = remember(eligibleLocks) {
+        eligibleLocks.joinToString("|") {
+            "${it.sourceTxId}:${it.outputIndex}:${it.lockType.name}:${it.lockValue}:${it.remainingBlocksEstimate}:${it.fundingBlockTimestampSec}:${it.isPendingMempool}"
+        }
+    }
+    val liveNowMs = if (hasActive) {
+        rememberLiveTickerNowMs(intervalMs = 30_000L)
+    } else {
+        remember { System.currentTimeMillis() }
+    }
+    val anchorMs = remember(anchorKey) { liveNowMs }
+    val elapsedSinceAnchorSec = ((liveNowMs - anchorMs) / 1000L).coerceAtLeast(0L)
+    val sortedLocks = eligibleLocks.sortedWith(
+        compareBy<WalletUnbondingLockPosition> { it.isMatured(liveNowMs) }
+            .thenBy { it.isPendingMempool }
+            .thenBy {
+                it.remainingSecondsEstimate(
+                    nowMs = liveNowMs,
+                    elapsedSinceAnchorSec = elapsedSinceAnchorSec
+                ) ?: Long.MAX_VALUE
+            }
+            .thenByDescending { it.amountAtoms }
+    )
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("unbonding_locks_countdown_section"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = headerTitle ?: "UNBONDING • LOCK PERIOD (${sortedLocks.size})",
+            color = WhaleGold,
+            fontFamily = RobotoMonoFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 12.sp
+        )
+        sortedLocks.forEach { lock ->
+            val poolName = lock.originPoolId
+                .takeIf { it.isNotBlank() }
+                ?.let { poolNamesById[it.trim().lowercase(Locale.US)] }
+            UnbondingLockCountdownRowCard(
+                lock = lock,
+                poolName = poolName,
+                spotPriceUsd = spotPriceUsd,
+                hideBalances = hideBalances,
+                nowMs = liveNowMs,
+                elapsedSinceAnchorSec = elapsedSinceAnchorSec,
+                onInspectTxId = onInspectTxId
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun UnbondingLockCountdownRowCard(
+    lock: WalletUnbondingLockPosition,
+    poolName: String? = null,
+    spotPriceUsd: Double = 0.0,
+    hideBalances: Boolean = false,
+    nowMs: Long = System.currentTimeMillis(),
+    elapsedSinceAnchorSec: Long = 0L,
+    onInspectTxId: ((String) -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val bech32mMode = LocalBech32mDisplayMode.current
+    val matured = lock.isMatured(nowMs)
+    val accentColor = when {
+        matured -> MintlayerGreen
+        lock.originKind == UnbondingLockOriginKind.POOL_DECOMMISSION -> FieryRed
+        else -> WhaleGold
+    }
+    val progress = lock.progressFraction(nowMs)
+    val remSec = lock.remainingSecondsEstimate(nowMs = nowMs, elapsedSinceAnchorSec = elapsedSinceAnchorSec)
+    val etaShort = lock.formattedEtaShort(nowMs = nowMs, elapsedSinceAnchorSec = elapsedSinceAnchorSec)
+    val unlockHeight = lock.unlockBlockHeight
+    val unlockDate = lock.estimatedUnlockDateLabel(nowMs = nowMs, elapsedSinceAnchorSec = elapsedSinceAnchorSec)
+    val canTapTx = onInspectTxId != null && lock.sourceTxId.trim().length == 64
+
+    val rowModifier = modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(8.dp))
+        .background(accentColor.copy(alpha = 0.11f))
+        .border(1.dp, accentColor.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+        .let { base ->
+            if (canTapTx) base.clickable { onInspectTxId!!.invoke(lock.sourceTxId) } else base
+        }
+        .padding(horizontal = 10.dp, vertical = 8.dp)
+        .testTag("unbonding_lock_countdown_badge_${lock.sourceTxId}_${lock.outputIndex}")
+
+    Column(
+        modifier = rowModifier,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier.weight(1f).padding(end = 6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(accentColor.copy(alpha = 0.2f))
+                        .border(1.dp, accentColor.copy(alpha = 0.65f), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = if (matured) "MATURED" else lock.originKind.badgeLabel,
+                        color = accentColor,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 10.sp
+                    )
+                }
+                if (!poolName.isNullOrBlank()) {
+                    Text(
+                        text = poolName,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.5.sp,
+                        softWrap = true
+                    )
+                } else if (lock.originDelegationId.isNotBlank()) {
+                    Text(
+                        text = formatBech32mIdentifier(lock.originDelegationId, bech32mMode),
+                        color = NeonCyan,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 10.5.sp
+                    )
+                } else if (lock.originPoolId.isNotBlank()) {
+                    Text(
+                        text = formatBech32mIdentifier(lock.originPoolId, bech32mMode),
+                        color = NeonCyan,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 10.5.sp
+                    )
+                }
+            }
+            Text(
+                text = when {
+                    matured -> "READY TO SPEND"
+                    lock.isPendingMempool -> "MEMPOOL • $etaShort"
+                    remSec != null && remSec > 0L -> "$etaShort left"
+                    else -> etaShort
+                },
+                color = accentColor,
+                fontFamily = RobotoMonoFontFamily,
+                fontWeight = FontWeight.Black,
+                fontSize = 11.5.sp
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f).padding(end = 6.dp)
+            ) {
+                Icon(
+                    imageVector = if (matured) Icons.Default.Verified else Icons.Default.LockClock,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(16.dp)
+                )
+                Column {
+                    val statusSuffix = if (matured) "Matured" else "Unbonding"
+                    Text(
+                        text = if (hideBalances) {
+                            "•••• ML $statusSuffix"
+                        } else {
+                            "${String.format(Locale.US, "%,.4f", lock.amountMl)} ML $statusSuffix"
+                        },
+                        color = TextPrimary,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        text = lock.countdownLabel(nowMs),
+                        color = accentColor,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.5.sp
+                    )
+                }
+            }
+            if (spotPriceUsd > 0.0) {
+                Text(
+                    text = if (hideBalances) "$••••" else "$${String.format(Locale.US, "%,.2f", lock.amountMl * spotPriceUsd)}",
+                    color = TextSecondary,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontSize = 12.sp
+                )
+            }
+        }
+
+        if (progress != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(ObsidianBackground)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress.coerceIn(0.02f, 1f))
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(accentColor)
+                )
+            }
+        }
+
+        val footerLeft = buildString {
+            val total = lock.totalLockBlocks
+            val rem = lock.remainingBlocksEstimate
+            if (total != null && rem != null) {
+                append("${String.format(Locale.US, "%,d", rem)} / ${String.format(Locale.US, "%,d", total)} blks")
+            }
+            if (progress != null) {
+                if (isNotEmpty()) append(" • ")
+                append("${String.format(Locale.US, "%.1f", progress * 100f)}%")
+            }
+        }
+        val footerRight = buildString {
+            if (unlockHeight != null) {
+                append("Unlock #${String.format(Locale.US, "%,d", unlockHeight)}")
+            }
+            if (!unlockDate.isNullOrBlank()) {
+                if (isNotEmpty()) append(" • ")
+                append(unlockDate)
+            }
+        }
+        if (footerLeft.isNotBlank() || footerRight.isNotBlank()) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                if (footerLeft.isNotBlank()) {
+                    Text(
+                        text = footerLeft,
+                        color = TextSecondary,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 10.5.sp
+                    )
+                }
+                if (footerRight.isNotBlank()) {
+                    Text(
+                        text = footerRight,
+                        color = TextMuted,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 10.5.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PoolOpsPoolUnbondingStrip(
+    pool: PoolOpsPoolSnapshot,
+    observedBlockTimeSec: Double = 120.0,
+    nowMs: Long = System.currentTimeMillis(),
+    elapsedSinceAnchorSec: Long = 0L,
+    modifier: Modifier = Modifier
+) {
+    if (!pool.isUnbonding) return
+    val safeBlockSec = if (observedBlockTimeSec.isFinite() && observedBlockTimeSec in 30.0..600.0) {
+        observedBlockTimeSec
+    } else {
+        120.0
+    }
+    val remBlocks = pool.unbondingBlocksRemaining.coerceAtLeast(0L)
+    val totalBlocks = pool.unbondingTotalBlocks.coerceAtLeast(1L)
+    val rawEtaSec = if (pool.unbondingEtaSeconds > 0L) {
+        pool.unbondingEtaSeconds
+    } else {
+        (remBlocks * safeBlockSec).toLong()
+    }
+    val clampedElapsed = elapsedSinceAnchorSec.coerceIn(0L, (safeBlockSec.toLong() - 1L).coerceAtLeast(0L))
+    val etaSec = if (remBlocks == 0L) 0L else (rawEtaSec - clampedElapsed).coerceAtLeast(1L)
+    val progress = pool.unbondingProgressFraction
+    val etaShort = formatUnbondingEtaDuration(etaSec)
+    val unlockDate = formatEstimatedUnlockDate(etaSec, nowMs)
+    val accent = if (remBlocks == 0L) MintlayerGreen else FieryRed
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(7.dp))
+            .background(accent.copy(alpha = 0.11f))
+            .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(7.dp))
+            .padding(8.dp)
+            .testTag("poolops_pool_unbonding_countdown_${pool.poolId}"),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.LockClock,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "POOL UNBONDING COUNTDOWN",
+                    color = accent,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 10.5.sp
+                )
+            }
+            Text(
+                text = if (remBlocks == 0L) "MATURED" else "$etaShort left",
+                color = accent,
+                fontFamily = RobotoMonoFontFamily,
+                fontWeight = FontWeight.Black,
+                fontSize = 11.sp
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(5.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(ObsidianBackground)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(progress.coerceIn(0.02f, 1f))
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(accent)
+            )
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = "${String.format(Locale.US, "%,d", remBlocks)} / ${String.format(Locale.US, "%,d", totalBlocks)} blks (${String.format(Locale.US, "%.1f", progress * 100f)}%)",
+                color = TextSecondary,
+                fontFamily = RobotoMonoFontFamily,
+                fontSize = 10.5.sp
+            )
+            val rightText = buildString {
+                pool.unbondingUnlockHeight?.let { append("Unlock #${String.format(Locale.US, "%,d", it)}") }
+                if (!unlockDate.isNullOrBlank()) {
+                    if (isNotEmpty()) append(" • ")
+                    append(unlockDate)
+                }
+            }
+            if (rightText.isNotBlank()) {
+                Text(
+                    text = rightText,
+                    color = TextMuted,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontSize = 10.5.sp
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PoolOpsUnbondingDelegationCard(
+    lock: PoolOpsUnbondingDelegationSnapshot,
+    hideBalances: Boolean = false,
+    observedBlockTimeSec: Double = 120.0,
+    nowMs: Long = System.currentTimeMillis(),
+    elapsedSinceAnchorSec: Long = 0L,
+    modifier: Modifier = Modifier
+) {
+    val bech32mMode = LocalBech32mDisplayMode.current
+    val safeBlockSec = if (observedBlockTimeSec.isFinite() && observedBlockTimeSec in 30.0..600.0) {
+        observedBlockTimeSec
+    } else {
+        120.0
+    }
+    val matured = lock.isMatured
+    val accent = if (matured) MintlayerGreen else WhaleGold
+    val remBlocks = lock.blocksRemaining.coerceAtLeast(0L)
+    val totalBlocks = lock.totalBlocks.coerceAtLeast(1L)
+    val rawEtaSec = when {
+        matured -> 0L
+        lock.etaSeconds > 0L -> lock.etaSeconds
+        lock.pendingMempool -> ((if (remBlocks > 0L) remBlocks else totalBlocks) * safeBlockSec).toLong()
+        else -> (remBlocks * safeBlockSec).toLong()
+    }
+    val clampedElapsed = if (lock.pendingMempool) {
+        0L
+    } else {
+        elapsedSinceAnchorSec.coerceIn(0L, (safeBlockSec.toLong() - 1L).coerceAtLeast(0L))
+    }
+    val etaSec = if (matured) 0L else (rawEtaSec - clampedElapsed).coerceAtLeast(1L)
+    val progress = lock.progressFraction
+    val etaShort = formatUnbondingEtaDuration(etaSec)
+    val unlockDate = if (lock.pendingMempool) null else formatEstimatedUnlockDate(etaSec, nowMs)
+    val badgeText = when {
+        matured -> "MATURED"
+        lock.kind.equals("delegation_unstake", ignoreCase = true) -> "DELEGATION UNSTAKING"
+        else -> "DELEGATION HARVEST LOCK"
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(ObsidianBackground)
+            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+            .padding(9.dp)
+            .testTag("poolops_delegation_unbonding_countdown_${lock.id}"),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier.weight(1f).padding(end = 6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(accent.copy(alpha = 0.16f))
+                        .border(1.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = badgeText,
+                        color = accent,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 10.sp
+                    )
+                }
+                Text(
+                    text = lock.poolLabel.ifBlank { formatBech32mIdentifier(lock.poolId, bech32mMode) },
+                    color = TextPrimary,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.5.sp
+                )
+            }
+            Text(
+                text = when {
+                    matured -> "SPENDABLE"
+                    lock.pendingMempool -> "MEMPOOL • $etaShort"
+                    else -> "$etaShort left"
+                },
+                color = accent,
+                fontFamily = RobotoMonoFontFamily,
+                fontWeight = FontWeight.Black,
+                fontSize = 11.sp
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (hideBalances) "•••• ML" else "${String.format(Locale.US, "%,.2f", lock.amountMl)} ML",
+                color = TextPrimary,
+                fontFamily = RobotoMonoFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.5.sp
+            )
+            if (lock.delegationId.isNotBlank()) {
+                Text(
+                    text = formatBech32mIdentifier(lock.delegationId, bech32mMode),
+                    color = NeonCyan,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontSize = 10.5.sp
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(5.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(BorderSubtle.copy(alpha = 0.45f))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(progress.coerceIn(0.02f, 1f))
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(accent)
+            )
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = if (lock.pendingMempool) {
+                    "Awaiting block confirmation (${String.format(Locale.US, "%,d", totalBlocks)} blks)"
+                } else {
+                    "${String.format(Locale.US, "%,d", remBlocks)} / ${String.format(Locale.US, "%,d", totalBlocks)} blks (${String.format(Locale.US, "%.1f", progress * 100f)}%)"
+                },
+                color = TextSecondary,
+                fontFamily = RobotoMonoFontFamily,
+                fontSize = 10.5.sp
+            )
+            val rightText = buildString {
+                if (!lock.pendingMempool && lock.unlockHeight != null) {
+                    append("Unlock #${String.format(Locale.US, "%,d", lock.unlockHeight)}")
+                }
+                if (!unlockDate.isNullOrBlank()) {
+                    if (isNotEmpty()) append(" • ")
+                    append(unlockDate)
+                }
+            }
+            if (rightText.isNotBlank()) {
+                Text(
+                    text = rightText,
+                    color = TextMuted,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontSize = 10.5.sp
+                )
+            }
+        }
+    }
+}

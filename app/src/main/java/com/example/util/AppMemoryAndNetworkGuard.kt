@@ -453,6 +453,7 @@ fun compactMintlayerTransactionJson(raw: JSONObject): JSONObject {
                 compactAmountJson(utxoObj.optJSONObject("amount"))?.let { cUtxo.put("amount", it) }
                 utxoObj.optJSONObject("data")?.let { dataObj ->
                     val cData = JSONObject()
+                    putIfNonEmpty(cData, "pool_id", dataObj.optCleanString("pool_id"))
                     putIfNonEmpty(cData, "decommission_key", dataObj.optCleanString("decommission_key"))
                     putIfNonEmpty(cData, "decommission_destination", dataObj.optCleanString("decommission_destination"))
                     compactAmountJson(dataObj.optJSONObject("amount"))?.let { cData.put("amount", it) }
@@ -593,12 +594,14 @@ private fun compactAccountMetaJson(metaObj: JSONObject?, depth: Int = 0): JSONOb
     }
     putIfNonEmpty(cMeta, "command_type", metaObj.optCleanString("command_type"))
     putIfNonEmpty(cMeta, "delegation_id", metaObj.optCleanString("delegation_id"))
+    putIfNonEmpty(cMeta, "pool_id", metaObj.optCleanString("pool_id"))
     putIfNonEmpty(cMeta, "order_id", metaObj.optCleanString("order_id"))
     putIfNonEmpty(cMeta, "destination", metaObj.optCleanString("destination"))
     putIfNonEmpty(cMeta, "authority", metaObj.optCleanString("authority"))
     compactAmountJson(metaObj.optJSONObject("amount"))?.let { cMeta.put("amount", it) }
     compactValueJson(metaObj.optJSONObject("fill"))?.let { cMeta.put("fill", it) }
     compactAccountMetaJson(metaObj.optJSONObject("account"), depth + 1)?.let { cMeta.put("account", it) }
+    compactAccountMetaJson(metaObj.optJSONObject("account_spending"), depth + 1)?.let { cMeta.put("account_spending", it) }
     return if (cMeta.length() > 0) cMeta else null
 }
 
