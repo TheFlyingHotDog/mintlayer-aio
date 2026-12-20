@@ -49,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -113,6 +114,8 @@ fun WalletExplorerScreen(
     val focusedWalletSummary by viewModel.focusedWalletSummary.collectAsState()
     val verifiedSummaries by viewModel.verifiedSummariesFlow.collectAsState()
     val poolLeaderboard by viewModel.stakingPoolLeaderboard.collectAsState()
+    val market by viewModel.marketOverview.collectAsState()
+    val observedBlockTimeSec by viewModel.poolOpsObservedBlockTimeSec.collectAsState()
 
     var showAddDialog by remember { mutableStateOf(false) }
     var typeFilter by remember { mutableStateOf(AddressBookTypeFilter.ALL) }
@@ -340,7 +343,9 @@ fun WalletExplorerScreen(
                                 ).show()
                             },
                             onInspect = openInspection,
-                            onDelete = { pendingDeleteWallet = wallet }
+                            onDelete = { pendingDeleteWallet = wallet },
+                            currentChainHeight = market.latestBlockHeight,
+                            observedBlockTimeSec = observedBlockTimeSec
                         )
                     }
                 }
@@ -394,7 +399,9 @@ fun SavedWalletCard(
     onFocusFlow: () -> Unit = {},
     onToggleAlerts: (Boolean) -> Unit = {},
     onInspect: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    currentChainHeight: Long = 0L,
+    observedBlockTimeSec: Double = 120.0
 ) {
     val bech32mMode = LocalBech32mDisplayMode.current
     val alertsEnabled = wallet.alertOnWithdrawal || wallet.alertOnTrade
@@ -611,24 +618,34 @@ fun SavedWalletCard(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                val summaryUnbondingLocks = remember(verifiedSummary.unbondingLocks) {
+                val rawSummaryUnbondingLocks = remember(verifiedSummary.unbondingLocks) {
                     verifiedSummary.unbondingLocks.filter {
                         it.lockType != com.example.data.remote.MintlayerLockType.POOL_STAKER_LOCK
                     }
                 }
-                if (summaryUnbondingLocks.isNotEmpty()) {
-                    val hasActiveUnbonding = remember(summaryUnbondingLocks) {
-                        summaryUnbondingLocks.any { !it.isMatured() }
+                val summaryUnbondingLocks = remember(rawSummaryUnbondingLocks, currentChainHeight) {
+                    if (currentChainHeight > 0L) {
+                        rawSummaryUnbondingLocks.map { it.withLiveChainHeight(currentChainHeight) }
+                    } else {
+                        rawSummaryUnbondingLocks
                     }
+                }
+                val safeBlockSec = if (observedBlockTimeSec.isFinite() && observedBlockTimeSec in 30.0..600.0) {
+                    observedBlockTimeSec
+                } else {
+                    120.0
+                }
+                if (summaryUnbondingLocks.isNotEmpty()) {
                     val lockAnchorKey = remember(summaryUnbondingLocks) {
                         summaryUnbondingLocks.joinToString("|") {
                             "${it.sourceTxId}:${it.outputIndex}:${it.lockType.name}:${it.lockValue}:${it.remainingBlocksEstimate}:${it.fundingBlockTimestampSec}:${it.isPendingMempool}"
                         }
                     }
-                    val lockNowMs = if (hasActiveUnbonding) {
-                        rememberLiveTickerNowMs(intervalMs = 30_000L)
-                    } else {
-                        remember { System.currentTimeMillis() }
+                    var lockTickerEnabled by remember { mutableStateOf(summaryUnbondingLocks.any { !it.isMatured() }) }
+                    val lockNowMs = rememberLiveTickerNowMs(intervalMs = 30_000L, enabled = lockTickerEnabled)
+                    val hasActiveUnbonding = summaryUnbondingLocks.any { !it.isMatured(lockNowMs) }
+                    if (lockTickerEnabled != hasActiveUnbonding) {
+                        SideEffect { lockTickerEnabled = hasActiveUnbonding }
                     }
                     val lockAnchorMs = remember(lockAnchorKey) { lockNowMs }
                     val lockElapsedSec = ((lockNowMs - lockAnchorMs) / 1000L).coerceAtLeast(0L)
@@ -639,6 +656,7 @@ fun SavedWalletCard(
                                 .thenBy {
                                     it.remainingSecondsEstimate(
                                         nowMs = lockNowMs,
+                                        blockTimeSec = safeBlockSec,
                                         elapsedSinceAnchorSec = lockElapsedSec
                                     ) ?: Long.MAX_VALUE
                                 }
@@ -651,10 +669,12 @@ fun SavedWalletCard(
                         val badgeLabel = if (nextLock != null) {
                             val remSec = nextLock.remainingSecondsEstimate(
                                 nowMs = lockNowMs,
+                                blockTimeSec = safeBlockSec,
                                 elapsedSinceAnchorSec = lockElapsedSec
                             )
                             val etaText = nextLock.formattedEtaShort(
                                 nowMs = lockNowMs,
+                                blockTimeSec = safeBlockSec,
                                 elapsedSinceAnchorSec = lockElapsedSec
                             )
                             val blocksSuffix = nextLock.remainingBlocksEstimate

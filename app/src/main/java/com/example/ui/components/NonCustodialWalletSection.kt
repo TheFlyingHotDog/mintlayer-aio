@@ -157,6 +157,8 @@ fun NonCustodialWalletCard(
     canUpgradeHardwareAuth: Boolean = false,
     poolNamesById: Map<String, String> = emptyMap(),
     onInspectUnbondingTx: ((String) -> Unit)? = null,
+    currentChainHeight: Long = 0L,
+    observedBlockTimeSec: Double = 120.0,
     modifier: Modifier = Modifier
 ) {
     val spacing = currentCardSpacing()
@@ -601,7 +603,9 @@ fun NonCustodialWalletCard(
                             spotPriceUsd = spotPriceUsd,
                             hideBalances = hideBalances,
                             headerTitle = "UNBONDING / UNSTAKING COUNTDOWNS (${walletUnbondingLocks.size})",
-                            onInspectTxId = onInspectUnbondingTx
+                            onInspectTxId = onInspectUnbondingTx,
+                            currentChainHeight = currentChainHeight,
+                            observedBlockTimeSec = observedBlockTimeSec
                         )
                     }
                 }
@@ -1141,6 +1145,7 @@ fun NonCustodialWalletHost(
     val isSyncing by viewModel.isSyncingNonCustodialWallet.collectAsState()
     val statusMsg by viewModel.nonCustodialStatusMessage.collectAsState()
     val market by viewModel.marketOverview.collectAsState()
+    val observedBlockTimeSec by viewModel.poolOpsObservedBlockTimeSec.collectAsState()
     val stakingPools by viewModel.stakingPoolLeaderboard.collectAsState()
     val poolNamesById = remember(stakingPools) {
         stakingPools.associate { it.poolId.trim().lowercase(Locale.US) to it.poolName }
@@ -1236,6 +1241,8 @@ fun NonCustodialWalletHost(
         canUpgradeHardwareAuth = profile?.let { viewModel.canUpgradeActiveAccountToHardwareAuth(it.accountId) } == true,
         poolNamesById = poolNamesById,
         onInspectUnbondingTx = { txId -> viewModel.lookupExplorerEntity(txId) },
+        currentChainHeight = market.latestBlockHeight,
+        observedBlockTimeSec = observedBlockTimeSec,
         accountCount = accounts.size.coerceAtLeast(if (profile != null) 1 else 0),
         onOpenAccountSwitcher = { showAccountSwitcher = true },
         onOpenPortfolioSummary = {

@@ -795,7 +795,7 @@ class OnChainBackgroundAlertWorker(
                         val cleanTxId = fundingTxId.trim()
                         if (cleanTxId.isNotEmpty() && !cleanTxId.startsWith("{")) {
                             val fundingHeight = txHeightCache.getOrPut(cleanTxId.lowercase(java.util.Locale.US)) {
-                                if (fundingLookups >= 6) {
+                                if (fundingLookups >= 64) {
                                     null
                                 } else {
                                     fundingLookups++

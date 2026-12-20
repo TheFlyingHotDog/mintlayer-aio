@@ -479,12 +479,14 @@ fun compactMintlayerTransactionJson(raw: JSONObject): JSONObject {
                 putIfNonEmpty(cIn, "command", inItem.optCleanString("command"))
                 putIfNonEmpty(cIn, "command_type", inItem.optCleanString("command_type"))
                 putIfNonEmpty(cIn, "delegation_id", inItem.optCleanString("delegation_id"))
+                putIfNonEmpty(cIn, "pool_id", inItem.optCleanString("pool_id"))
                 putIfNonEmpty(cIn, "order_id", inItem.optCleanString("order_id"))
                 putIfNonEmpty(cIn, "destination", inItem.optCleanString("destination"))
                 putIfNonEmpty(cIn, "authority", inItem.optCleanString("authority"))
                 compactAmountJson(inItem.optJSONObject("amount"))?.let { cIn.put("amount", it) }
                 compactValueJson(inItem.optJSONObject("fill"))?.let { cIn.put("fill", it) }
                 compactAccountMetaJson(inItem.optJSONObject("account"))?.let { cIn.put("account", it) }
+                compactAccountMetaJson(inItem.optJSONObject("account_spending"))?.let { cIn.put("account_spending", it) }
             }
             compactInputs.put(cIn)
         }
@@ -539,6 +541,7 @@ fun compactMintlayerTransactionJson(raw: JSONObject): JSONObject {
                 val cHtlc = JSONObject()
                 putIfNonEmpty(cHtlc, "spend_key", htlcObj.optCleanString("spend_key"))
                 putIfNonEmpty(cHtlc, "refund_key", htlcObj.optCleanString("refund_key"))
+                compactLockJson(htlcObj.optJSONObject("refund_timelock"))?.let { cHtlc.put("refund_timelock", it) }
                 htlcObj.optJSONObject("secret_hash")?.let { sh ->
                     val cSh = JSONObject()
                     putIfNonEmpty(cSh, "hex", sh.optCleanString("hex"))
@@ -546,6 +549,9 @@ fun compactMintlayerTransactionJson(raw: JSONObject): JSONObject {
                 }
                 if (cHtlc.length() > 0) cOut.put("htlc", cHtlc)
             }
+            compactLockJson(outObj.optJSONObject("lock"))?.let { cOut.put("lock", it) }
+            compactLockJson(outObj.optJSONObject("time_lock"))?.let { cOut.put("time_lock", it) }
+            compactLockJson(outObj.optJSONObject("timelock"))?.let { cOut.put("timelock", it) }
             compactOutputs.put(cOut)
         }
         out.put("outputs", compactOutputs)
@@ -602,7 +608,39 @@ private fun compactAccountMetaJson(metaObj: JSONObject?, depth: Int = 0): JSONOb
     compactValueJson(metaObj.optJSONObject("fill"))?.let { cMeta.put("fill", it) }
     compactAccountMetaJson(metaObj.optJSONObject("account"), depth + 1)?.let { cMeta.put("account", it) }
     compactAccountMetaJson(metaObj.optJSONObject("account_spending"), depth + 1)?.let { cMeta.put("account_spending", it) }
+    compactAccountMetaJson(metaObj.optJSONObject("content"), depth + 1)?.let { cMeta.put("content", it) }
     return if (cMeta.length() > 0) cMeta else null
+}
+
+private fun compactLockJson(lockObj: JSONObject?, depth: Int = 0): JSONObject? {
+    if (lockObj == null || depth > 3) return null
+    val cLock = JSONObject()
+    putIfNonEmpty(cLock, "type", lockObj.optCleanString("type"))
+    val scalarOrNestedKeys = listOf(
+        "content",
+        "count",
+        "block_count",
+        "height",
+        "seconds",
+        "timestamp",
+        "ForBlockCount",
+        "UntilHeight",
+        "ForSeconds",
+        "UntilTime",
+        "for_block_count",
+        "until_height",
+        "for_seconds",
+        "until_time"
+    )
+    for (k in scalarOrNestedKeys) {
+        if (!lockObj.has(k) || lockObj.isNull(k)) continue
+        when (val raw = lockObj.opt(k)) {
+            is Number -> cLock.put(k, raw)
+            is String -> putIfNonEmpty(cLock, k, raw)
+            is JSONObject -> compactLockJson(raw, depth + 1)?.let { cLock.put(k, it) }
+        }
+    }
+    return if (cLock.length() > 0) cLock else null
 }
 
 private val SHORT_UTC_MONTHS = arrayOf(

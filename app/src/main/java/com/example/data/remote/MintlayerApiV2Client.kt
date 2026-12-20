@@ -113,6 +113,7 @@ class MintlayerApiV2Client(
     private val tokenMetadataCache = BoundedLruMap<String, Mls01TokenMetadata>(maxEntries = 256)
     private val resolvedLogoCache = BoundedLruMap<String, String>(maxEntries = 256)
     private val confirmedTxDetailCache = BoundedLruMap<String, String>(maxEntries = 300)
+    private val blockHeightByIdCache = BoundedLruMap<String, Long>(maxEntries = 512)
     // Cap concurrent blocking HTTP calls across parallel HD scans so burst waves stay below Core/Cloudflare 429 limits.
     private val inFlightApiSemaphore = Semaphore(permits = 8)
 
@@ -1362,7 +1363,10 @@ class MintlayerApiV2Client(
 
                 val lockClass = classifyUtxoLock(
                     utxoType = utxoType,
-                    lockObj = utxoObj.optJSONObject("lock") ?: htlcObj?.optJSONObject("refund_timelock"),
+                    lockObj = utxoObj.optJSONObject("lock")
+                        ?: utxoObj.optJSONObject("time_lock")
+                        ?: utxoObj.optJSONObject("timelock")
+                        ?: htlcObj?.optJSONObject("refund_timelock"),
                     defaultLockedHint = defaultLocked
                 )
 
@@ -1428,7 +1432,7 @@ class MintlayerApiV2Client(
         }
     }
 
-    private fun parseOutpoint(outpointObj: JSONObject?, fallbackIndex: Int): MintlayerOutpoint {
+    internal fun parseOutpoint(outpointObj: JSONObject?, fallbackIndex: Int): MintlayerOutpoint {
         if (outpointObj == null) {
             return MintlayerOutpoint(
                 sourceType = "SyntheticPosition",
@@ -1440,12 +1444,48 @@ class MintlayerApiV2Client(
         val index = outpointObj.optInt("index", fallbackIndex)
         val sourceObj = outpointObj.optJSONObject("source_id")
         if (sourceObj != null) {
+            // Externally-tagged {"Transaction": "<64-hex>"} / {"BlockReward": "<64-hex>"}
+            val extTxObj = sourceObj.optJSONObject("Transaction")
+            val extTxStr = if (extTxObj != null) {
+                extTxObj.optCleanString("tx_id")
+                    .ifBlank { extTxObj.optCleanString("id") }
+                    .ifBlank { extTxObj.optCleanString("content") }
+            } else {
+                sourceObj.optCleanString("Transaction").takeIf { !it.startsWith("{") }.orEmpty()
+            }
+            if (extTxStr.isNotBlank()) {
+                return MintlayerOutpoint(
+                    sourceType = "Transaction",
+                    sourceId = extTxStr,
+                    index = index,
+                    hasExplicitOutpoint = true
+                )
+            }
+            val extRewardObj = sourceObj.optJSONObject("BlockReward")
+            val extRewardStr = if (extRewardObj != null) {
+                extRewardObj.optCleanString("block_id")
+                    .ifBlank { extRewardObj.optCleanString("id") }
+                    .ifBlank { extRewardObj.optCleanString("content") }
+            } else {
+                sourceObj.optCleanString("BlockReward").takeIf { !it.startsWith("{") }.orEmpty()
+            }
+            if (extRewardStr.isNotBlank()) {
+                return MintlayerOutpoint(
+                    sourceType = "BlockReward",
+                    sourceId = extRewardStr,
+                    index = index,
+                    hasExplicitOutpoint = true
+                )
+            }
+
             val sType = sourceObj.optCleanString("type", "Transaction").ifBlank { "Transaction" }
             val contentObj = sourceObj.optJSONObject("content")
             val sId = contentObj?.optCleanString("tx_id")
                 ?.ifBlank { contentObj.optCleanString("block_id") }
                 ?.ifBlank { contentObj.optCleanString("id") }
-                ?: sourceObj.optCleanString("tx_id")
+                ?: sourceObj.optCleanString("content").takeIf { !it.startsWith("{") }.orEmpty()
+                    .ifBlank { sourceObj.optCleanString("tx_id") }
+                    .ifBlank { sourceObj.optCleanString("block_id") }
                     .ifBlank { sourceObj.optCleanString("id") }
             if (sId.isNotBlank()) {
                 return MintlayerOutpoint(
@@ -1477,36 +1517,86 @@ class MintlayerApiV2Client(
         }
     }
 
-    private data class LockClassification(
+    internal data class LockClassification(
         val lockType: MintlayerLockType,
         val lockValue: Long?,
         val htlcRefundLockKind: MintlayerLockType = MintlayerLockType.UNSPECIFIED_LOCK
     )
 
-    private fun classifyUtxoLock(
+    private fun extractNonNegativeLongFromLockValue(raw: Any?, depth: Int = 0): Long? {
+        if (raw == null || raw == JSONObject.NULL || depth > 3) return null
+        return when (raw) {
+            is Number -> raw.toLong().takeIf { it >= 0L }
+            is String -> raw.trim().toLongOrNull()?.takeIf { it >= 0L }
+            is JSONObject -> {
+                val keys = listOf("count", "block_count", "height", "seconds", "timestamp", "content")
+                for (k in keys) {
+                    if (raw.has(k) && !raw.isNull(k)) {
+                        val parsed = extractNonNegativeLongFromLockValue(raw.opt(k), depth + 1)
+                        if (parsed != null) return parsed
+                    }
+                }
+                null
+            }
+            else -> null
+        }
+    }
+
+    private fun parseLockObjectKindAndValue(lockObj: JSONObject): Pair<MintlayerLockType, Long?> {
+        val lType = lockObj.optCleanString("type")
+        val contentRaw = if (lockObj.has("content") && !lockObj.isNull("content")) lockObj.opt("content") else null
+        val contentObj = lockObj.optJSONObject("content")
+        val contentNumeric = extractNonNegativeLongFromLockValue(contentRaw)
+
+        if (lType.isNotBlank()) {
+            val mapped = when {
+                lType.equals("ForBlockCount", ignoreCase = true) -> MintlayerLockType.FOR_BLOCK_COUNT
+                lType.equals("ForSeconds", ignoreCase = true) -> MintlayerLockType.FOR_SECONDS
+                lType.equals("UntilHeight", ignoreCase = true) -> MintlayerLockType.UNTIL_HEIGHT
+                lType.equals("UntilTime", ignoreCase = true) -> MintlayerLockType.UNTIL_TIME
+                else -> MintlayerLockType.UNSPECIFIED_LOCK
+            }
+            return mapped to contentNumeric
+        }
+
+        // Externally-tagged forms: {"ForBlockCount": 7200}, {"UntilHeight": ...}, {"UntilTime": ...}, {"ForSeconds": ...}
+        val externalTagged = listOf(
+            "ForBlockCount" to MintlayerLockType.FOR_BLOCK_COUNT,
+            "for_block_count" to MintlayerLockType.FOR_BLOCK_COUNT,
+            "UntilHeight" to MintlayerLockType.UNTIL_HEIGHT,
+            "until_height" to MintlayerLockType.UNTIL_HEIGHT,
+            "UntilTime" to MintlayerLockType.UNTIL_TIME,
+            "until_time" to MintlayerLockType.UNTIL_TIME,
+            "ForSeconds" to MintlayerLockType.FOR_SECONDS,
+            "for_seconds" to MintlayerLockType.FOR_SECONDS
+        )
+        for ((key, kind) in externalTagged) {
+            if (lockObj.has(key) && !lockObj.isNull(key)) {
+                return kind to extractNonNegativeLongFromLockValue(lockObj.opt(key))
+            }
+        }
+
+        // Fallback inference from untyped content object fields
+        val inferredKind = when {
+            contentObj?.has("block_count") == true && !contentObj.isNull("block_count") -> MintlayerLockType.FOR_BLOCK_COUNT
+            contentObj?.has("height") == true && !contentObj.isNull("height") -> MintlayerLockType.UNTIL_HEIGHT
+            contentObj?.has("seconds") == true && !contentObj.isNull("seconds") -> MintlayerLockType.FOR_SECONDS
+            contentObj?.has("timestamp") == true && !contentObj.isNull("timestamp") -> MintlayerLockType.UNTIL_TIME
+            else -> MintlayerLockType.UNSPECIFIED_LOCK
+        }
+        return inferredKind to contentNumeric
+    }
+
+    internal fun classifyUtxoLock(
         utxoType: String,
         lockObj: JSONObject?,
         defaultLockedHint: Boolean
     ): LockClassification {
         if (utxoType.equals("Htlc", ignoreCase = true)) {
-            val lType = lockObj?.optCleanString("type").orEmpty()
-            val contentObj = lockObj?.optJSONObject("content")
-            val htlcLockVal = lockObj?.let { lo ->
-                contentObj?.optLong("count", -1L)?.takeIf { it >= 0L }
-                    ?: contentObj?.optLong("height", -1L)?.takeIf { it >= 0L }
-                    ?: contentObj?.optLong("seconds", -1L)?.takeIf { it >= 0L }
-                    ?: contentObj?.optLong("timestamp", -1L)?.takeIf { it >= 0L }
-                    ?: lo.optLong("content", -1L).takeIf { it >= 0L }
-            }
-            val refundKind = when {
-                lType.equals("ForBlockCount", ignoreCase = true) -> MintlayerLockType.FOR_BLOCK_COUNT
-                lType.equals("UntilHeight", ignoreCase = true) -> MintlayerLockType.UNTIL_HEIGHT
-                lType.equals("ForSeconds", ignoreCase = true) -> MintlayerLockType.FOR_SECONDS
-                lType.equals("UntilTime", ignoreCase = true) -> MintlayerLockType.UNTIL_TIME
-                contentObj?.has("height") == true && !contentObj.isNull("height") -> MintlayerLockType.UNTIL_HEIGHT
-                contentObj?.has("seconds") == true && !contentObj.isNull("seconds") -> MintlayerLockType.FOR_SECONDS
-                contentObj?.has("timestamp") == true && !contentObj.isNull("timestamp") -> MintlayerLockType.UNTIL_TIME
-                else -> MintlayerLockType.UNSPECIFIED_LOCK
+            val (refundKind, htlcLockVal) = if (lockObj != null) {
+                parseLockObjectKindAndValue(lockObj)
+            } else {
+                MintlayerLockType.UNSPECIFIED_LOCK to null
             }
             return LockClassification(
                 lockType = MintlayerLockType.HTLC_CONTRACT,
@@ -1520,24 +1610,17 @@ class MintlayerApiV2Client(
             return LockClassification(MintlayerLockType.POOL_STAKER_LOCK, null)
         }
         if (lockObj != null) {
-            val lType = lockObj.optCleanString("type")
-            val contentObj = lockObj.optJSONObject("content")
-            val numericVal = contentObj?.optLong("count", -1L)?.takeIf { it >= 0L }
-                ?: contentObj?.optLong("seconds", -1L)?.takeIf { it >= 0L }
-                ?: contentObj?.optLong("timestamp", -1L)?.takeIf { it >= 0L }
-                ?: contentObj?.optLong("height", -1L)?.takeIf { it >= 0L }
-                ?: lockObj.optLong("content", -1L).takeIf { it >= 0L }
-            return when {
-                lType.equals("ForBlockCount", ignoreCase = true) ->
-                    LockClassification(MintlayerLockType.FOR_BLOCK_COUNT, numericVal)
-                lType.equals("ForSeconds", ignoreCase = true) ->
-                    LockClassification(MintlayerLockType.FOR_SECONDS, numericVal)
-                lType.equals("UntilHeight", ignoreCase = true) ->
-                    LockClassification(MintlayerLockType.UNTIL_HEIGHT, numericVal)
-                lType.equals("UntilTime", ignoreCase = true) ->
-                    LockClassification(MintlayerLockType.UNTIL_TIME, numericVal)
-                else -> LockClassification(MintlayerLockType.UNSPECIFIED_LOCK, numericVal)
+            val (kind, numericVal) = parseLockObjectKindAndValue(lockObj)
+            val resolvedKind = if (kind == MintlayerLockType.UNSPECIFIED_LOCK &&
+                utxoType.equals("LockThenTransfer", ignoreCase = true) &&
+                lockObj.optCleanString("type").isBlank() &&
+                (lockObj.optJSONObject("content")?.has("count") == true || lockObj.optJSONObject("content")?.has("block_count") == true)
+            ) {
+                MintlayerLockType.FOR_BLOCK_COUNT
+            } else {
+                kind
             }
+            return LockClassification(resolvedKind, numericVal)
         }
         if (utxoType.equals("LockThenTransfer", ignoreCase = true)) {
             return LockClassification(MintlayerLockType.FOR_BLOCK_COUNT, null)
@@ -2161,27 +2244,61 @@ class MintlayerApiV2Client(
         }
     }
 
+    data class FetchedTransactionDetail(
+        val httpStatus: Int,
+        val json: JSONObject?,
+        val fromCache: Boolean
+    )
+
+    /**
+     * Fetches full transaction JSON (`GET /api/v2/transaction/{tx_id}`), reporting whether the payload
+     * came from [confirmedTxDetailCache] (`fromCache = true`) or a fresh network response (`fromCache = false`),
+     * so callers never compute `chainTip - confirmations + 1` from stale cached `confirmations`.
+     */
+    suspend fun fetchTransactionDetailFreshness(txId: String): FetchedTransactionDetail = withContext(Dispatchers.IO) {
+        val clean = txId.trim().lowercase()
+        if (clean.length < 32) return@withContext FetchedTransactionDetail(400, null, fromCache = false)
+        confirmedTxDetailCache[clean]?.let { cachedBody ->
+            runCatching { JSONObject(cachedBody) }.getOrNull()?.let {
+                return@withContext FetchedTransactionDetail(200, it, fromCache = true)
+            }
+        }
+        fetchTransactionDetailUncachedInternal(clean)
+    }
+
+    /**
+     * Fetches full transaction JSON (`GET /api/v2/transaction/{tx_id}`) directly from the network,
+     * bypassing [confirmedTxDetailCache] reads (while refreshing the cache for confirmed txs).
+     */
+    suspend fun fetchTransactionJsonUncached(txId: String): JSONObject? = withContext(Dispatchers.IO) {
+        val clean = txId.trim().lowercase()
+        if (clean.length < 32) return@withContext null
+        fetchTransactionDetailUncachedInternal(clean).json
+    }
+
+    private suspend fun fetchTransactionDetailUncachedInternal(cleanTxId: String): FetchedTransactionDetail {
+        val url = buildApiUrl("transaction", cleanTxId)
+            ?: return FetchedTransactionDetail(400, null, fromCache = false)
+        val payload = executeGetWithRetry(url)
+        if (!payload.isSuccess) return FetchedTransactionDetail(payload.httpStatus, null, fromCache = false)
+        val body = payload.body ?: return FetchedTransactionDetail(payload.httpStatus, null, fromCache = false)
+        val parsed = runCatching { JSONObject(body) }.getOrNull()
+            ?: return FetchedTransactionDetail(payload.httpStatus, null, fromCache = false)
+        val hasBlockId = parsed.optCleanString("block_id").isNotBlank()
+        val hasBlockHeight = parsed.has("block_height") && !parsed.isNull("block_height") && parsed.optLong("block_height", -1L) >= 0L
+        if (hasBlockId || hasBlockHeight) {
+            confirmedTxDetailCache[cleanTxId] = body
+        }
+        return FetchedTransactionDetail(payload.httpStatus, parsed, fromCache = false)
+    }
+
     /**
      * Fetches full transaction JSON (`GET /api/v2/transaction/{tx_id}`) along with its HTTP status
      * so callers can distinguish HTTP `503 CatchupInProgress` / `429` from genuine HTTP `404`.
      */
-    suspend fun fetchTransactionDetailWithStatus(txId: String): Pair<Int, JSONObject?> = withContext(Dispatchers.IO) {
-        val clean = txId.trim().lowercase()
-        if (clean.length < 32) return@withContext 400 to null
-        confirmedTxDetailCache[clean]?.let { cachedBody ->
-            runCatching { JSONObject(cachedBody) }.getOrNull()?.let { return@withContext 200 to it }
-        }
-        val url = buildApiUrl("transaction", clean) ?: return@withContext 400 to null
-        val payload = executeGetWithRetry(url)
-        if (!payload.isSuccess) return@withContext payload.httpStatus to null
-        val body = payload.body ?: return@withContext payload.httpStatus to null
-        val parsed = runCatching { JSONObject(body) }.getOrNull() ?: return@withContext payload.httpStatus to null
-        val hasBlockId = parsed.optCleanString("block_id").isNotBlank()
-        val hasBlockHeight = parsed.has("block_height") && !parsed.isNull("block_height") && parsed.optLong("block_height", -1L) >= 0L
-        if (hasBlockId || hasBlockHeight) {
-            confirmedTxDetailCache[clean] = body
-        }
-        payload.httpStatus to parsed
+    suspend fun fetchTransactionDetailWithStatus(txId: String): Pair<Int, JSONObject?> {
+        val res = fetchTransactionDetailFreshness(txId)
+        return res.httpStatus to res.json
     }
 
     /**
@@ -2362,6 +2479,62 @@ class MintlayerApiV2Client(
     suspend fun fetchBlockIdAtHeight(height: Long): String? =
         fetchBlockIdAtHeightWithStatus(height).second
 
+    private fun parsePositiveLongField(json: JSONObject, key: String): Long? {
+        if (!json.has(key) || json.isNull(key)) return null
+        return when (val raw = json.opt(key)) {
+            is Number -> raw.toLong().takeIf { it > 0L }
+            is String -> raw.trim().toLongOrNull()?.takeIf { it > 0L }
+            else -> null
+        }
+    }
+
+    internal fun parseBlockHeightFromJson(json: JSONObject): Long? {
+        return parsePositiveLongField(json, "height")
+            ?: parsePositiveLongField(json, "block_height")
+            ?: json.optJSONObject("header")?.let { hdr ->
+                parsePositiveLongField(hdr, "height") ?: parsePositiveLongField(hdr, "block_height")
+            }
+    }
+
+    /**
+     * Resolves and caches the immutable block height for a confirmed Mainnet block ID
+     * via `GET /api/v2/block/{block_id}`. Caches only positive heights (`> 0L`).
+     */
+    suspend fun fetchBlockHeightById(blockId: String): Long? = withContext(Dispatchers.IO) {
+        val clean = blockId.trim().lowercase()
+        if (clean.length != 64) return@withContext null
+        blockHeightByIdCache[clean]?.let { return@withContext it }
+        val url = buildApiUrl("block", clean) ?: return@withContext null
+        val payload = executeGetWithRetry(url)
+        if (!payload.isSuccess) return@withContext null
+        val height = runCatching {
+            parseBlockHeightFromJson(JSONObject(payload.body!!))
+        }.getOrNull()
+        if (height != null && height > 0L) {
+            blockHeightByIdCache[clean] = height
+        }
+        height
+    }
+
+    /**
+     * Blocking variant of [fetchBlockHeightById] for synchronous repository scan pipelines.
+     */
+    fun fetchBlockHeightByIdBlocking(blockId: String): Long? {
+        val clean = blockId.trim().lowercase()
+        if (clean.length != 64) return null
+        blockHeightByIdCache[clean]?.let { return it }
+        val url = buildApiUrl("block", clean) ?: return null
+        val payload = executeGetBlocking(url)
+        if (!payload.isSuccess) return null
+        val height = runCatching {
+            parseBlockHeightFromJson(JSONObject(payload.body!!))
+        }.getOrNull()
+        if (height != null && height > 0L) {
+            blockHeightByIdCache[clean] = height
+        }
+        return height
+    }
+
     /**
      * Fetches a full Mainnet block (`GET /api/v2/block/{block_id}`) along with its HTTP status.
      */
@@ -2372,6 +2545,9 @@ class MintlayerApiV2Client(
         val payload = executeGetWithRetry(url)
         if (!payload.isSuccess) return@withContext payload.httpStatus to null
         val json = runCatching { JSONObject(payload.body!!) }.getOrNull()
+        json?.let { parseBlockHeightFromJson(it) }?.takeIf { it > 0L }?.let { h ->
+            blockHeightByIdCache[clean] = h
+        }
         payload.httpStatus to json
     }
 

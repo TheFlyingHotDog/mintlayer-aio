@@ -21,7 +21,11 @@ import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,31 +85,46 @@ fun UnbondingLocksCountdownSection(
     hideBalances: Boolean = false,
     headerTitle: String? = null,
     onInspectTxId: ((String) -> Unit)? = null,
+    currentChainHeight: Long = 0L,
+    observedBlockTimeSec: Double = 120.0,
     modifier: Modifier = Modifier
 ) {
     val eligibleLocks = remember(unbondingLocks) {
         unbondingLocks.filter { it.lockType != MintlayerLockType.POOL_STAKER_LOCK }
     }
     if (eligibleLocks.isEmpty()) return
-    val hasActive = eligibleLocks.any { !it.isMatured() }
-    val anchorKey = remember(eligibleLocks) {
-        eligibleLocks.joinToString("|") {
+    val effectiveLocks = remember(eligibleLocks, currentChainHeight) {
+        if (currentChainHeight > 0L) {
+            eligibleLocks.map { it.withLiveChainHeight(currentChainHeight) }
+        } else {
+            eligibleLocks
+        }
+    }
+    val safeBlockSec = if (observedBlockTimeSec.isFinite() && observedBlockTimeSec in 30.0..600.0) {
+        observedBlockTimeSec
+    } else {
+        120.0
+    }
+    val anchorKey = remember(effectiveLocks) {
+        effectiveLocks.joinToString("|") {
             "${it.sourceTxId}:${it.outputIndex}:${it.lockType.name}:${it.lockValue}:${it.remainingBlocksEstimate}:${it.fundingBlockTimestampSec}:${it.isPendingMempool}"
         }
     }
-    val liveNowMs = if (hasActive) {
-        rememberLiveTickerNowMs(intervalMs = 30_000L)
-    } else {
-        remember { System.currentTimeMillis() }
+    var tickerEnabled by remember { mutableStateOf(effectiveLocks.any { !it.isMatured() }) }
+    val liveNowMs = rememberLiveTickerNowMs(intervalMs = 30_000L, enabled = tickerEnabled)
+    val hasActive = effectiveLocks.any { !it.isMatured(liveNowMs) }
+    if (tickerEnabled != hasActive) {
+        SideEffect { tickerEnabled = hasActive }
     }
     val anchorMs = remember(anchorKey) { liveNowMs }
     val elapsedSinceAnchorSec = ((liveNowMs - anchorMs) / 1000L).coerceAtLeast(0L)
-    val sortedLocks = eligibleLocks.sortedWith(
+    val sortedLocks = effectiveLocks.sortedWith(
         compareBy<WalletUnbondingLockPosition> { it.isMatured(liveNowMs) }
             .thenBy { it.isPendingMempool }
             .thenBy {
                 it.remainingSecondsEstimate(
                     nowMs = liveNowMs,
+                    blockTimeSec = safeBlockSec,
                     elapsedSinceAnchorSec = elapsedSinceAnchorSec
                 ) ?: Long.MAX_VALUE
             }
@@ -136,7 +155,10 @@ fun UnbondingLocksCountdownSection(
                 hideBalances = hideBalances,
                 nowMs = liveNowMs,
                 elapsedSinceAnchorSec = elapsedSinceAnchorSec,
-                onInspectTxId = onInspectTxId
+                onInspectTxId = onInspectTxId,
+                currentChainHeight = currentChainHeight,
+                observedBlockTimeSec = safeBlockSec,
+                anchorMs = anchorMs
             )
         }
     }
@@ -152,21 +174,45 @@ fun UnbondingLockCountdownRowCard(
     nowMs: Long = System.currentTimeMillis(),
     elapsedSinceAnchorSec: Long = 0L,
     onInspectTxId: ((String) -> Unit)? = null,
+    currentChainHeight: Long = 0L,
+    observedBlockTimeSec: Double = 120.0,
+    anchorMs: Long? = null,
     modifier: Modifier = Modifier
 ) {
     val bech32mMode = LocalBech32mDisplayMode.current
-    val matured = lock.isMatured(nowMs)
+    val effectiveLock = remember(lock, currentChainHeight) {
+        if (currentChainHeight > 0L) lock.withLiveChainHeight(currentChainHeight) else lock
+    }
+    val safeBlockSec = if (observedBlockTimeSec.isFinite() && observedBlockTimeSec in 30.0..600.0) {
+        observedBlockTimeSec
+    } else {
+        120.0
+    }
+    val matured = effectiveLock.isMatured(nowMs)
     val accentColor = when {
         matured -> MintlayerGreen
-        lock.originKind == UnbondingLockOriginKind.POOL_DECOMMISSION -> FieryRed
+        effectiveLock.originKind == UnbondingLockOriginKind.POOL_DECOMMISSION -> FieryRed
         else -> WhaleGold
     }
-    val progress = lock.progressFraction(nowMs)
-    val remSec = lock.remainingSecondsEstimate(nowMs = nowMs, elapsedSinceAnchorSec = elapsedSinceAnchorSec)
-    val etaShort = lock.formattedEtaShort(nowMs = nowMs, elapsedSinceAnchorSec = elapsedSinceAnchorSec)
-    val unlockHeight = lock.unlockBlockHeight
-    val unlockDate = lock.estimatedUnlockDateLabel(nowMs = nowMs, elapsedSinceAnchorSec = elapsedSinceAnchorSec)
-    val canTapTx = onInspectTxId != null && lock.sourceTxId.trim().length == 64
+    val progress = effectiveLock.progressFraction(nowMs)
+    val remSec = effectiveLock.remainingSecondsEstimate(
+        nowMs = nowMs,
+        blockTimeSec = safeBlockSec,
+        elapsedSinceAnchorSec = elapsedSinceAnchorSec
+    )
+    val etaShort = effectiveLock.formattedEtaShort(
+        nowMs = nowMs,
+        blockTimeSec = safeBlockSec,
+        elapsedSinceAnchorSec = elapsedSinceAnchorSec
+    )
+    val unlockHeight = effectiveLock.unlockBlockHeight
+    val unlockDate = effectiveLock.estimatedUnlockDateLabel(
+        nowMs = nowMs,
+        blockTimeSec = safeBlockSec,
+        elapsedSinceAnchorSec = elapsedSinceAnchorSec,
+        anchorMs = anchorMs
+    )
+    val canTapTx = onInspectTxId != null && effectiveLock.sourceTxId.trim().length == 64
 
     val rowModifier = modifier
         .fillMaxWidth()
@@ -174,10 +220,10 @@ fun UnbondingLockCountdownRowCard(
         .background(accentColor.copy(alpha = 0.11f))
         .border(1.dp, accentColor.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
         .let { base ->
-            if (canTapTx) base.clickable { onInspectTxId!!.invoke(lock.sourceTxId) } else base
+            if (canTapTx) base.clickable { onInspectTxId!!.invoke(effectiveLock.sourceTxId) } else base
         }
         .padding(horizontal = 10.dp, vertical = 8.dp)
-        .testTag("unbonding_lock_countdown_badge_${lock.sourceTxId}_${lock.outputIndex}")
+        .testTag("unbonding_lock_countdown_badge_${effectiveLock.sourceTxId}_${effectiveLock.outputIndex}")
 
     Column(
         modifier = rowModifier,
@@ -201,7 +247,7 @@ fun UnbondingLockCountdownRowCard(
                         .padding(horizontal = 5.dp, vertical = 1.dp)
                 ) {
                     Text(
-                        text = if (matured) "MATURED" else lock.originKind.badgeLabel,
+                        text = if (matured) "MATURED" else effectiveLock.originKind.badgeLabel,
                         color = accentColor,
                         fontFamily = RobotoMonoFontFamily,
                         fontWeight = FontWeight.Black,
@@ -216,16 +262,16 @@ fun UnbondingLockCountdownRowCard(
                         fontSize = 11.5.sp,
                         softWrap = true
                     )
-                } else if (lock.originDelegationId.isNotBlank()) {
+                } else if (effectiveLock.originDelegationId.isNotBlank()) {
                     Text(
-                        text = formatBech32mIdentifier(lock.originDelegationId, bech32mMode),
+                        text = formatBech32mIdentifier(effectiveLock.originDelegationId, bech32mMode),
                         color = NeonCyan,
                         fontFamily = RobotoMonoFontFamily,
                         fontSize = 10.5.sp
                     )
-                } else if (lock.originPoolId.isNotBlank()) {
+                } else if (effectiveLock.originPoolId.isNotBlank()) {
                     Text(
-                        text = formatBech32mIdentifier(lock.originPoolId, bech32mMode),
+                        text = formatBech32mIdentifier(effectiveLock.originPoolId, bech32mMode),
                         color = NeonCyan,
                         fontFamily = RobotoMonoFontFamily,
                         fontSize = 10.5.sp
@@ -235,7 +281,7 @@ fun UnbondingLockCountdownRowCard(
             Text(
                 text = when {
                     matured -> "READY TO SPEND"
-                    lock.isPendingMempool -> "MEMPOOL • $etaShort"
+                    effectiveLock.isPendingMempool -> "MEMPOOL • $etaShort"
                     remSec != null && remSec > 0L -> "$etaShort left"
                     else -> etaShort
                 },
@@ -268,7 +314,7 @@ fun UnbondingLockCountdownRowCard(
                         text = if (hideBalances) {
                             "•••• ML $statusSuffix"
                         } else {
-                            "${String.format(Locale.US, "%,.4f", lock.amountMl)} ML $statusSuffix"
+                            "${String.format(Locale.US, "%,.4f", effectiveLock.amountMl)} ML $statusSuffix"
                         },
                         color = TextPrimary,
                         fontFamily = RobotoMonoFontFamily,
@@ -276,7 +322,11 @@ fun UnbondingLockCountdownRowCard(
                         fontSize = 13.sp
                     )
                     Text(
-                        text = lock.countdownLabel(nowMs),
+                        text = effectiveLock.countdownLabel(
+                            nowMs = nowMs,
+                            blockTimeSec = safeBlockSec,
+                            elapsedSinceAnchorSec = elapsedSinceAnchorSec
+                        ),
                         color = accentColor,
                         fontFamily = RobotoMonoFontFamily,
                         fontWeight = FontWeight.Bold,
@@ -286,7 +336,7 @@ fun UnbondingLockCountdownRowCard(
             }
             if (spotPriceUsd > 0.0) {
                 Text(
-                    text = if (hideBalances) "$••••" else "$${String.format(Locale.US, "%,.2f", lock.amountMl * spotPriceUsd)}",
+                    text = if (hideBalances) "$••••" else "$${String.format(Locale.US, "%,.2f", effectiveLock.amountMl * spotPriceUsd)}",
                     color = TextSecondary,
                     fontFamily = RobotoMonoFontFamily,
                     fontSize = 12.sp
@@ -313,8 +363,8 @@ fun UnbondingLockCountdownRowCard(
         }
 
         val footerLeft = buildString {
-            val total = lock.totalLockBlocks
-            val rem = lock.remainingBlocksEstimate
+            val total = effectiveLock.totalLockBlocks
+            val rem = effectiveLock.remainingBlocksEstimate
             if (total != null && rem != null) {
                 append("${String.format(Locale.US, "%,d", rem)} / ${String.format(Locale.US, "%,d", total)} blks")
             }
@@ -366,6 +416,7 @@ fun PoolOpsPoolUnbondingStrip(
     observedBlockTimeSec: Double = 120.0,
     nowMs: Long = System.currentTimeMillis(),
     elapsedSinceAnchorSec: Long = 0L,
+    anchorMs: Long? = null,
     modifier: Modifier = Modifier
 ) {
     if (!pool.isUnbonding) return
@@ -385,7 +436,11 @@ fun PoolOpsPoolUnbondingStrip(
     val etaSec = if (remBlocks == 0L) 0L else (rawEtaSec - clampedElapsed).coerceAtLeast(1L)
     val progress = pool.unbondingProgressFraction
     val etaShort = formatUnbondingEtaDuration(etaSec)
-    val unlockDate = formatEstimatedUnlockDate(etaSec, nowMs)
+    val unlockDate = when {
+        remBlocks == 0L -> null
+        anchorMs != null -> formatEstimatedUnlockDate(rawEtaSec, anchorMs)
+        else -> formatEstimatedUnlockDate(etaSec, nowMs)
+    }
     val accent = if (remBlocks == 0L) MintlayerGreen else FieryRed
 
     Column(
@@ -482,6 +537,7 @@ fun PoolOpsUnbondingDelegationCard(
     observedBlockTimeSec: Double = 120.0,
     nowMs: Long = System.currentTimeMillis(),
     elapsedSinceAnchorSec: Long = 0L,
+    anchorMs: Long? = null,
     modifier: Modifier = Modifier
 ) {
     val bech32mMode = LocalBech32mDisplayMode.current
@@ -508,7 +564,11 @@ fun PoolOpsUnbondingDelegationCard(
     val etaSec = if (matured) 0L else (rawEtaSec - clampedElapsed).coerceAtLeast(1L)
     val progress = lock.progressFraction
     val etaShort = formatUnbondingEtaDuration(etaSec)
-    val unlockDate = if (lock.pendingMempool) null else formatEstimatedUnlockDate(etaSec, nowMs)
+    val unlockDate = when {
+        lock.pendingMempool || matured -> null
+        anchorMs != null -> formatEstimatedUnlockDate(rawEtaSec, anchorMs)
+        else -> formatEstimatedUnlockDate(etaSec, nowMs)
+    }
     val badgeText = when {
         matured -> "MATURED"
         lock.kind.equals("delegation_unstake", ignoreCase = true) -> "DELEGATION UNSTAKING"

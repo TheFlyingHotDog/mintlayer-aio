@@ -158,6 +158,7 @@ fun PoolOperatorHubScreen(
     val mainWalletProfile by viewModel.nonCustodialVaultProfile.collectAsStateWithLifecycle()
     val hideBalances by viewModel.hideBalances.collectAsState()
     val market by viewModel.marketOverview.collectAsState()
+    val observedBlockTimeSec by viewModel.poolOpsObservedBlockTimeSec.collectAsState()
     val stakingPools by viewModel.stakingPoolLeaderboard.collectAsState()
     val poolNamesById = remember(stakingPools) {
         stakingPools.associate { it.poolId.trim().lowercase(Locale.US) to it.poolName }
@@ -201,6 +202,8 @@ fun PoolOperatorHubScreen(
                 poolNamesById = poolNamesById,
                 spotPriceUsd = market.price,
                 onInspectUnbondingTx = { txId -> viewModel.lookupExplorerEntity(txId) },
+                currentChainHeight = market.latestBlockHeight,
+                observedBlockTimeSec = observedBlockTimeSec,
                 onSelectAccount = { accountId -> viewModel.selectPoolPayoutsMainAccount(accountId) },
                 onRefresh = { viewModel.syncPoolPayoutsDestinationNow() },
                 onCreateDedicatedAccount = { createMainPayoutsAccountDialog = true },
@@ -232,6 +235,8 @@ fun PoolOperatorHubScreen(
                 poolNamesById = poolNamesById,
                 spotPriceUsd = market.price,
                 onInspectUnbondingTx = { txId -> viewModel.lookupExplorerEntity(txId) },
+                currentChainHeight = market.latestBlockHeight,
+                observedBlockTimeSec = observedBlockTimeSec,
                 onCreateWallet = { createDialogRole = PoolOperatorWalletRole.COLD_DECOMMISSION },
                 onImportWallet = { importDialogRole = PoolOperatorWalletRole.COLD_DECOMMISSION },
                 onRefresh = { viewModel.syncPoolOperatorWallet(PoolOperatorWalletRole.COLD_DECOMMISSION) },
@@ -763,6 +768,8 @@ internal fun StreamlinedPoolPayoutsMainWalletCard(
     poolNamesById: Map<String, String> = emptyMap(),
     spotPriceUsd: Double = 0.0,
     onInspectUnbondingTx: ((String) -> Unit)? = null,
+    currentChainHeight: Long = 0L,
+    observedBlockTimeSec: Double = 120.0,
     onSelectAccount: (String) -> Unit,
     onRefresh: () -> Unit,
     onCreateDedicatedAccount: () -> Unit,
@@ -1191,7 +1198,9 @@ internal fun StreamlinedPoolPayoutsMainWalletCard(
                             spotPriceUsd = spotPriceUsd,
                             hideBalances = hideBalances,
                             headerTitle = "PAYOUT UNBONDING COUNTDOWN (${payoutUnbondingLocks.size})",
-                            onInspectTxId = onInspectUnbondingTx
+                            onInspectTxId = onInspectUnbondingTx,
+                            currentChainHeight = currentChainHeight,
+                            observedBlockTimeSec = observedBlockTimeSec
                         )
                     }
                 }
@@ -1228,7 +1237,9 @@ private fun PoolOperatorRoleWalletCard(
     canUpgradeHardwareAuth: Boolean = false,
     poolNamesById: Map<String, String> = emptyMap(),
     spotPriceUsd: Double = 0.0,
-    onInspectUnbondingTx: ((String) -> Unit)? = null
+    onInspectUnbondingTx: ((String) -> Unit)? = null,
+    currentChainHeight: Long = 0L,
+    observedBlockTimeSec: Double = 120.0
 ) {
     val context = LocalContext.current
     val spacing = currentCardSpacing()
@@ -1637,7 +1648,9 @@ private fun PoolOperatorRoleWalletCard(
                         spotPriceUsd = spotPriceUsd,
                         hideBalances = hideBalances,
                         headerTitle = "UNBONDING MATURITY COUNTDOWN (${locks.size})",
-                        onInspectTxId = onInspectUnbondingTx
+                        onInspectTxId = onInspectUnbondingTx,
+                        currentChainHeight = currentChainHeight,
+                        observedBlockTimeSec = observedBlockTimeSec
                     )
                 }
 

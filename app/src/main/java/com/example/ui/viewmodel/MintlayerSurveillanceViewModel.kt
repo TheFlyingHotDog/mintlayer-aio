@@ -396,6 +396,7 @@ class MintlayerSurveillanceViewModel internal constructor(
 
     // Multi-wallet verified snapshot lock: preserves inspected/searched wallets' HD hierarchy, delegations, and totals with bounded LRU memory
     private val verifiedWalletSummariesByAddress = BoundedLruMap<String, WalletSummary>(320)
+    private val verifiedWalletSummaryPersistedAtMs = BoundedLruMap<String, Long>(320)
     private val snapshotPersistMutex = Mutex()
     private val _verifiedSummariesFlow = MutableStateFlow<Map<String, WalletSummary>>(emptyMap())
     val verifiedSummariesFlow: StateFlow<Map<String, WalletSummary>> = _verifiedSummariesFlow.asStateFlow()
@@ -5700,13 +5701,30 @@ class MintlayerSurveillanceViewModel internal constructor(
         // 4. Background-resolve all saved Watchlist wallets so Watchlist cards and Deep Dive sheets always show live verified totals & delegations
         viewModelScope.launch {
             trackedWallets.collect { savedList ->
+                val nowMs = System.currentTimeMillis()
                 savedList.forEach { entity ->
                     val addr = entity.address.trim()
-                    if (addr.isNotBlank() && !verifiedWalletSummariesByAddress.containsKey(addr.lowercase())) {
-                        awaitPriorityWalletSyncClearIfNeeded()
-                        val fetched = repository.getWalletSummary(addr)
-                        val merged = mergeWalletSummariesMonotonically(findLockedSummaryForAddress(addr), fetched)
-                        storeAndPersistVerifiedSummary(addr, merged)
+                    if (addr.isNotBlank()) {
+                        val lower = addr.lowercase()
+                        val existing = verifiedWalletSummariesByAddress[lower]
+                        val lastSyncedMs = verifiedWalletSummaryPersistedAtMs[lower] ?: 0L
+                        val isStale = existing == null || (nowMs - lastSyncedMs) >= 5L * 60_000L
+                        val hasUnresolvedUnbondingLock = existing?.unbondingLocks?.any { lk ->
+                            !lk.isPendingMempool &&
+                                (lk.lockType == com.example.data.remote.MintlayerLockType.FOR_BLOCK_COUNT ||
+                                    lk.lockType == com.example.data.remote.MintlayerLockType.FOR_SECONDS) &&
+                                lk.fundingBlockHeight == null
+                        } == true
+                        if (isStale || hasUnresolvedUnbondingLock) {
+                            awaitPriorityWalletSyncClearIfNeeded()
+                            val fetched = if (hasUnresolvedUnbondingLock) {
+                                repository.forceRefreshWalletSummary(addr)
+                            } else {
+                                repository.getWalletSummary(addr)
+                            }
+                            val merged = mergeWalletSummariesMonotonically(findLockedSummaryForAddress(addr), fetched)
+                            storeAndPersistVerifiedSummary(addr, merged)
+                        }
                     }
                 }
             }
@@ -5863,14 +5881,15 @@ class MintlayerSurveillanceViewModel internal constructor(
             repository.areAddressesInSameHdCluster(previous.address, boundedIncoming.address)
         if (!sameWalletOrCluster) return boundedIncoming
 
+        val liveTipForMerge = currentStakingTipHeightOrNull() ?: 0L
         if (!incoming.hasMeaningfulVerifiedData()) {
-            val cleanPrevUnb = previous.unbondingLocks.filter {
-                it.lockType != com.example.data.remote.MintlayerLockType.POOL_STAKER_LOCK
-            }
+            val cleanPrevUnb = previous.unbondingLocks
+                .filter { it.lockType != com.example.data.remote.MintlayerLockType.POOL_STAKER_LOCK }
+                .map { if (liveTipForMerge > 0L) it.withLiveChainHeight(liveTipForMerge) else it }
             val cleanPrevSingleUnb = if (previous.address.equals(incoming.address, ignoreCase = true)) {
-                previous.singleAddressUnbondingLocks.filter {
-                    it.lockType != com.example.data.remote.MintlayerLockType.POOL_STAKER_LOCK
-                }
+                previous.singleAddressUnbondingLocks
+                    .filter { it.lockType != com.example.data.remote.MintlayerLockType.POOL_STAKER_LOCK }
+                    .map { if (liveTipForMerge > 0L) it.withLiveChainHeight(liveTipForMerge) else it }
             } else {
                 cleanPrevUnb.filter { it.destinationAddress.equals(incoming.address, ignoreCase = true) }
             }
@@ -5997,6 +6016,9 @@ class MintlayerSurveillanceViewModel internal constructor(
         // 2. Merge derived HD addresses monotonically
         val mergedDerivedMap = linkedMapOf<String, HdDerivedAddressInfo>()
         val timedOutDerivedLowers = hashSetOf<String>()
+        val incomingLockAddrLowers = incoming.unbondingLocks
+            .filter { it.lockType != com.example.data.remote.MintlayerLockType.POOL_STAKER_LOCK }
+            .mapNotNullTo(HashSet()) { it.destinationAddress.trim().lowercase().takeIf { d -> d.isNotBlank() } }
         previous.derivedAddresses.forEach { addrInfo ->
             mergedDerivedMap[addrInfo.address.lowercase()] = addrInfo
         }
@@ -6012,7 +6034,12 @@ class MintlayerSurveillanceViewModel internal constructor(
                     freshAddr.liquidBalanceMl <= 0.0 &&
                     freshAddr.lockedBalanceMl <= 0.0 &&
                     (prevAddr.txCount > 0 || prevAddr.liquidBalanceMl > 0.0 || prevAddr.lockedBalanceMl > 0.0)
-                if (freshNodeLikelyTimedOut && prevAddr.lockedBalanceMl > 0.0) {
+                val freshUtxoFetchFailedForLocked = !freshAddr.utxoVerified &&
+                    freshAddr.lockedBalanceMl > 0.0 &&
+                    aKey !in incomingLockAddrLowers
+                if ((freshNodeLikelyTimedOut || freshUtxoFetchFailedForLocked) &&
+                    (prevAddr.lockedBalanceMl > 0.0 || freshAddr.lockedBalanceMl > 0.0)
+                ) {
                     timedOutDerivedLowers.add(aKey)
                 }
                 val resolvedLiquid = if (freshNodeLikelyTimedOut) prevAddr.liquidBalanceMl else freshAddr.liquidBalanceMl
@@ -6036,7 +6063,10 @@ class MintlayerSurveillanceViewModel internal constructor(
                     } else {
                         prevAddr.discoveryDirection
                     },
-                    discoveryTxHash = freshAddr.discoveryTxHash.ifBlank { prevAddr.discoveryTxHash }
+                    discoveryTxHash = freshAddr.discoveryTxHash.ifBlank { prevAddr.discoveryTxHash },
+                    utxoVerified = freshAddr.utxoVerified || (freshNodeLikelyTimedOut && prevAddr.utxoVerified),
+                    spendableUtxoCount = if (freshNodeLikelyTimedOut) prevAddr.spendableUtxoCount else freshAddr.spendableUtxoCount,
+                    lockedUtxoCount = if (freshNodeLikelyTimedOut) prevAddr.lockedUtxoCount else freshAddr.lockedUtxoCount
                 )
             }
         }
@@ -6131,17 +6161,19 @@ class MintlayerSurveillanceViewModel internal constructor(
             }
         }
         val carriedTimedOutLocks = if (timedOutDerivedLowers.isNotEmpty()) {
-            previous.unbondingLocks.filter {
-                it.lockType != com.example.data.remote.MintlayerLockType.POOL_STAKER_LOCK &&
-                    it.destinationAddress.lowercase() in timedOutDerivedLowers
-            }
+            previous.unbondingLocks
+                .filter {
+                    it.lockType != com.example.data.remote.MintlayerLockType.POOL_STAKER_LOCK &&
+                        it.destinationAddress.lowercase() in timedOutDerivedLowers
+                }
+                .map { if (liveTipForMerge > 0L) it.withLiveChainHeight(liveTipForMerge) else it }
         } else {
             emptyList()
         }
         val baseUnbondingLocks = when {
             incoming.unbondingLocks.isNotEmpty() -> incoming.unbondingLocks
             mergedLockedMl <= 0.0 || incoming.utxoCrossChecked -> emptyList()
-            else -> previous.unbondingLocks
+            else -> previous.unbondingLocks.map { if (liveTipForMerge > 0L) it.withLiveChainHeight(liveTipForMerge) else it }
         }
         val mergedUnbondingLocks = (baseUnbondingLocks + carriedTimedOutLocks)
             .filter { it.lockType != com.example.data.remote.MintlayerLockType.POOL_STAKER_LOCK }
@@ -6155,20 +6187,43 @@ class MintlayerSurveillanceViewModel internal constructor(
                     incoming.unbondingLocks.isNotEmpty() -> mergedUnbondingLocks.filter {
                         it.destinationAddress.equals(incoming.address, ignoreCase = true)
                     }
-                    previous.address.equals(incoming.address, ignoreCase = true) -> previous.singleAddressUnbondingLocks
+                    previous.address.equals(incoming.address, ignoreCase = true) ->
+                        previous.singleAddressUnbondingLocks.map {
+                            if (liveTipForMerge > 0L) it.withLiveChainHeight(liveTipForMerge) else it
+                        }
                     else -> mergedUnbondingLocks.filter {
                         it.destinationAddress.equals(incoming.address, ignoreCase = true)
                     }
                 }
             }
             incoming.singleAddressUnbondingLocks.isNotEmpty() -> incoming.singleAddressUnbondingLocks
+            incoming.address.lowercase() in timedOutDerivedLowers -> mergedUnbondingLocks.filter {
+                it.destinationAddress.equals(incoming.address, ignoreCase = true)
+            }
             incoming.singleAddressLockedMl <= 0.0 || incoming.utxoCrossChecked -> emptyList()
             previous.address.equals(incoming.address, ignoreCase = true) &&
-                previous.singleAddressUnbondingLocks.isNotEmpty() -> previous.singleAddressUnbondingLocks
+                previous.singleAddressUnbondingLocks.isNotEmpty() ->
+                previous.singleAddressUnbondingLocks.map {
+                    if (liveTipForMerge > 0L) it.withLiveChainHeight(liveTipForMerge) else it
+                }
             else -> mergedUnbondingLocks.filter {
                 it.destinationAddress.equals(incoming.address, ignoreCase = true)
             }
         }.filter { it.lockType != com.example.data.remote.MintlayerLockType.POOL_STAKER_LOCK }
+
+        val resolvedLockedUtxoCount = when {
+            mergedLockedMl <= 0.0 -> 0
+            mergedDerivedAddresses.isNotEmpty() && mergedDerivedAddresses.any { it.utxoVerified } ->
+                maxOf(mergedDerivedAddresses.sumOf { it.lockedUtxoCount }, mergedUnbondingLocks.size)
+            incoming.utxoCrossChecked -> maxOf(incoming.lockedUtxoCount, mergedUnbondingLocks.size)
+            else -> maxOf(previous.lockedUtxoCount, incoming.lockedUtxoCount, mergedUnbondingLocks.size)
+        }
+        val resolvedSingleLockedUtxoCount = when {
+            incoming.hasSingleAddressSnapshot && incoming.singleAddressLockedMl <= 0.0 -> 0
+            incoming.hasSingleAddressSnapshot -> maxOf(incoming.singleAddressLockedUtxoCount, mergedSingleAddressUnbondingLocks.size)
+            mergedLockedMl <= 0.0 -> 0
+            else -> maxOf(previous.singleAddressLockedUtxoCount, mergedSingleAddressUnbondingLocks.size)
+        }
 
         return incoming.copy(
             estimatedBalance = mergedTotalControlledMl,
@@ -6191,7 +6246,7 @@ class MintlayerSurveillanceViewModel internal constructor(
             netStakingRewardsMl = mergedNetRewardsMl,
             mls01Tokens = resolvedTokens,
             spendableUtxoCount = maxOf(previous.spendableUtxoCount, incoming.spendableUtxoCount),
-            lockedUtxoCount = maxOf(previous.lockedUtxoCount, incoming.lockedUtxoCount),
+            lockedUtxoCount = resolvedLockedUtxoCount,
             utxoCrossChecked = incoming.utxoCrossChecked || previous.utxoCrossChecked,
             hasSingleAddressSnapshot = incoming.hasSingleAddressSnapshot || previous.hasSingleAddressSnapshot,
             singleAddressLiquidMl = if (incoming.hasSingleAddressSnapshot) incoming.singleAddressLiquidMl else previous.singleAddressLiquidMl,
@@ -6203,7 +6258,7 @@ class MintlayerSurveillanceViewModel internal constructor(
             singleAddressUnstakedMl = if (incoming.hasSingleAddressSnapshot) incoming.singleAddressUnstakedMl else previous.singleAddressUnstakedMl,
             singleAddressTxCount = if (incoming.hasSingleAddressSnapshot) incoming.singleAddressTxCount else previous.singleAddressTxCount,
             singleAddressSpendableUtxoCount = if (incoming.hasSingleAddressSnapshot) incoming.singleAddressSpendableUtxoCount else previous.singleAddressSpendableUtxoCount,
-            singleAddressLockedUtxoCount = if (incoming.hasSingleAddressSnapshot) incoming.singleAddressLockedUtxoCount else previous.singleAddressLockedUtxoCount,
+            singleAddressLockedUtxoCount = resolvedSingleLockedUtxoCount,
             singleAddressDelegations = if (incoming.hasSingleAddressSnapshot) incoming.singleAddressDelegations else previous.singleAddressDelegations,
             singleAddressFlows = (if (incoming.hasSingleAddressSnapshot) incoming.singleAddressFlows else previous.singleAddressFlows).take(160),
             singleAddressTokens = if (incoming.hasSingleAddressSnapshot) incoming.singleAddressTokens else previous.singleAddressTokens,
@@ -6251,6 +6306,7 @@ class MintlayerSurveillanceViewModel internal constructor(
                 raw
             }
         }
+        val storedAtMs = System.currentTimeMillis()
         if (cleanReq.isNotBlank()) {
             verifiedWalletSummariesByAddress[cleanReq.lowercase()] = if (cleanReq.equals(cleanSum, ignoreCase = true)) {
                 cleanSummary
@@ -6262,9 +6318,11 @@ class MintlayerSurveillanceViewModel internal constructor(
                     }
                 )
             }
+            verifiedWalletSummaryPersistedAtMs[cleanReq.lowercase()] = storedAtMs
         }
         if (cleanSum.isNotBlank()) {
             verifiedWalletSummariesByAddress[cleanSum.lowercase()] = cleanSummary
+            verifiedWalletSummaryPersistedAtMs[cleanSum.lowercase()] = storedAtMs
         }
         if (cleanSummary.hasMeaningfulVerifiedData()) {
             cleanSummary.derivedAddresses.forEach { member ->
@@ -6316,6 +6374,7 @@ class MintlayerSurveillanceViewModel internal constructor(
                     )
                 }
                 verifiedWalletSummariesByAddress[mKey] = memberSummary
+                verifiedWalletSummaryPersistedAtMs[mKey] = storedAtMs
             }
             repository.seedVerifiedWalletSummarySnapshot(cleanSummary)
             persistVerifiedWalletSnapshotToPrefs(cleanSummary)
@@ -6659,6 +6718,7 @@ class MintlayerSurveillanceViewModel internal constructor(
                     .putInt("snapshot_schema_version", CURRENT_SNAPSHOT_SCHEMA_VERSION)
                     .commit()
                 verifiedWalletSummariesByAddress.clear()
+                verifiedWalletSummaryPersistedAtMs.clear()
                 _verifiedSummariesFlow.value = HashMap()
                 return
             }
@@ -6968,7 +7028,9 @@ class MintlayerSurveillanceViewModel internal constructor(
                 )
 
                 if (summary.hasMeaningfulVerifiedData()) {
+                    val persistedAtMs = obj.optLong("persistedAtMs", 0L)
                     verifiedWalletSummariesByAddress[address.lowercase()] = summary
+                    verifiedWalletSummaryPersistedAtMs[address.lowercase()] = persistedAtMs
                     derivedAddresses.forEach { member ->
                         if (member.address.equals(address, ignoreCase = true) && hasSingleSnap) {
                             return@forEach
@@ -7008,6 +7070,7 @@ class MintlayerSurveillanceViewModel internal constructor(
                             singleAddressFlows = memberFlows,
                             singleAddressUnbondingLocks = memberUnbondingLocks
                         )
+                        verifiedWalletSummaryPersistedAtMs[member.address.lowercase()] = persistedAtMs
                     }
                     repository.seedVerifiedWalletSummarySnapshot(summary)
                 }
@@ -8623,8 +8686,11 @@ class MintlayerSurveillanceViewModel internal constructor(
         val lower = address.trim().lowercase()
         if (lower.isBlank()) return
         val existing = verifiedWalletSummariesByAddress.remove(lower)
+        verifiedWalletSummaryPersistedAtMs.remove(lower)
         existing?.derivedAddresses?.forEach { member ->
-            verifiedWalletSummariesByAddress.remove(member.address.lowercase())
+            val mKey = member.address.lowercase()
+            verifiedWalletSummariesByAddress.remove(mKey)
+            verifiedWalletSummaryPersistedAtMs.remove(mKey)
         }
         _verifiedSummariesFlow.value = verifiedWalletSummariesByAddress.snapshotHashMap()
         runCatching {
@@ -9293,6 +9359,7 @@ class MintlayerSurveillanceViewModel internal constructor(
             return if (shouldPreservePreviousTotals) {
                 previous.copy(
                     tokenHoldings = mergedTokens,
+                    unbondingLocks = previous.unbondingLocks.map { it.withLiveChainHeight(safeTip) },
                     nextUnusedReceiveIndex = safeReceiveIdx,
                     nextUnusedChangeIndex = safeChangeIdx,
                     nextUnusedReceiveAddress = safeReceiveAddr,
@@ -9307,6 +9374,11 @@ class MintlayerSurveillanceViewModel internal constructor(
                     tokenHoldings = mergedTokens,
                     delegations = if (preservePrevDelegations) previous.delegations else incoming.delegations,
                     stakedMlAtoms = if (preservePrevDelegations) previous.stakedMlAtoms else incoming.stakedMlAtoms,
+                    unbondingLocks = if (safeTip > incoming.chainTipHeight) {
+                        incoming.unbondingLocks.map { it.withLiveChainHeight(safeTip) }
+                    } else {
+                        incoming.unbondingLocks
+                    },
                     nextUnusedReceiveIndex = safeReceiveIdx,
                     nextUnusedChangeIndex = safeChangeIdx,
                     nextUnusedReceiveAddress = safeReceiveAddr,

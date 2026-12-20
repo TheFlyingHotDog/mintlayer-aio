@@ -467,11 +467,15 @@ fun formatTimeAgo(timestamp: Long, nowMs: Long = System.currentTimeMillis()): St
 }
 
 @Composable
-fun rememberLiveTickerNowMs(intervalMs: Long = 5_000L): Long {
+fun rememberLiveTickerNowMs(
+    intervalMs: Long = 5_000L,
+    enabled: Boolean = true
+): Long {
     val baseWallMs = remember { System.currentTimeMillis() }
     var accumulatedDelayMs by remember { mutableLongStateOf(0L) }
     var latestWallMs by remember { mutableLongStateOf(baseWallMs) }
-    LaunchedEffect(intervalMs) {
+    LaunchedEffect(intervalMs, enabled) {
+        if (!enabled) return@LaunchedEffect
         val safeDelay = intervalMs.coerceAtLeast(1_000L)
         while (true) {
             kotlinx.coroutines.delay(safeDelay)

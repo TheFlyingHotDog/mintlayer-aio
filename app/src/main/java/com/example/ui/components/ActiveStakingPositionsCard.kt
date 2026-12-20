@@ -36,9 +36,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import com.example.ui.dialogs.StakingActionBottomSheet
 import com.example.ui.dialogs.TransactionDetailBottomSheet
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
@@ -120,6 +123,8 @@ fun ActiveStakingPositionsCard(
     onToggleHideDelegation: ((String) -> Unit)? = null,
     isSyncingPools: Boolean = false,
     onInspectUnbondingTx: ((String) -> Unit)? = null,
+    currentChainHeight: Long = 0L,
+    observedBlockTimeSec: Double = 120.0,
     modifier: Modifier = Modifier
 ) {
     val spacing = currentCardSpacing()
@@ -177,22 +182,32 @@ fun ActiveStakingPositionsCard(
                 }
             } else {
                 val delegations = snapshot?.delegations.orEmpty()
-                val unbondingLocks = remember(snapshot?.unbondingLocks) {
+                val rawUnbondingLocks = remember(snapshot?.unbondingLocks) {
                     snapshot?.unbondingLocks.orEmpty()
                         .filter { it.lockType != com.example.data.remote.MintlayerLockType.POOL_STAKER_LOCK }
                 }
-                val hasActiveInlineUnbonding = remember(unbondingLocks) {
-                    unbondingLocks.any { !it.isMatured() }
+                val unbondingLocks = remember(rawUnbondingLocks, currentChainHeight) {
+                    if (currentChainHeight > 0L) {
+                        rawUnbondingLocks.map { it.withLiveChainHeight(currentChainHeight) }
+                    } else {
+                        rawUnbondingLocks
+                    }
+                }
+                val safeBlockSec = if (observedBlockTimeSec.isFinite() && observedBlockTimeSec in 30.0..600.0) {
+                    observedBlockTimeSec
+                } else {
+                    120.0
                 }
                 val inlineAnchorKey = remember(unbondingLocks) {
                     unbondingLocks.joinToString("|") {
                         "${it.sourceTxId}:${it.outputIndex}:${it.lockType.name}:${it.lockValue}:${it.remainingBlocksEstimate}:${it.fundingBlockTimestampSec}:${it.isPendingMempool}"
                     }
                 }
-                val inlineLiveNowMs = if (hasActiveInlineUnbonding) {
-                    rememberLiveTickerNowMs(intervalMs = 30_000L)
-                } else {
-                    remember { System.currentTimeMillis() }
+                var inlineTickerEnabled by remember { mutableStateOf(unbondingLocks.any { !it.isMatured() }) }
+                val inlineLiveNowMs = rememberLiveTickerNowMs(intervalMs = 30_000L, enabled = inlineTickerEnabled)
+                val hasActiveInlineUnbonding = unbondingLocks.any { !it.isMatured(inlineLiveNowMs) }
+                if (inlineTickerEnabled != hasActiveInlineUnbonding) {
+                    SideEffect { inlineTickerEnabled = hasActiveInlineUnbonding }
                 }
                 val inlineAnchorMs = remember(inlineAnchorKey) { inlineLiveNowMs }
                 val inlineElapsedSinceAnchorSec = ((inlineLiveNowMs - inlineAnchorMs) / 1000L).coerceAtLeast(0L)
@@ -660,6 +675,7 @@ fun ActiveStakingPositionsCard(
                                                 .thenBy {
                                                     it.remainingSecondsEstimate(
                                                         nowMs = inlineLiveNowMs,
+                                                        blockTimeSec = safeBlockSec,
                                                         elapsedSinceAnchorSec = inlineElapsedSinceAnchorSec
                                                     ) ?: Long.MAX_VALUE
                                                 }
@@ -670,10 +686,12 @@ fun ActiveStakingPositionsCard(
                                         val totalMatchingMl = matchingUnbondingLocks.sumOf { it.amountMl }
                                         val remSec = nextUnlock.remainingSecondsEstimate(
                                             nowMs = inlineLiveNowMs,
+                                            blockTimeSec = safeBlockSec,
                                             elapsedSinceAnchorSec = inlineElapsedSinceAnchorSec
                                         )
                                         val etaText = nextUnlock.formattedEtaShort(
                                             nowMs = inlineLiveNowMs,
+                                            blockTimeSec = safeBlockSec,
                                             elapsedSinceAnchorSec = inlineElapsedSinceAnchorSec
                                         )
                                         val blocksSuffix = nextUnlock.remainingBlocksEstimate
@@ -774,7 +792,9 @@ fun ActiveStakingPositionsCard(
                         poolNamesById = poolNamesById,
                         spotPriceUsd = spotPriceUsd,
                         hideBalances = hideBalances,
-                        onInspectTxId = onInspectUnbondingTx
+                        onInspectTxId = onInspectUnbondingTx,
+                        currentChainHeight = currentChainHeight,
+                        observedBlockTimeSec = safeBlockSec
                     )
                 }
             }
@@ -797,6 +817,7 @@ fun ActiveStakingPositionsHost(
     val snapshot by viewModel.nonCustodialSnapshot.collectAsState()
     val btcSnapshot by viewModel.bitcoinSnapshot.collectAsState()
     val market by viewModel.marketOverview.collectAsState()
+    val observedBlockTimeSec by viewModel.poolOpsObservedBlockTimeSec.collectAsState()
     val activeSheetRequest by viewModel.activeStakingSheetRequest.collectAsState()
     val inspectedTx by viewModel.inspectedTxDetail.collectAsState()
     val hideBalances by viewModel.hideBalances.collectAsState()
@@ -836,6 +857,8 @@ fun ActiveStakingPositionsHost(
         onInspectUnbondingTx = { txId ->
             viewModel.lookupExplorerEntity(txId)
         },
+        currentChainHeight = market.latestBlockHeight,
+        observedBlockTimeSec = observedBlockTimeSec,
         modifier = modifier
     )
 

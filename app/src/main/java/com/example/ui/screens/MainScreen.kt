@@ -153,6 +153,7 @@ fun MainScreen(
     val isLoadingPoolDelegators by viewModel.isLoadingPoolDelegators.collectAsState()
     val isSyncingFocusedWallet by viewModel.isSyncingFocusedWallet.collectAsState()
     val market by viewModel.marketOverview.collectAsState()
+    val observedBlockTimeSec by viewModel.poolOpsObservedBlockTimeSec.collectAsState()
     val globalSearchQuery by viewModel.globalSearchQuery.collectAsState()
     val notificationPrefs by viewModel.notificationPreferences.collectAsState()
     val delegationFilterConfig by viewModel.delegationFilterConfig.collectAsState()
@@ -460,7 +461,9 @@ fun MainScreen(
                         walletScopeMode = walletScopeMode,
                         onSelectScopeMode = { viewModel.setWalletScopeMode(it) },
                         poolNamesById = leaderboardPoolNamesById,
-                        onInspectUnbondingTx = { txId -> viewModel.lookupExplorerEntity(txId) }
+                        onInspectUnbondingTx = { txId -> viewModel.lookupExplorerEntity(txId) },
+                        currentChainHeight = market.latestBlockHeight,
+                        observedBlockTimeSec = observedBlockTimeSec
                     )
                 }
 

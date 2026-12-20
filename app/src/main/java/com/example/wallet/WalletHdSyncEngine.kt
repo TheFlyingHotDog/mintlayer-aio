@@ -96,6 +96,13 @@ data class WalletUnbondingLockPosition(
             else -> null
         }
 
+    fun withLiveChainHeight(chainTipHeight: Long): WalletUnbondingLockPosition {
+        if (chainTipHeight <= 0L || isPendingMempool) return this
+        val targetUnlockHeight = unlockBlockHeight ?: return this
+        val liveRem = (targetUnlockHeight - chainTipHeight).coerceAtLeast(0L)
+        return if (remainingBlocksEstimate == liveRem) this else copy(remainingBlocksEstimate = liveRem)
+    }
+
     fun isMatured(nowMs: Long = System.currentTimeMillis()): Boolean {
         if (isPendingMempool) return false
         return when (lockType) {
@@ -193,18 +200,35 @@ data class WalletUnbondingLockPosition(
     fun estimatedUnlockDateLabel(
         nowMs: Long = System.currentTimeMillis(),
         blockTimeSec: Double = 120.0,
-        elapsedSinceAnchorSec: Long = 0L
+        elapsedSinceAnchorSec: Long = 0L,
+        anchorMs: Long? = null
     ): String? {
         if (isMatured(nowMs) || isPendingMempool) return null
-        val remSec = remainingSecondsEstimate(nowMs, blockTimeSec, elapsedSinceAnchorSec)
-            ?.takeIf { it > 0L } ?: return null
-        val targetMs = nowMs + remSec * 1000L
+        val safeBlockSec = if (blockTimeSec.isFinite() && blockTimeSec in 30.0..600.0) blockTimeSec else 120.0
+        val targetMs = if (anchorMs != null &&
+            (lockType == MintlayerLockType.FOR_BLOCK_COUNT || lockType == MintlayerLockType.UNTIL_HEIGHT)
+        ) {
+            val blocks = when (lockType) {
+                MintlayerLockType.FOR_BLOCK_COUNT -> remainingBlocksEstimate ?: lockValue.takeIf { it > 0L } ?: 7_200L
+                MintlayerLockType.UNTIL_HEIGHT -> remainingBlocksEstimate ?: return null
+                else -> return null
+            }
+            val safeBlocks = blocks.coerceAtLeast(0L)
+            if (safeBlocks == 0L) return null
+            val rawRemSec = (safeBlocks * safeBlockSec).toLong()
+            anchorMs + rawRemSec * 1000L
+        } else {
+            val remSec = remainingSecondsEstimate(nowMs, safeBlockSec, elapsedSinceAnchorSec)
+                ?.takeIf { it > 0L } ?: return null
+            nowMs + remSec * 1000L
+        }
         return "Est. ${java.text.SimpleDateFormat("MMM dd, HH:mm", java.util.Locale.US).format(java.util.Date(targetMs))}"
     }
 
     fun countdownLabel(
         nowMs: Long = System.currentTimeMillis(),
-        blockTimeSec: Double = 120.0
+        blockTimeSec: Double = 120.0,
+        elapsedSinceAnchorSec: Long = 0L
     ): String {
         val safeBlockSec = if (blockTimeSec.isFinite() && blockTimeSec in 30.0..600.0) blockTimeSec else 120.0
         val blocks = remainingBlocksEstimate ?: when (lockType) {
@@ -221,15 +245,14 @@ data class WalletUnbondingLockPosition(
         }
         return when {
             blocks != null && blocks > 0L -> {
-                val totalSeconds = (blocks * safeBlockSec).toLong()
+                val clampedIntraBlock = elapsedSinceAnchorSec.coerceIn(0L, (safeBlockSec.toLong() - 1L).coerceAtLeast(0L))
+                val totalSeconds = ((blocks * safeBlockSec).toLong() - clampedIntraBlock).coerceAtLeast(1L)
                 val hours = totalSeconds / 3600.0
                 val eta = when {
                     hours >= 24.0 -> "~${String.format(java.util.Locale.US, "%.1f", hours / 24.0)}d"
                     hours >= 1.0 -> "~${String.format(java.util.Locale.US, "%.1f", hours)}h"
-                    else -> {
-                        val mins = (totalSeconds / 60L).coerceAtLeast(1L)
-                        "~${mins}m"
-                    }
+                    totalSeconds >= 60L -> "~${totalSeconds / 60L}m"
+                    else -> "<1m"
                 }
                 val blockUnit = if (blocks == 1L) "block" else "blocks"
                 "~${String.format(java.util.Locale.US, "%,d", blocks)} $blockUnit ($eta)"
@@ -406,6 +429,9 @@ interface WalletHdIndexerPort {
     suspend fun resolveTokenDecimalsAndSymbol(tokenId: String): Triple<String, Int, String> // symbol, decimals, iconUrl
     suspend fun fetchNftMetadata(nftId: String): JSONObject?
     suspend fun fetchTransactionDetailJson(txId: String): JSONObject? = null
+    suspend fun fetchTransactionDetailWithFreshness(txId: String): Pair<JSONObject?, Boolean> =
+        fetchTransactionDetailJson(txId) to false
+    suspend fun fetchBlockHeightById(blockId: String): Long? = null
 }
 
 class ApiV2WalletHdIndexerPort(
@@ -439,6 +465,12 @@ class ApiV2WalletHdIndexerPort(
         apiClient.fetchNftMetadataJson(nftId)
     override suspend fun fetchTransactionDetailJson(txId: String): JSONObject? =
         apiClient.fetchTransactionDetailJson(txId)
+    override suspend fun fetchTransactionDetailWithFreshness(txId: String): Pair<JSONObject?, Boolean> {
+        val res = apiClient.fetchTransactionDetailFreshness(txId)
+        return res.json to res.fromCache
+    }
+    override suspend fun fetchBlockHeightById(blockId: String): Long? =
+        apiClient.fetchBlockHeightById(blockId)
 }
 
 data class FastPathSyncResult(
@@ -489,19 +521,47 @@ class WalletHdSyncEngine(
         val primaryAddr0 = cryptoEngine.deriveReceivingAddress(accountPubKeyBlob, 0)
         addSpec(HdChainType.EXTERNAL, 0, primaryAddr0)
 
-        // 2. Include all currently funded, locked, or token-holding addresses (capped at top 24)
+        // 2a. Always include ALL addresses with locked coins or active unbondingLocks (NEVER capped by take(24))
+        val lockedOwnerLowers = HashSet<String>().apply {
+            previousSnapshot.unbondingLocks.forEach {
+                val destLower = it.destinationAddress.trim().lowercase()
+                if (destLower.isNotBlank()) add(destLower)
+            }
+        }
+        val delegationSpendLowers = HashSet<String>().apply {
+            previousSnapshot.delegations.forEach { dlg ->
+                val spend = dlg.spendDestination.trim().lowercase()
+                if (spend.isNotBlank()) add(spend)
+                val disc = dlg.discoveredAtAddress.trim().lowercase()
+                if (disc.isNotBlank()) add(disc)
+            }
+        }
         val utxoOwnerLowers = HashSet<String>().apply {
             previousSnapshot.spendableUtxos.forEach { add(it.ownerAddress.lowercase()) }
-            previousSnapshot.unbondingLocks.forEach { add(it.destinationAddress.lowercase()) }
+            addAll(lockedOwnerLowers)
             previousSnapshot.htlcPositions.forEach {
                 add(it.spendAddress.lowercase())
                 add(it.refundAddress.lowercase())
             }
         }
+        previousSnapshot.derivedAddresses
+            .filter {
+                it.lockedAtoms > BigInteger.ZERO ||
+                    it.address.lowercase() in lockedOwnerLowers
+            }
+            .sortedByDescending { it.lockedAtoms }
+            .forEach { addSpec(it.chainType, it.index, it.address) }
+
+        // 2b. Always include ALL delegation spendDestinations matched against derived addresses
+        //     so newly unstaked LockThenTransfer outputs landing on 0-balance spendDestinations appear immediately
+        previousSnapshot.derivedAddresses
+            .filter { it.address.lowercase() in delegationSpendLowers }
+            .forEach { addSpec(it.chainType, it.index, it.address) }
+
+        // 2c. Include top 24 liquid / token / HTLC funded addresses
         val fundedCandidates = previousSnapshot.derivedAddresses
             .filter {
                 it.liquidAtoms > BigInteger.ZERO ||
-                    it.lockedAtoms > BigInteger.ZERO ||
                     it.address.lowercase() in utxoOwnerLowers
             }
             .sortedByDescending { it.liquidAtoms + it.lockedAtoms }
@@ -650,13 +710,23 @@ class WalletHdSyncEngine(
         val extTopResult = allAddrResults.firstOrNull {
             it.first.first == HdChainType.EXTERNAL && it.first.second == extFrontierEnd - 1
         }
-        if (extTopResult != null && (extTopResult.second.transactionHistoryIds.isNotEmpty() || extTopResult.second.liquidAtoms > BigInteger.ZERO)) {
+        if (extTopResult != null && (
+                extTopResult.second.transactionHistoryIds.isNotEmpty() ||
+                    extTopResult.second.liquidAtoms > BigInteger.ZERO ||
+                    extTopResult.second.lockedAtoms > BigInteger.ZERO
+            )
+        ) {
             probeAdditionalFrontier(HdChainType.EXTERNAL, extFrontierEnd)
         }
         val chgTopResult = allAddrResults.firstOrNull {
             it.first.first == HdChainType.CHANGE && it.first.second == chgFrontierEnd - 1
         }
-        if (chgTopResult != null && (chgTopResult.second.transactionHistoryIds.isNotEmpty() || chgTopResult.second.liquidAtoms > BigInteger.ZERO)) {
+        if (chgTopResult != null && (
+                chgTopResult.second.transactionHistoryIds.isNotEmpty() ||
+                    chgTopResult.second.liquidAtoms > BigInteger.ZERO ||
+                    chgTopResult.second.lockedAtoms > BigInteger.ZERO
+            )
+        ) {
             probeAdditionalFrontier(HdChainType.CHANGE, chgFrontierEnd)
         }
 
@@ -768,9 +838,11 @@ class WalletHdSyncEngine(
                 if (prevLk.fundingBlockHeight != null) {
                     txHeightCache[prevKey] = prevLk.fundingBlockHeight
                 }
-                if (prevLk.metadataResolved ||
-                    prevLk.originKind != UnbondingLockOriginKind.MATURITY_LOCK ||
-                    prevLk.fundingBlockTimestampSec != null
+                val prevNeedsHeight = prevLk.lockType == MintlayerLockType.FOR_BLOCK_COUNT ||
+                    prevLk.lockType == MintlayerLockType.FOR_SECONDS
+                if (!prevLk.isPendingMempool &&
+                    prevLk.metadataResolved &&
+                    (!prevNeedsHeight || prevLk.fundingBlockHeight != null)
                 ) {
                     txFundingMetaCache[prevKey] = TxFundingMetadata(
                         blockHeight = prevLk.fundingBlockHeight,
@@ -811,16 +883,27 @@ class WalletHdSyncEngine(
                     txHeightCache = txHeightCache,
                     txFundingMetaCache = txFundingMetaCache
                 )
+                val prevNeedsHeight = prevLk.lockType == MintlayerLockType.FOR_BLOCK_COUNT ||
+                    prevLk.lockType == MintlayerLockType.FOR_SECONDS
+                val effFundingHeight = resolved.fundingBlockHeight ?: prevLk.fundingBlockHeight
+                val effMetaResolved = (resolved.metadataResolved || prevLk.metadataResolved) &&
+                    (!prevNeedsHeight || effFundingHeight != null)
+                val effPendingMempool = when {
+                    effFundingHeight != null || resolved.isConfirmedBlockIdKnown -> false
+                    resolved.isPendingMempool -> true
+                    resolved.metadataResolved -> false
+                    else -> prevLk.isPendingMempool
+                }
                 unbondingLocks.add(
                     prevLk.copy(
                         remainingBlocksEstimate = resolved.remainingBlocks ?: prevLk.remainingBlocksEstimate,
-                        fundingBlockHeight = resolved.fundingBlockHeight ?: prevLk.fundingBlockHeight,
+                        fundingBlockHeight = effFundingHeight,
                         fundingBlockTimestampSec = resolved.fundingBlockTimestampSec ?: prevLk.fundingBlockTimestampSec,
                         originKind = if (resolved.originKind != UnbondingLockOriginKind.MATURITY_LOCK) resolved.originKind else prevLk.originKind,
                         originPoolId = resolved.originPoolId.ifBlank { prevLk.originPoolId },
                         originDelegationId = resolved.originDelegationId.ifBlank { prevLk.originDelegationId },
-                        isPendingMempool = if (resolved.fundingBlockHeight != null) false else prevLk.isPendingMempool,
-                        metadataResolved = resolved.metadataResolved || prevLk.metadataResolved
+                        isPendingMempool = effPendingMempool,
+                        metadataResolved = effMetaResolved
                     )
                 )
             }
@@ -951,6 +1034,7 @@ class WalletHdSyncEngine(
                                     originKind = resolved.originKind,
                                     originPoolId = resolved.originPoolId,
                                     originDelegationId = resolved.originDelegationId,
+                                    isPendingMempool = resolved.isPendingMempool,
                                     metadataResolved = resolved.metadataResolved
                                 )
                             )
@@ -1300,9 +1384,11 @@ class WalletHdSyncEngine(
                 if (prevLk.fundingBlockHeight != null) {
                     txHeightCache[prevKey] = prevLk.fundingBlockHeight
                 }
-                if (prevLk.metadataResolved ||
-                    prevLk.originKind != UnbondingLockOriginKind.MATURITY_LOCK ||
-                    prevLk.fundingBlockTimestampSec != null
+                val prevNeedsHeight = prevLk.lockType == MintlayerLockType.FOR_BLOCK_COUNT ||
+                    prevLk.lockType == MintlayerLockType.FOR_SECONDS
+                if (!prevLk.isPendingMempool &&
+                    prevLk.metadataResolved &&
+                    (!prevNeedsHeight || prevLk.fundingBlockHeight != null)
                 ) {
                     txFundingMetaCache[prevKey] = TxFundingMetadata(
                         blockHeight = prevLk.fundingBlockHeight,
@@ -1348,16 +1434,27 @@ class WalletHdSyncEngine(
                         txHeightCache = txHeightCache,
                         txFundingMetaCache = txFundingMetaCache
                     )
+                    val prevNeedsHeight = prevLk.lockType == MintlayerLockType.FOR_BLOCK_COUNT ||
+                        prevLk.lockType == MintlayerLockType.FOR_SECONDS
+                    val effFundingHeight = resolved.fundingBlockHeight ?: prevLk.fundingBlockHeight
+                    val effMetaResolved = (resolved.metadataResolved || prevLk.metadataResolved) &&
+                        (!prevNeedsHeight || effFundingHeight != null)
+                    val effPendingMempool = when {
+                        effFundingHeight != null || resolved.isConfirmedBlockIdKnown -> false
+                        resolved.isPendingMempool -> true
+                        resolved.metadataResolved -> false
+                        else -> prevLk.isPendingMempool
+                    }
                     unbondingLocks.add(
                         prevLk.copy(
                             remainingBlocksEstimate = resolved.remainingBlocks ?: prevLk.remainingBlocksEstimate,
-                            fundingBlockHeight = resolved.fundingBlockHeight ?: prevLk.fundingBlockHeight,
+                            fundingBlockHeight = effFundingHeight,
                             fundingBlockTimestampSec = resolved.fundingBlockTimestampSec ?: prevLk.fundingBlockTimestampSec,
                             originKind = if (resolved.originKind != UnbondingLockOriginKind.MATURITY_LOCK) resolved.originKind else prevLk.originKind,
                             originPoolId = resolved.originPoolId.ifBlank { prevLk.originPoolId },
                             originDelegationId = resolved.originDelegationId.ifBlank { prevLk.originDelegationId },
-                            isPendingMempool = if (resolved.fundingBlockHeight != null) false else prevLk.isPendingMempool,
-                            metadataResolved = resolved.metadataResolved || prevLk.metadataResolved
+                            isPendingMempool = effPendingMempool,
+                            metadataResolved = effMetaResolved
                         )
                     )
                     unbondingLockedMlAtoms += prevLk.amountAtoms
@@ -1497,6 +1594,7 @@ class WalletHdSyncEngine(
                                     originKind = resolved.originKind,
                                     originPoolId = resolved.originPoolId,
                                     originDelegationId = resolved.originDelegationId,
+                                    isPendingMempool = resolved.isPendingMempool,
                                     metadataResolved = resolved.metadataResolved
                                 )
                             )
@@ -2211,7 +2309,9 @@ class WalletHdSyncEngine(
         val blockTimestampSec: Long? = null,
         val originKind: UnbondingLockOriginKind = UnbondingLockOriginKind.MATURITY_LOCK,
         val originPoolId: String = "",
-        val originDelegationId: String = ""
+        val originDelegationId: String = "",
+        val blockId: String = "",
+        val confirmations: Long? = null
     )
 
     private data class ResolvedUnbondingDetails(
@@ -2221,11 +2321,14 @@ class WalletHdSyncEngine(
         val originKind: UnbondingLockOriginKind = UnbondingLockOriginKind.MATURITY_LOCK,
         val originPoolId: String = "",
         val originDelegationId: String = "",
+        val isPendingMempool: Boolean = false,
+        val isConfirmedBlockIdKnown: Boolean = false,
         val metadataResolved: Boolean = false
     )
 
     private suspend fun resolveTxFundingMetaCached(
         sourceTxId: String,
+        chainTip: Long,
         txHeightCache: MutableMap<String, Long?>,
         txFundingMetaCache: MutableMap<String, TxFundingMetadata?>
     ): TxFundingMetadata? {
@@ -2235,8 +2338,26 @@ class WalletHdSyncEngine(
             return txFundingMetaCache[txKey]
         }
         val fetchedMeta = try {
-            val txJson = indexer.fetchTransactionDetailJson(txKey)
-            if (txJson != null) extractTxFundingMetadata(txJson) else null
+            val (txJson, fromCache) = indexer.fetchTransactionDetailWithFreshness(txKey)
+            if (txJson != null) {
+                var extracted = extractTxFundingMetadata(txJson)
+                if (extracted.blockHeight == null && extracted.blockId.isNotBlank()) {
+                    val resolvedHeight = indexer.fetchBlockHeightById(extracted.blockId)
+                        ?: if (!fromCache &&
+                            extracted.confirmations != null &&
+                            extracted.confirmations > 0L &&
+                            chainTip > 0L
+                        ) {
+                            (chainTip - extracted.confirmations + 1L).coerceAtLeast(0L)
+                        } else {
+                            null
+                        }
+                    if (resolvedHeight != null) {
+                        extracted = extracted.copy(blockHeight = resolvedHeight)
+                    }
+                }
+                extracted
+            } else null
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
@@ -2253,6 +2374,7 @@ class WalletHdSyncEngine(
 
     private suspend fun resolveTxBlockHeightCached(
         sourceTxId: String,
+        chainTip: Long,
         txHeightCache: MutableMap<String, Long?>
     ): Long? {
         val txKey = sourceTxId.trim().lowercase()
@@ -2261,9 +2383,23 @@ class WalletHdSyncEngine(
             return txHeightCache[txKey]
         }
         val fetchedHeight = try {
-            val txJson = indexer.fetchTransactionDetailJson(txKey)
-            if (txJson != null && txJson.has("block_height") && !txJson.isNull("block_height")) {
-                txJson.optLong("block_height", -1L).takeIf { it >= 0L }
+            val (txJson, fromCache) = indexer.fetchTransactionDetailWithFreshness(txKey)
+            if (txJson != null) {
+                val meta = extractTxFundingMetadata(txJson)
+                meta.blockHeight ?: if (meta.blockId.isNotBlank()) {
+                    indexer.fetchBlockHeightById(meta.blockId)
+                        ?: if (!fromCache &&
+                            meta.confirmations != null &&
+                            meta.confirmations > 0L &&
+                            chainTip > 0L
+                        ) {
+                            (chainTip - meta.confirmations + 1L).coerceAtLeast(0L)
+                        } else {
+                            null
+                        }
+                } else {
+                    null
+                }
             } else null
         } catch (ce: CancellationException) {
             throw ce
@@ -2283,14 +2419,21 @@ class WalletHdSyncEngine(
         txFundingMetaCache: MutableMap<String, TxFundingMetadata?>
     ): ResolvedUnbondingDetails {
         val meta = if (sourceTxId.isNotBlank()) {
-            resolveTxFundingMetaCached(sourceTxId, txHeightCache, txFundingMetaCache)
+            resolveTxFundingMetaCached(sourceTxId, chainTip, txHeightCache, txFundingMetaCache)
         } else null
         val originKind = meta?.originKind ?: UnbondingLockOriginKind.MATURITY_LOCK
         val originPoolId = meta?.originPoolId.orEmpty()
         val originDelegationId = meta?.originDelegationId.orEmpty()
         val fundingHeight = meta?.blockHeight
         val fundingTs = meta?.blockTimestampSec
-        val metaResolved = meta != null
+        val needsFundingHeight = lockType == MintlayerLockType.FOR_BLOCK_COUNT ||
+            lockType == MintlayerLockType.FOR_SECONDS
+        val metaResolved = meta != null && (!needsFundingHeight || fundingHeight != null)
+        val isPendingMempool = meta != null &&
+            fundingHeight == null &&
+            meta.blockId.isBlank() &&
+            (meta.confirmations ?: 0L) <= 0L
+        val isConfirmedBlockIdKnown = meta != null && meta.blockId.isNotBlank()
 
         return when (lockType) {
             MintlayerLockType.UNTIL_HEIGHT -> {
@@ -2305,6 +2448,8 @@ class WalletHdSyncEngine(
                     originKind = originKind,
                     originPoolId = originPoolId,
                     originDelegationId = originDelegationId,
+                    isPendingMempool = isPendingMempool,
+                    isConfirmedBlockIdKnown = isConfirmedBlockIdKnown,
                     metadataResolved = metaResolved
                 )
             }
@@ -2322,6 +2467,8 @@ class WalletHdSyncEngine(
                     originKind = originKind,
                     originPoolId = originPoolId,
                     originDelegationId = originDelegationId,
+                    isPendingMempool = isPendingMempool,
+                    isConfirmedBlockIdKnown = isConfirmedBlockIdKnown,
                     metadataResolved = metaResolved
                 )
             }
@@ -2333,6 +2480,8 @@ class WalletHdSyncEngine(
                     originKind = originKind,
                     originPoolId = originPoolId,
                     originDelegationId = originDelegationId,
+                    isPendingMempool = isPendingMempool,
+                    isConfirmedBlockIdKnown = isConfirmedBlockIdKnown,
                     metadataResolved = metaResolved
                 )
             }
@@ -2343,6 +2492,8 @@ class WalletHdSyncEngine(
                 originKind = originKind,
                 originPoolId = originPoolId,
                 originDelegationId = originDelegationId,
+                isPendingMempool = isPendingMempool,
+                isConfirmedBlockIdKnown = isConfirmedBlockIdKnown,
                 metadataResolved = metaResolved
             )
         }
@@ -2385,7 +2536,7 @@ class WalletHdSyncEngine(
                 rem to null
             }
             SpendableLockEncodingKind.FOR_BLOCK_COUNT -> {
-                val fundingHeight = resolveTxBlockHeightCached(sourceTxId, txHeightCache)
+                val fundingHeight = resolveTxBlockHeightCached(sourceTxId, chainTip, txHeightCache)
                 val rem = computeRemainingBlocksFromKnownHeight(
                     lockKind = lockKind,
                     lockValue = lockValue,
@@ -2533,18 +2684,33 @@ class WalletHdSyncEngine(
         const val DEFAULT_GAP_LIMIT = 20
         const val DEFAULT_MAX_INDICES_PER_BRANCH = 2_000
 
+        private fun parseNonNegativeLongField(obj: JSONObject?, key: String): Long? {
+            if (obj == null || !obj.has(key) || obj.isNull(key)) return null
+            return when (val raw = obj.opt(key)) {
+                is Number -> raw.toLong().takeIf { it >= 0L }
+                is String -> raw.trim().toLongOrNull()?.takeIf { it >= 0L }
+                else -> null
+            }
+        }
+
         internal fun extractTxFundingMetadata(txJson: JSONObject): TxFundingMetadata {
-            val blockHeight = if (txJson.has("block_height") && !txJson.isNull("block_height")) {
-                txJson.optLong("block_height", -1L).takeIf { it >= 0L }
-            } else null
+            val blockObj = txJson.optJSONObject("block")
+            val blockHeight = parseNonNegativeLongField(txJson, "block_height")
+                ?: parseNonNegativeLongField(blockObj, "height")
+                ?: parseNonNegativeLongField(blockObj, "block_height")
+            val blockId = txJson.optCleanString("block_id")
+                .ifBlank { blockObj?.optCleanString("id").orEmpty() }
+            val confirmations = MintlayerApiV2Client.parseOptionalConfirmationsLong(txJson)
 
             val rawTs = when {
                 txJson.optJSONObject("timestamp") != null ->
-                    txJson.optJSONObject("timestamp")!!.optLong("timestamp", -1L)
-                txJson.has("timestamp") && !txJson.isNull("timestamp") -> txJson.optLong("timestamp", -1L)
+                    parseNonNegativeLongField(txJson.optJSONObject("timestamp"), "timestamp") ?: -1L
+                txJson.has("timestamp") && !txJson.isNull("timestamp") ->
+                    parseNonNegativeLongField(txJson, "timestamp") ?: -1L
                 txJson.optJSONObject("block_timestamp") != null ->
-                    txJson.optJSONObject("block_timestamp")!!.optLong("timestamp", -1L)
-                txJson.has("block_timestamp") && !txJson.isNull("block_timestamp") -> txJson.optLong("block_timestamp", -1L)
+                    parseNonNegativeLongField(txJson.optJSONObject("block_timestamp"), "timestamp") ?: -1L
+                txJson.has("block_timestamp") && !txJson.isNull("block_timestamp") ->
+                    parseNonNegativeLongField(txJson, "block_timestamp") ?: -1L
                 else -> -1L
             }
             val blockTimestampSec = when {
@@ -2567,18 +2733,26 @@ class WalletHdSyncEngine(
                         ?: inputObj.optJSONObject("account_spending")
                         ?: item.optJSONObject("account")
                         ?: item.optJSONObject("account_spending")
+                    val accountContentObj = accountObj?.optJSONObject("content")
+                        ?: inputObj.optJSONObject("content")
                     val effectiveAccount = accountObj ?: inputObj
                     val accountType = effectiveAccount.optCleanString("account_type")
                         .ifBlank { effectiveAccount.optCleanString("type") }
+                        .ifBlank { accountContentObj?.optCleanString("account_type").orEmpty() }
+                        .ifBlank { accountContentObj?.optCleanString("type").orEmpty() }
                         .ifBlank { inputObj.optCleanString("account_type") }
                         .ifBlank { item.optCleanString("account_type") }
                     val inputType = inputObj.optCleanString("input_type")
                         .ifBlank { inputObj.optCleanString("type") }
                         .ifBlank { item.optCleanString("input_type") }
                     val utxoType = utxoObj?.optCleanString("type").orEmpty()
-                    val candidateDelegId = effectiveAccount.optCleanString("delegation_id")
-                        .ifBlank { inputObj.optCleanString("delegation_id") }
-                        .ifBlank { item.optCleanString("delegation_id") }
+                    val candidateDelegId = accountContentObj?.optCleanString("delegation_id")
+                        ?.ifBlank { effectiveAccount.optCleanString("delegation_id") }
+                        ?.ifBlank { inputObj.optCleanString("delegation_id") }
+                        ?.ifBlank { item.optCleanString("delegation_id") }
+                        ?: effectiveAccount.optCleanString("delegation_id")
+                            .ifBlank { inputObj.optCleanString("delegation_id") }
+                            .ifBlank { item.optCleanString("delegation_id") }
 
                     if (utxoType.equals("CreateStakePool", ignoreCase = true) ||
                         utxoType.equals("ProduceBlockFromStake", ignoreCase = true) ||
@@ -2587,6 +2761,7 @@ class WalletHdSyncEngine(
                         originKind = UnbondingLockOriginKind.POOL_DECOMMISSION
                         val pid = utxoObj?.optCleanString("pool_id").orEmpty()
                             .ifBlank { utxoObj?.optJSONObject("data")?.optCleanString("pool_id").orEmpty() }
+                            .ifBlank { accountContentObj?.optCleanString("pool_id").orEmpty() }
                             .ifBlank { inputObj.optCleanString("pool_id") }
                             .ifBlank { item.optCleanString("pool_id") }
                         if (pid.startsWith("mpool1", ignoreCase = true) && originPoolId.isBlank()) {
@@ -2606,7 +2781,8 @@ class WalletHdSyncEngine(
                         ) {
                             originDelegationId = candidateDelegId
                         }
-                        val pid = effectiveAccount.optCleanString("pool_id")
+                        val pid = accountContentObj?.optCleanString("pool_id").orEmpty()
+                            .ifBlank { effectiveAccount.optCleanString("pool_id") }
                             .ifBlank { inputObj.optCleanString("pool_id") }
                             .ifBlank { item.optCleanString("pool_id") }
                         if (pid.startsWith("mpool1", ignoreCase = true) && originPoolId.isBlank()) {
@@ -2621,7 +2797,9 @@ class WalletHdSyncEngine(
                 blockTimestampSec = blockTimestampSec,
                 originKind = originKind,
                 originPoolId = originPoolId,
-                originDelegationId = originDelegationId
+                originDelegationId = originDelegationId,
+                blockId = blockId,
+                confirmations = confirmations
             )
         }
     }

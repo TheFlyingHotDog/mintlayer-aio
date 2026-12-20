@@ -71,13 +71,39 @@ class WalletTransactionHistoryEngine(
         val decodedRecords = ArrayList<TransactionDetailRecord>(targetIds.size)
         for ((txId, json) in fetchedPairs) {
             if (json != null) {
+                val hasDirectHeight = json.has("block_height") && !json.isNull("block_height") &&
+                    (json.optString("block_height", "").trim().toLongOrNull() ?: json.optLong("block_height", -1L)) >= 0L
+                val txBlockId = json.optCleanString("block_id")
+                    .ifBlank { json.optJSONObject("block")?.optCleanString("id").orEmpty() }
+                val hasLockOutput = run {
+                    val outs = json.optJSONArray("outputs")
+                    var found = false
+                    if (outs != null) {
+                        for (oi in 0 until outs.length()) {
+                            val o = outs.optJSONObject(oi) ?: continue
+                            if (o.optCleanString("type").equals("LockThenTransfer", ignoreCase = true) ||
+                                o.optJSONObject("lock") != null
+                            ) {
+                                found = true
+                                break
+                            }
+                        }
+                    }
+                    found
+                }
+                val resolvedHeight = if (!hasDirectHeight && hasLockOutput && txBlockId.length == 64) {
+                    runCatching { client.fetchBlockHeightById(txBlockId) }.getOrNull()
+                } else {
+                    null
+                }
                 decodedRecords.add(
                     decodeTransactionJson(
                         txId = txId,
                         json = json,
                         ownAddressToPathMap = ownMap,
                         chainTipHeight = snapshot.chainTipHeight,
-                        tokenHoldingsById = enrichedTokenMetaMap
+                        tokenHoldingsById = enrichedTokenMetaMap,
+                        resolvedBlockHeight = resolvedHeight
                     )
                 )
             } else {
@@ -107,12 +133,24 @@ class WalletTransactionHistoryEngine(
         } else {
             tokenHoldingsById
         }
+        val directHeight = json.optString("block_height", "").trim().toLongOrNull()?.takeIf { it >= 0L }
+            ?: json.optLong("block_height", -1L).takeIf { it >= 0L }
+            ?: json.optJSONObject("block")?.optLong("height", -1L)?.takeIf { it >= 0L }
+        val blockIdForHeight = json.optCleanString("block_id")
+            .ifBlank { json.optJSONObject("block")?.optCleanString("id").orEmpty() }
+        val resolvedBlockHeight = directHeight
+            ?: if (client != null && blockIdForHeight.length == 64) {
+                runCatching { client.fetchBlockHeightById(blockIdForHeight) }.getOrNull()
+            } else {
+                null
+            }
         decodeTransactionJson(
             txId = txId,
             json = json,
             ownAddressToPathMap = ownAddressToPathMap,
             chainTipHeight = chainTipHeight,
-            tokenHoldingsById = enriched
+            tokenHoldingsById = enriched,
+            resolvedBlockHeight = resolvedBlockHeight
         )
     }
 
@@ -228,16 +266,34 @@ class WalletTransactionHistoryEngine(
             json: JSONObject,
             ownAddressToPathMap: Map<String, String> = emptyMap(),
             chainTipHeight: Long = 0L,
-            tokenHoldingsById: Map<String, WalletAssetHolding> = emptyMap()
+            tokenHoldingsById: Map<String, WalletAssetHolding> = emptyMap(),
+            resolvedBlockHeight: Long? = null
         ): TransactionDetailRecord {
             val cleanTxId = json.optString("id", txId).ifBlank { txId }.trim().lowercase()
-            val blockId = json.optString("block_id", "").trim().takeIf { it.isNotBlank() && it != "null" }
-            val blockHeight = when {
+            val blockObj = json.optJSONObject("block")
+            val blockId = json.optCleanString("block_id")
+                .ifBlank { blockObj?.optCleanString("id").orEmpty() }
+                .takeIf { it.isNotBlank() }
+            val directBlockHeight = when {
                 json.has("block_height") && !json.isNull("block_height") ->
-                    json.optLong("block_height", -1L).takeIf { it >= 0L }
+                    json.optString("block_height", "").trim().toLongOrNull()?.takeIf { it >= 0L }
+                        ?: json.optLong("block_height", -1L).takeIf { it >= 0L }
+                blockObj != null && blockObj.has("height") && !blockObj.isNull("height") ->
+                    blockObj.optString("height", "").trim().toLongOrNull()?.takeIf { it >= 0L }
+                        ?: blockObj.optLong("height", -1L).takeIf { it >= 0L }
                 else -> null
             }
-            val rawTs = json.optJSONObject("timestamp")?.optLong("timestamp", 0L)
+            val apiConfirmations = MintlayerApiV2Client.parseConfirmationsLong(json)
+            val blockHeight = resolvedBlockHeight?.takeIf { it >= 0L }
+                ?: directBlockHeight
+                ?: if (!blockId.isNullOrBlank() && apiConfirmations > 0L && chainTipHeight > 0L) {
+                    (chainTipHeight - apiConfirmations + 1L).coerceAtLeast(0L)
+                } else {
+                    null
+                }
+            val rawTs = json.optJSONObject("timestamp")?.let { tsObj ->
+                tsObj.optString("timestamp", "").trim().toLongOrNull() ?: tsObj.optLong("timestamp", 0L)
+            } ?: json.optString("timestamp", "").trim().toLongOrNull()
                 ?: json.optLong("timestamp", 0L)
             val timestampMs = when {
                 rawTs > 1_000_000_000_000L -> rawTs
@@ -246,7 +302,6 @@ class WalletTransactionHistoryEngine(
             }
             val isConfirmed = blockHeight != null || !blockId.isNullOrBlank()
             val status = if (isConfirmed) WalletTxConfirmationStatus.CONFIRMED else WalletTxConfirmationStatus.MEMPOOL
-            val apiConfirmations = MintlayerApiV2Client.parseConfirmationsLong(json)
             val confirmations = when {
                 blockHeight != null && chainTipHeight >= blockHeight ->
                     (chainTipHeight - blockHeight + 1L).coerceAtLeast(1L)
@@ -355,6 +410,14 @@ class WalletTransactionHistoryEngine(
                 }
 
                 val effectiveAccountObj = accountObj ?: inputObj
+                val accountContentObj = effectiveAccountObj.optJSONObject("content")
+                val effectiveAccountType = effectiveAccountObj.optCleanString("account_type")
+                    .ifBlank { effectiveAccountObj.optCleanString("type") }
+                    .ifBlank { accountContentObj?.optCleanString("account_type").orEmpty() }
+                    .ifBlank { accountContentObj?.optCleanString("type").orEmpty() }
+                val candidateAccountDelegId = accountContentObj?.optCleanString("delegation_id")
+                    ?.ifBlank { effectiveAccountObj.optCleanString("delegation_id") }
+                    ?: effectiveAccountObj.optCleanString("delegation_id")
                 val effectiveCommand = effectiveAccountObj.optString("command", "")
                     .ifBlank { inputObj.optString("command", "") }
                     .ifBlank { effectiveAccountObj.optString("type", "") }
@@ -362,12 +425,15 @@ class WalletTransactionHistoryEngine(
                 val commandContentObj = effectiveAccountObj.optJSONObject("command") ?: effectiveAccountObj
                 when {
                     (inputType.contains("Account", ignoreCase = true) || accountObj != null) &&
-                        (effectiveAccountObj.optString("account_type", "").contains("Delegation", ignoreCase = true) ||
-                            effectiveAccountObj.has("delegation_id")) -> {
+                        (effectiveAccountType.contains("Delegation", ignoreCase = true) ||
+                            candidateAccountDelegId.isNotBlank()) -> {
                         hasWithdrawDelegation = true
-                        inputDlgId = effectiveAccountObj.optString("delegation_id", "").trim()
+                        inputDlgId = candidateAccountDelegId
                         if (inputDlgId.isNotBlank()) stakingDelegationId = inputDlgId
-                        val amt = parseAtoms(effectiveAccountObj.optJSONObject("amount"), effectiveAccountObj.opt("amount"))
+                        val amtObj = accountContentObj?.optJSONObject("amount")
+                            ?: effectiveAccountObj.optJSONObject("amount")
+                        val rawAmt = accountContentObj?.opt("amount") ?: effectiveAccountObj.opt("amount")
+                        val amt = parseAtoms(amtObj, rawAmt)
                         if (amt > BigInteger.ZERO) coinAtoms = amt
                     }
                     inputType.contains("FillOrder", ignoreCase = true) ||
@@ -473,23 +539,18 @@ class WalletTransactionHistoryEngine(
                 val dlgId = outObj.optString("delegation_id", "").trim().takeIf { it.isNotBlank() }
                 val ordId = outObj.optString("order_id", "").trim().takeIf { it.isNotBlank() }
                 val lockObj = outObj.optJSONObject("lock")
+                    ?: outObj.optJSONObject("time_lock")
+                    ?: outObj.optJSONObject("timelock")
                 val lockSummary = extractLockSummary(lockObj)
                 if (lockObj != null) {
-                    val lType = lockObj.optString("type", "").trim()
-                    val contentObj = lockObj.optJSONObject("content")
-                    val lVal = contentObj?.optLong("count", -1L)?.takeIf { it > 0L }
-                        ?: contentObj?.optLong("height", -1L)?.takeIf { it > 0L }
-                        ?: contentObj?.optLong("seconds", -1L)?.takeIf { it > 0L }
-                        ?: contentObj?.optLong("timestamp", -1L)?.takeIf { it > 0L }
-                        ?: lockObj.optLong("content", -1L).takeIf { it > 0L }
-                    if (lType.contains("ForBlockCount", ignoreCase = true) && lVal != null && lockBlockCountDetected == null) {
-                        lockBlockCountDetected = lVal
-                    } else if (lType.contains("UntilHeight", ignoreCase = true) && lVal != null && lockUntilHeightDetected == null) {
-                        lockUntilHeightDetected = lVal
-                    } else if (lType.contains("ForSeconds", ignoreCase = true) && lVal != null && lockForSecondsDetected == null) {
-                        lockForSecondsDetected = lVal
-                    } else if (lType.contains("UntilTime", ignoreCase = true) && lVal != null && lockUntilTimeDetected == null) {
-                        lockUntilTimeDetected = lVal
+                    val (parsedLockKind, parsedLockVal) = parseLockTypeAndPositiveValue(lockObj)
+                    if (parsedLockVal != null) {
+                        when (parsedLockKind) {
+                            "ForBlockCount" -> if (lockBlockCountDetected == null) lockBlockCountDetected = parsedLockVal
+                            "UntilHeight" -> if (lockUntilHeightDetected == null) lockUntilHeightDetected = parsedLockVal
+                            "ForSeconds" -> if (lockForSecondsDetected == null) lockForSecondsDetected = parsedLockVal
+                            "UntilTime" -> if (lockUntilTimeDetected == null) lockUntilTimeDetected = parsedLockVal
+                        }
                     }
                 }
 
@@ -644,12 +705,12 @@ class WalletTransactionHistoryEngine(
                         lockForSecondsDetected != null -> {
                             val nowSec = System.currentTimeMillis() / 1000L
                             val txTsSec = if (timestampMs > 0L) timestampMs / 1000L else 0L
-                            val remSec = if (txTsSec > 0L && blockHeight != null) {
+                            val remSec = if (txTsSec > 0L && isConfirmed) {
                                 ((txTsSec + lockForSecondsDetected) - nowSec).coerceAtLeast(0L)
                             } else {
                                 lockForSecondsDetected
                             }
-                            if (remSec == 0L && blockHeight != null) {
+                            if (remSec == 0L && isConfirmed) {
                                 "Maturity lock completed — funds spendable"
                             } else {
                                 "${formatShortDuration(remSec)} remaining (${String.format(java.util.Locale.US, "%,d", lockForSecondsDetected)}s time lock)"
@@ -687,8 +748,10 @@ class WalletTransactionHistoryEngine(
                                     val unlockSuffix = unlockHeight?.let { " • Unlock #${String.format(java.util.Locale.US, "%,d", it)}" }.orEmpty()
                                     "~${String.format(java.util.Locale.US, "%,d", remBlocks)} / ${String.format(java.util.Locale.US, "%,d", lockBlocks)} blocks ($etaText) remaining$unlockSuffix"
                                 }
-                                blockHeight == null ->
+                                blockHeight == null && blockId.isNullOrBlank() ->
                                     "Pending block confirmation — ~${String.format(java.util.Locale.US, "%,d", lockBlocks)}-block maturity cooldown begins once confirmed"
+                                blockHeight == null && !blockId.isNullOrBlank() ->
+                                    "Confirmed on-chain — ~${String.format(java.util.Locale.US, "%,d", lockBlocks)}-block (${formatShortDuration(lockBlocks * 120L)}) consensus maturity cooldown"
                                 else ->
                                     "~${String.format(java.util.Locale.US, "%,d", lockBlocks)} blocks (${formatShortDuration(lockBlocks * 120L)}) consensus maturity cooldown before funds become spendable"
                             }
@@ -898,25 +961,73 @@ class WalletTransactionHistoryEngine(
             return BigInteger.ZERO
         }
 
+        private fun extractPositiveLongFromLockRaw(raw: Any?, depth: Int = 0): Long? {
+            if (raw == null || raw == JSONObject.NULL || depth > 3) return null
+            return when (raw) {
+                is Number -> raw.toLong().takeIf { it > 0L }
+                is String -> raw.trim().toLongOrNull()?.takeIf { it > 0L }
+                is JSONObject -> {
+                    val keys = listOf("count", "block_count", "height", "seconds", "timestamp", "content")
+                    for (k in keys) {
+                        if (raw.has(k) && !raw.isNull(k)) {
+                            val parsed = extractPositiveLongFromLockRaw(raw.opt(k), depth + 1)
+                            if (parsed != null) return parsed
+                        }
+                    }
+                    null
+                }
+                else -> null
+            }
+        }
+
+        private fun parseLockTypeAndPositiveValue(lockObj: JSONObject): Pair<String, Long?> {
+            val lType = lockObj.optCleanString("type")
+            if (lType.isNotBlank()) {
+                val contentVal = extractPositiveLongFromLockRaw(lockObj.opt("content"))
+                val canonical = when {
+                    lType.contains("ForBlockCount", ignoreCase = true) -> "ForBlockCount"
+                    lType.contains("UntilHeight", ignoreCase = true) -> "UntilHeight"
+                    lType.contains("ForSeconds", ignoreCase = true) -> "ForSeconds"
+                    lType.contains("UntilTime", ignoreCase = true) -> "UntilTime"
+                    else -> lType
+                }
+                return canonical to contentVal
+            }
+            val externalVariants = listOf(
+                "ForBlockCount" to "ForBlockCount",
+                "for_block_count" to "ForBlockCount",
+                "UntilHeight" to "UntilHeight",
+                "until_height" to "UntilHeight",
+                "ForSeconds" to "ForSeconds",
+                "for_seconds" to "ForSeconds",
+                "UntilTime" to "UntilTime",
+                "until_time" to "UntilTime"
+            )
+            for ((key, canonical) in externalVariants) {
+                if (lockObj.has(key) && !lockObj.isNull(key)) {
+                    return canonical to extractPositiveLongFromLockRaw(lockObj.opt(key))
+                }
+            }
+            return "" to null
+        }
+
         private fun extractLockSummary(lockObj: JSONObject?): String? {
             if (lockObj == null) return null
-            val type = lockObj.optString("type", "").trim()
-            val content = lockObj.opt("content")?.toString()?.trim().orEmpty()
-            if (type.isBlank()) return null
-            return when {
-                type.contains("ForBlockCount", ignoreCase = true) -> "Locked for $content blocks"
-                type.contains("UntilHeight", ignoreCase = true) -> "Locked until block #$content"
-                type.contains("ForSeconds", ignoreCase = true) -> "Locked for ${content}s"
-                type.contains("UntilTime", ignoreCase = true) -> {
-                    val epochSec = lockObj.optJSONObject("content")?.optLong("timestamp", -1L)?.takeIf { it > 0L }
-                        ?: content.toLongOrNull()?.takeIf { it > 0L }
-                    if (epochSec != null) {
-                        "Timelocked until ${MintlayerHtlcSwapEngine.formatRfc3339UtcTimestamp(epochSec)}"
+            val (canonicalType, numericVal) = parseLockTypeAndPositiveValue(lockObj)
+            if (canonicalType.isBlank()) return null
+            val displayVal = numericVal?.toString() ?: lockObj.opt("content")?.toString()?.trim().orEmpty()
+            return when (canonicalType) {
+                "ForBlockCount" -> "Locked for $displayVal blocks"
+                "UntilHeight" -> "Locked until block #$displayVal"
+                "ForSeconds" -> "Locked for ${displayVal}s"
+                "UntilTime" -> {
+                    if (numericVal != null && numericVal > 0L) {
+                        "Timelocked until ${MintlayerHtlcSwapEngine.formatRfc3339UtcTimestamp(numericVal)}"
                     } else {
-                        "Timelocked ($content)"
+                        "Timelocked ($displayVal)"
                     }
                 }
-                else -> type
+                else -> canonicalType
             }
         }
 

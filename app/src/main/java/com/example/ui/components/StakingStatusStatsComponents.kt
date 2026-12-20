@@ -201,6 +201,8 @@ fun WalletStakingStatusTelemetryCard(
     projection: FilteredWalletDelegationProjection? = null,
     poolNamesById: Map<String, String> = emptyMap(),
     onInspectUnbondingTx: ((String) -> Unit)? = null,
+    currentChainHeight: Long = 0L,
+    observedBlockTimeSec: Double = 120.0,
     modifier: Modifier = Modifier
 ) {
     val postureColor = when {
@@ -532,7 +534,9 @@ fun WalletStakingStatusTelemetryCard(
                     poolNamesById = poolNamesById,
                     spotPriceUsd = derivedPriceUsd,
                     headerTitle = "LIVE MATURITY LOCK COUNTDOWN (${stats.unbondingLocks.size})",
-                    onInspectTxId = onInspectUnbondingTx
+                    onInspectTxId = onInspectUnbondingTx,
+                    currentChainHeight = currentChainHeight,
+                    observedBlockTimeSec = observedBlockTimeSec
                 )
             }
         }

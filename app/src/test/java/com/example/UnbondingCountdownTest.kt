@@ -8,6 +8,7 @@ import android.widget.TextView
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
@@ -31,11 +32,14 @@ import com.example.data.model.WalletSummary
 import com.example.data.model.computeStakingStatusStats
 import com.example.data.model.projectForScope
 import com.example.data.remote.AddressUtxoReconciliationReport
+import com.example.data.remote.MintlayerApiV2Client
+import com.example.data.remote.MintlayerApiV2Config
 import com.example.data.remote.MintlayerLockType
 import com.example.data.remote.MintlayerOutpoint
 import com.example.data.remote.MintlayerParsedUtxo
 import com.example.data.remote.UtxoReconciliationStatus
 import com.example.data.repository.MintlayerRepository
+import com.example.util.compactMintlayerTransactionJson
 import com.example.poolops.PoolOpsCompanionClient
 import com.example.poolops.PoolOpsPoolSnapshot
 import com.example.poolops.PoolOpsUnbondingDelegationSnapshot
@@ -51,6 +55,7 @@ import com.example.ui.screens.SavedWalletCard
 import com.example.ui.screens.StreamlinedPoolPayoutsMainWalletCard
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
+import com.example.wallet.ApiV2WalletHdIndexerPort
 import com.example.wallet.DelegationWithdrawInputSpec
 import com.example.wallet.DerivedAccountKeyMaterial
 import com.example.wallet.DerivedHdAddressState
@@ -2144,5 +2149,913 @@ class UnbondingCountdownTest {
         val unbRow = inflated.findViewById<TextView>(R.id.widget_wallet_unbonding_row)
         assertEquals(View.VISIBLE, unbRow.visibility)
         assertEquals("Standard widget unbonding row must allow 2 lines to avoid ellipsizing countdown", 2, unbRow.maxLines)
+    }
+
+    @Test
+    fun mainnetApiV2PayloadWithoutBlockHeight_resolvesViaBlockEndpoint_andNeverUsesStaleCachedConfirmations() = runBlocking {
+        val unstakeTx = "1a".repeat(32)
+        val blockId = "2b".repeat(32)
+        val fallbackTx = "3c".repeat(32)
+        val missingBlockId = "4d".repeat(32)
+        val routes = ConcurrentHashMap<String, Pair<Int, String>>()
+        val requestCounts = ConcurrentHashMap<String, Int>()
+        var currentTip = 755_000L
+
+        routes["/api/v2/chain/tip"] = 200 to """{"block_height": $currentTip}"""
+        routes["/api/v2/address/$receiveAddr0"] = 200 to """
+            {
+              "coin_balance": {"atoms": "0", "decimal": "0"},
+              "locked_coin_balance": {"atoms": "500000000000000", "decimal": "5000"},
+              "transaction_history": ["$unstakeTx"]
+            }
+        """.trimIndent()
+        routes["/api/v2/address/$receiveAddr0/spendable-utxos"] = 200 to "[]"
+        routes["/api/v2/address/$receiveAddr0/all-utxos"] = 200 to """
+            [
+              {
+                "outpoint": {"index": 0, "source_id": "$unstakeTx", "source_type": "Transaction"},
+                "utxo": {
+                  "destination": "$receiveAddr0",
+                  "lock": {"content": 7200, "type": "ForBlockCount"},
+                  "type": "LockThenTransfer",
+                  "value": {"type": "Coin", "amount": {"atoms": "500000000000000", "decimal": "5000"}}
+                }
+              }
+            ]
+        """.trimIndent()
+        routes["/api/v2/address/$receiveAddr0/delegations"] = 200 to """
+            [
+              {"delegation_id":"$delegationId1","pool_id":"$poolId1","spend_destination":"$receiveAddr0","balance":{"atoms":"100000000000"}}
+            ]
+        """.trimIndent()
+        // Authentic Mintlayer Mainnet API v2 /transaction/{tx_id}: NO block_height, string confirmations & timestamp, block_id present!
+        routes["/api/v2/transaction/$unstakeTx"] = 200 to """
+            {
+              "block_id": "$blockId",
+              "confirmations": "362",
+              "fee": {"atoms": "1000000000", "decimal": "0.01"},
+              "flags": 0,
+              "id": "$unstakeTx",
+              "inputs": [
+                {
+                  "input": {
+                    "account_type": "DelegationBalance",
+                    "amount": {"atoms": "500001000000000", "decimal": "5000.01"},
+                    "delegation_id": "$delegationId1",
+                    "input_type": "Account",
+                    "nonce": 0
+                  },
+                  "utxo": null
+                }
+              ],
+              "is_replaceable": false,
+              "outputs": [
+                {
+                  "destination": "$receiveAddr0",
+                  "lock": {"content": 7200, "type": "ForBlockCount"},
+                  "type": "LockThenTransfer",
+                  "value": {"type": "Coin", "amount": {"atoms": "500000000000000", "decimal": "5000"}}
+                }
+              ],
+              "timestamp": "1797697480",
+              "version_byte": 1
+            }
+        """.trimIndent()
+        routes["/api/v2/block/$blockId"] = 200 to """{"body": {}, "header": {}, "height": 754639}"""
+        // Second tx whose /block/{id} returns 503 so we verify fresh vs cached confirmations fallback
+        routes["/api/v2/transaction/$fallbackTx"] = 200 to """
+            {
+              "block_id": "$missingBlockId",
+              "confirmations": "211",
+              "id": "$fallbackTx",
+              "inputs": [
+                {"input": {"account_type": "DelegationBalance", "delegation_id": "$delegationId1", "input_type": "Account"}, "utxo": null}
+              ],
+              "outputs": [],
+              "timestamp": "1797697480"
+            }
+        """.trimIndent()
+        routes["/api/v2/block/$missingBlockId"] = 503 to """{"error":"busy"}"""
+
+        val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                requestCounts[path] = (requestCounts[path] ?: 0) + 1
+                val (code, body) = if (path == "/api/v2/chain/tip") {
+                    200 to """{"block_height": $currentTip}"""
+                } else {
+                    routes[path] ?: (404 to """{"error":"not found"}""")
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message("OK")
+                    .body(body.toResponseBody(jsonMediaType))
+                    .build()
+            }
+            .build()
+
+        val apiClient = MintlayerApiV2Client(
+            config = MintlayerApiV2Config(maxRetries = 0, baseRetryDelayMs = 1L),
+            httpClient = mockHttp
+        )
+        val engine = WalletHdSyncEngine(
+            cryptoEngine = fakeCryptoEngine,
+            indexer = ApiV2WalletHdIndexerPort(apiClient),
+            gapLimit = 1
+        )
+        val snap = engine.syncAccount(ByteArray(33) { 2 })
+        assertEquals(1, snap.unbondingLocks.size)
+        val lock = snap.unbondingLocks.first()
+        assertEquals(754_639L, lock.fundingBlockHeight)
+        assertEquals(761_839L, lock.unlockBlockHeight)
+        // 754,639 + 7,200 - 755,000 = 6,839 (NOT stuck at 7,200!)
+        assertEquals(6_839L, lock.remainingBlocksEstimate)
+        assertEquals(1_797_697_480L, lock.fundingBlockTimestampSec)
+        assertEquals(UnbondingLockOriginKind.DELEGATION_UNBOND, lock.originKind)
+        assertEquals(delegationId1, lock.originDelegationId)
+        assertEquals(poolId1, lock.originPoolId)
+        assertFalse(lock.isPendingMempool)
+        assertTrue(lock.metadataResolved)
+
+        // Block height cache must serve repeat lookups for blockId without a second network request
+        assertEquals(754_639L, apiClient.fetchBlockHeightById(blockId))
+        assertEquals(1, requestCounts["/api/v2/block/$blockId"])
+
+        // Prime confirmedTxDetailCache for fallbackTx, then advance chainTip by 1,000 blocks:
+        // because fallbackTx is now served from cache (fromCache=true), stale confirmations="211" MUST NOT fabricate height!
+        val firstFetch = apiClient.fetchTransactionDetailFreshness(fallbackTx)
+        assertFalse(firstFetch.fromCache)
+        val cachedFetch = apiClient.fetchTransactionDetailFreshness(fallbackTx)
+        assertTrue(cachedFetch.fromCache)
+        val uncachedFetch = apiClient.fetchTransactionJsonUncached(fallbackTx)
+        assertNotNull(uncachedFetch)
+
+        // Now sync an address holding fallbackTx while fallbackTx is in confirmedTxDetailCache and /block fails
+        val addrFallback = deterministicMtc(0, 1)
+        routes["/api/v2/address/$addrFallback"] = 200 to """
+            {"coin_balance":{"atoms":"0"},"locked_coin_balance":{"atoms":"100000000000"},"transaction_history":["$fallbackTx"]}
+        """.trimIndent()
+        routes["/api/v2/address/$addrFallback/spendable-utxos"] = 200 to "[]"
+        routes["/api/v2/address/$addrFallback/all-utxos"] = 200 to """
+            [
+              {
+                "outpoint": {"index": 0, "source_id": "$fallbackTx", "source_type": "Transaction"},
+                "utxo": {"destination": "$addrFallback", "lock": {"content": 7200, "type": "ForBlockCount"}, "type": "LockThenTransfer", "value": {"type": "Coin", "amount": {"atoms": "100000000000"}}}
+              }
+            ]
+        """.trimIndent()
+        currentTip = 756_000L
+        val snapWithCachedFallback = engine.syncAccount(ByteArray(33) { 2 })
+        val fallbackLock = snapWithCachedFallback.unbondingLocks.first { it.sourceTxId == fallbackTx }
+        assertNull("Cached tx with failing /block/{id} must NOT compute height from stale confirmations", fallbackLock.fundingBlockHeight)
+        assertFalse("Confirmed tx with block_id must NOT be flagged isPendingMempool when /block/{id} transiently fails", fallbackLock.isPendingMempool)
+        assertFalse("Missing funding height for FOR_BLOCK_COUNT must keep metadataResolved=false so next sync retries", fallbackLock.metadataResolved)
+
+        // Fresh client (empty tx cache) + failing /block/{id} CAN safely use fresh confirmations: 756,000 - 211 + 1 = 755,790
+        val freshApiClient = MintlayerApiV2Client(
+            config = MintlayerApiV2Config(maxRetries = 0, baseRetryDelayMs = 1L),
+            httpClient = mockHttp
+        )
+        val freshEngine = WalletHdSyncEngine(
+            cryptoEngine = fakeCryptoEngine,
+            indexer = ApiV2WalletHdIndexerPort(freshApiClient),
+            gapLimit = 1
+        )
+        val freshSnap = freshEngine.syncAccount(ByteArray(33) { 2 })
+        val freshFallbackLock = freshSnap.unbondingLocks.first { it.sourceTxId == fallbackTx }
+        assertEquals(755_790L, freshFallbackLock.fundingBlockHeight)
+        assertEquals(6_990L, freshFallbackLock.remainingBlocksEstimate)
+        assertTrue(freshFallbackLock.metadataResolved)
+    }
+
+    @Test
+    fun poisonedV2115DiskCache_automaticallyHealsOnNextSync_andConfirmedCacheHitsZeroExtraFetches() = runBlocking {
+        val poisonedTx = "5e".repeat(32)
+        val mempoolTx = "6f".repeat(32)
+        val expectedBlockId = "7a".repeat(32)
+        var currentTip = 755_500L
+        var txFetchCount = 0
+        var blockFetchCount = 0
+
+        val indexer = object : WalletHdIndexerPort {
+            override suspend fun fetchChainTipHeight(): Long = currentTip
+            override suspend fun reconcileAddress(address: String): AddressUtxoReconciliationReport {
+                return if (address == receiveAddr0) {
+                    AddressUtxoReconciliationReport(
+                        address = address,
+                        status = UtxoReconciliationStatus.EXACT_UTXO_AND_SUMMARY_MATCH,
+                        httpStatus = 200,
+                        chainTipHeight = currentTip,
+                        lockedAtoms = BigInteger("200000000000000"),
+                        lockedOutpoints = listOf(
+                            MintlayerParsedUtxo(
+                                outpoint = MintlayerOutpoint("Transaction", poisonedTx, 0, true),
+                                utxoType = "LockThenTransfer",
+                                destination = receiveAddr0,
+                                isTokenV1 = false,
+                                coinAtoms = BigInteger("100000000000000"),
+                                lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+                                lockValue = 7_200L
+                            ),
+                            MintlayerParsedUtxo(
+                                outpoint = MintlayerOutpoint("Transaction", mempoolTx, 0, true),
+                                utxoType = "LockThenTransfer",
+                                destination = receiveAddr0,
+                                isTokenV1 = false,
+                                coinAtoms = BigInteger("100000000000000"),
+                                lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+                                lockValue = 7_200L
+                            )
+                        ),
+                        transactionHistoryIds = listOf(poisonedTx, mempoolTx)
+                    )
+                } else {
+                    AddressUtxoReconciliationReport(address, UtxoReconciliationStatus.UNINDEXED_ZERO_ADDRESS, 404)
+                }
+            }
+            override suspend fun fetchSpendableUtxos(address: String) = emptyList<MintlayerParsedUtxo>()
+            override suspend fun fetchDelegations(address: String): JSONArray? = null
+            override suspend fun fetchOpenOrders(offset: Int, items: Int): JSONArray = JSONArray()
+            override suspend fun resolveTokenDecimalsAndSymbol(tokenId: String) = Triple("TKN", 8, "")
+            override suspend fun fetchNftMetadata(nftId: String): JSONObject? = null
+            override suspend fun fetchTransactionDetailJson(txId: String): JSONObject? {
+                txFetchCount++
+                return when (txId.lowercase()) {
+                    poisonedTx -> JSONObject()
+                        .put("id", poisonedTx)
+                        .put("block_id", expectedBlockId)
+                        .put("confirmations", "862")
+                        .put("timestamp", "1797697480")
+                        .put(
+                            "inputs",
+                            JSONArray().put(
+                                JSONObject().put(
+                                    "input",
+                                    JSONObject()
+                                        .put("input_type", "Account")
+                                        .put("account_type", "DelegationBalance")
+                                        .put("delegation_id", delegationId1)
+                                )
+                            )
+                        )
+                    mempoolTx -> JSONObject()
+                        .put("id", mempoolTx)
+                        .put("confirmations", "0")
+                        .put("inputs", JSONArray())
+                    else -> null
+                }
+            }
+            override suspend fun fetchBlockHeightById(blockId: String): Long? {
+                blockFetchCount++
+                return if (blockId.equals(expectedBlockId, ignoreCase = true)) 754_639L else null
+            }
+        }
+
+        // Simulate poisoned v2.1.15 disk snapshot: mr=true, fbh=null, rem=7200!
+        val poisonedPrev = NonCustodialWalletSnapshot(
+            primaryReceiveAddress = receiveAddr0,
+            nextUnusedReceiveAddress = deterministicMtc(0, 1),
+            nextUnusedReceiveIndex = 1,
+            nextUnusedChangeAddress = deterministicMtc(1, 0),
+            nextUnusedChangeIndex = 0,
+            chainTipHeight = 755_000L,
+            spendableMlAtoms = BigInteger.ZERO,
+            stakedMlAtoms = BigInteger.ZERO,
+            unbondingLockedMlAtoms = BigInteger("200000000000000"),
+            dexLockedMlAtoms = BigInteger.ZERO,
+            derivedAddresses = listOf(DerivedHdAddressState(receiveAddr0, HdChainType.EXTERNAL, 0, lockedAtoms = BigInteger("200000000000000"), txHistoryIds = listOf(poisonedTx, mempoolTx))),
+            spendableUtxos = emptyList(),
+            delegations = emptyList(),
+            unbondingLocks = listOf(
+                WalletUnbondingLockPosition(
+                    sourceTxId = poisonedTx,
+                    outputIndex = 0,
+                    destinationAddress = receiveAddr0,
+                    amountAtoms = BigInteger("100000000000000"),
+                    lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+                    lockValue = 7_200L,
+                    remainingBlocksEstimate = 7_200L,
+                    fundingBlockHeight = null,
+                    originKind = UnbondingLockOriginKind.DELEGATION_UNBOND,
+                    metadataResolved = true // Poisoned flag from v2.1.15!
+                )
+            ),
+            dexLockedOrders = emptyList(),
+            tokenHoldings = emptyList(),
+            mergedTransactionIds = listOf(poisonedTx, mempoolTx),
+            syncedAtMs = 1_799_000_000_000L
+        )
+
+        val engine = WalletHdSyncEngine(cryptoEngine = fakeCryptoEngine, indexer = indexer, gapLimit = 1)
+        val healedFast = engine.refreshFastPath(ByteArray(33) { 2 }, previousSnapshot = poisonedPrev)
+        assertNotNull(healedFast)
+        val healedLock = healedFast!!.unbondingLocks.first { it.sourceTxId == poisonedTx }
+        assertEquals(754_639L, healedLock.fundingBlockHeight)
+        assertEquals(761_839L, healedLock.unlockBlockHeight)
+        assertEquals(6_339L, healedLock.remainingBlocksEstimate) // 761,839 - 755,500
+        assertFalse(healedLock.isPendingMempool)
+        assertTrue(healedLock.metadataResolved)
+
+        val mempoolLock = healedFast.unbondingLocks.first { it.sourceTxId == mempoolTx }
+        assertNull(mempoolLock.fundingBlockHeight)
+        assertTrue("Unconfirmed mempool tx (no block_id, 0 confirmations) must set isPendingMempool=true", mempoolLock.isPendingMempool)
+        assertFalse(mempoolLock.metadataResolved)
+        assertEquals(1, blockFetchCount)
+
+        // Second sync: healedLock is cached cleanly (0 additional fetches for poisonedTx), while mempoolTx retries!
+        val txFetchesBeforeSecond = txFetchCount
+        currentTip = 755_600L
+        val secondSnap = engine.syncAccount(ByteArray(33) { 2 }, previousSnapshot = healedFast)
+        assertEquals("Only mempoolTx should re-fetch; healed confirmed lock must be cached", txFetchesBeforeSecond + 1, txFetchCount)
+        assertEquals(1, blockFetchCount)
+        assertEquals(6_239L, secondSnap.unbondingLocks.first { it.sourceTxId == poisonedTx }.remainingBlocksEstimate)
+    }
+
+    @Test
+    fun watchedWalletRepository_resolves10PlusUnstakesViaBlockEndpoint_andClustersBatchLockOutputs() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val watchedAddr = deterministicMtc(0, 88)
+        val batchDestA = deterministicMtc(0, 89)
+        val batchDestB = deterministicMtc(0, 90)
+        val tipHeight = 760_000L
+
+        val routes = ConcurrentHashMap<String, Pair<Int, String>>()
+        routes["/api/v2/chain/tip"] = 200 to """{"block_height": $tipHeight}"""
+        routes["/api/v2/address/$watchedAddr/delegations"] = 200 to """
+            [{"delegation_id":"$delegationId1","pool_id":"$poolId1","spend_destination":"$watchedAddr","balance":{"atoms":"100000000000"}}]
+        """.trimIndent()
+
+        // Create 10 distinct unstake transactions (exceeds legacy cap of 6!) without block_height (only block_id)
+        val txIds = (0 until 10).map { idx -> String.format(java.util.Locale.US, "%02x", idx + 0x10).repeat(32) }
+        val utxoJsonItems = StringBuilder("[")
+        val txHistoryJson = StringBuilder("[")
+        txIds.forEachIndexed { idx, txId ->
+            if (idx > 0) {
+                utxoJsonItems.append(",")
+                txHistoryJson.append(",")
+            }
+            val blockId = String.format(java.util.Locale.US, "%02x", idx + 0x80).repeat(32)
+            val blockHeight = 754_000L + idx * 100L
+            // Include only the first 2 txs in transaction_history so the remaining 8 MUST trigger direct lookups (>6 cap!)
+            if (idx < 2) {
+                txHistoryJson.append("\"$txId\"")
+            }
+            utxoJsonItems.append(
+                """{"outpoint":{"index":0,"source_id":"$txId","source_type":"Transaction"},"utxo":{"destination":"$watchedAddr","lock":{"content":7200,"type":"ForBlockCount"},"type":"LockThenTransfer","value":{"type":"Coin","amount":{"atoms":"10000000000000"}}}}"""
+            )
+            routes["/api/v2/transaction/$txId"] = 200 to """
+                {
+                  "id": "$txId",
+                  "block_id": "$blockId",
+                  "confirmations": "${tipHeight - blockHeight + 1L}",
+                  "timestamp": "1797697480",
+                  "inputs": [
+                    {"input": {"input_type": "Account", "account_type": "DelegationBalance", "delegation_id": "$delegationId1"}, "utxo": null}
+                  ],
+                  "outputs": [
+                    {"type": "LockThenTransfer", "destination": "$watchedAddr", "lock": {"type": "ForBlockCount", "content": 7200}, "value": {"type": "Coin", "amount": {"atoms": "10000000000000"}}}
+                  ]
+                }
+            """.trimIndent()
+            routes["/api/v2/block/$blockId"] = 200 to """{"height": $blockHeight, "header": {}, "body": {}}"""
+        }
+        // Also add a batch unstake tx with 2 LockThenTransfer outputs to verify Rule D3b clusters BOTH destinations!
+        val batchTxId = "bc".repeat(32)
+        val batchBlockId = "bd".repeat(32)
+        txHistoryJson.append(",\"$batchTxId\"]")
+        utxoJsonItems.append("]")
+
+        routes["/api/v2/transaction/$batchTxId"] = 200 to """
+            {
+              "id": "$batchTxId",
+              "block_id": "$batchBlockId",
+              "confirmations": "100",
+              "timestamp": "1797697480",
+              "inputs": [
+                {"input": {"input_type": "Account", "account_type": "DelegationBalance", "delegation_id": "$delegationId1"}, "utxo": null}
+              ],
+              "outputs": [
+                {"type": "LockThenTransfer", "destination": "$batchDestA", "lock": {"type": "ForBlockCount", "content": 7200}, "value": {"type": "Coin", "amount": {"atoms": "5000000000000"}}},
+                {"type": "LockThenTransfer", "destination": "$batchDestB", "lock": {"type": "ForBlockCount", "content": 7200}, "value": {"type": "Coin", "amount": {"atoms": "6000000000000"}}}
+              ]
+            }
+        """.trimIndent()
+        routes["/api/v2/block/$batchBlockId"] = 200 to """{"height": 759901}"""
+        routes["/api/v2/address/$watchedAddr"] = 200 to """
+            {
+              "coin_balance": {"atoms": "0", "decimal": "0"},
+              "locked_coin_balance": {"atoms": "100000000000000", "decimal": "1000"},
+              "transaction_history": ["${txIds[0]}", "${txIds[1]}", "$batchTxId"]
+            }
+        """.trimIndent()
+        routes["/api/v2/address/$watchedAddr/spendable-utxos"] = 200 to "[]"
+        routes["/api/v2/address/$watchedAddr/all-utxos"] = 200 to utxoJsonItems.toString()
+        routes["/api/v2/address/$batchDestA"] = 200 to """
+            {"coin_balance":{"atoms":"0"},"locked_coin_balance":{"atoms":"5000000000000"},"transaction_history":["$batchTxId"]}
+        """.trimIndent()
+        routes["/api/v2/address/$batchDestA/spendable-utxos"] = 200 to "[]"
+        routes["/api/v2/address/$batchDestA/all-utxos"] = 200 to """
+            [{"outpoint":{"index":0,"source_id":"$batchTxId","source_type":"Transaction"},"utxo":{"destination":"$batchDestA","lock":{"content":7200,"type":"ForBlockCount"},"type":"LockThenTransfer","value":{"type":"Coin","amount":{"atoms":"5000000000000"}}}}]
+        """.trimIndent()
+        routes["/api/v2/address/$batchDestB"] = 200 to """
+            {"coin_balance":{"atoms":"0"},"locked_coin_balance":{"atoms":"6000000000000"},"transaction_history":["$batchTxId"]}
+        """.trimIndent()
+        routes["/api/v2/address/$batchDestB/spendable-utxos"] = 200 to "[]"
+        routes["/api/v2/address/$batchDestB/all-utxos"] = 200 to """
+            [{"outpoint":{"index":1,"source_id":"$batchTxId","source_type":"Transaction"},"utxo":{"destination":"$batchDestB","lock":{"content":7200,"type":"ForBlockCount"},"type":"LockThenTransfer","value":{"type":"Coin","amount":{"atoms":"6000000000000"}}}}]
+        """.trimIndent()
+
+        val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val (code, bodyStr) = routes[req.url.encodedPath] ?: (404 to """{"error":"not found"}""")
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message("OK")
+                    .body(bodyStr.toResponseBody(jsonMediaType))
+                    .build()
+            }
+            .build()
+
+        val repo = MintlayerRepository(
+            trackedWalletDao = db.trackedWalletDao(),
+            scope = scope,
+            autoStartSimulation = false,
+            httpClientOverride = mockHttp
+        )
+        try {
+            val summary = repo.getWalletSummary(watchedAddr)
+            // Rule D3b must cluster BOTH batchDestA and batchDestB into the watched HD cluster
+            val clusteredLowers = summary.derivedAddresses.map { it.address.lowercase() }.toSet()
+            assertTrue("Rule D3b must cluster batchDestA", batchDestA.lowercase() in clusteredLowers)
+            assertTrue("Rule D3b must cluster batchDestB", batchDestB.lowercase() in clusteredLowers)
+
+            // All 10 watchedAddr unstakes + 2 batch unstakes = 12 locks, ALL with resolved real funding block heights (NOT capped at 6!)
+            assertEquals(12, summary.unbondingLocks.size)
+            txIds.forEachIndexed { idx, txId ->
+                val expectedHeight = 754_000L + idx * 100L
+                val lk = summary.unbondingLocks.first { it.sourceTxId == txId }
+                assertEquals("Lock #$idx must resolve real fundingBlockHeight", expectedHeight, lk.fundingBlockHeight)
+                assertEquals(
+                    "Lock #$idx must compute real remainingBlocksEstimate",
+                    (expectedHeight + 7_200L) - tipHeight,
+                    lk.remainingBlocksEstimate
+                )
+                assertEquals(UnbondingLockOriginKind.DELEGATION_UNBOND, lk.originKind)
+                assertEquals(poolId1, lk.originPoolId)
+                assertTrue(lk.metadataResolved)
+            }
+            assertEquals(759_901L, summary.unbondingLocks.first { it.sourceTxId == batchTxId && it.outputIndex == 0 }.fundingBlockHeight)
+            assertEquals(759_901L, summary.unbondingLocks.first { it.sourceTxId == batchTxId && it.outputIndex == 1 }.fundingBlockHeight)
+        } finally {
+            scope.cancel()
+            db.close()
+        }
+    }
+
+    @Test
+    fun withLiveChainHeight_andComposeCountdownSection_dynamicallyDecrementAsTipAdvances() {
+        val lockTxId = "8b".repeat(32)
+        val lock = WalletUnbondingLockPosition(
+            sourceTxId = lockTxId,
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("50000000000000"),
+            lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 3_600L,
+            fundingBlockHeight = 800_000L,
+            originKind = UnbondingLockOriginKind.DELEGATION_UNBOND,
+            originPoolId = poolId1,
+            originDelegationId = delegationId1
+        )
+        // Unit assertions on withLiveChainHeight
+        val at804k = lock.withLiveChainHeight(804_000L)
+        assertEquals(3_200L, at804k.remainingBlocksEstimate)
+        val at807200 = lock.withLiveChainHeight(807_200L)
+        assertEquals(0L, at807200.remainingBlocksEstimate)
+        assertTrue(at807200.isMatured())
+        // Reorg / corrected higher remaining must also update (and widget summarizeUnbondingForWidget must use liveRem!)
+        val widgetReorg = MintlayerAioWidgetProvider.summarizeUnbondingForWidget(
+            locks = listOf(lock.copy(remainingBlocksEstimate = 100L)),
+            currentChainHeight = 804_000L,
+            observedBlockTimeSec = 120.0
+        )
+        assertEquals(3_200L, widgetReorg.blocksRemaining)
+
+        // Compose UI test: advancing currentChainHeight immediately updates blocks, progress %, and ETA without rebuilding lock list
+        val tipState = mutableLongStateOf(803_600L)
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    UnbondingLocksCountdownSection(
+                        unbondingLocks = listOf(lock),
+                        currentChainHeight = tipState.longValue,
+                        observedBlockTimeSec = 120.0
+                    )
+                }
+            }
+        }
+        composeTestRule.onNodeWithText("3,600 / 7,200 blks • 50.0%", substring = true).assertIsDisplayed()
+
+        // Advance chain tip by 1,800 blocks -> remaining drops to 1,800 / 7,200 (75.0%)
+        composeTestRule.runOnUiThread {
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                tipState.longValue = 805_400L
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("1,800 / 7,200 blks • 75.0%", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun estimatedUnlockDateLabel_withAnchorMs_hasZeroForwardDriftOnSlowBlocks_andCountdownLabelUsesElapsedAndBlockTime() {
+        val anchorMs = 1_800_000_000_000L
+        val lock = WalletUnbondingLockPosition(
+            sourceTxId = "9c".repeat(32),
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("50000000000000"),
+            lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 100L,
+            fundingBlockHeight = 800_000L
+        )
+        val initialEst = lock.estimatedUnlockDateLabel(
+            nowMs = anchorMs,
+            blockTimeSec = 120.0,
+            elapsedSinceAnchorSec = 0L,
+            anchorMs = anchorMs
+        )
+        assertNotNull(initialEst)
+        // Simulate a slow block lasting 240s (elapsedSinceAnchorSec exceeds 119s clamp!)
+        val afterSlowBlockEst = lock.estimatedUnlockDateLabel(
+            nowMs = anchorMs + 240_000L,
+            blockTimeSec = 120.0,
+            elapsedSinceAnchorSec = 240L,
+            anchorMs = anchorMs
+        )
+        assertEquals(
+            "Anchored Est. unlock date must NEVER drift forward during slow blocks (>120s)",
+            initialEst,
+            afterSlowBlockEst
+        )
+
+        // countdownLabel with custom observedBlockTimeSec & elapsedSinceAnchorSec
+        val oneBlockLock = lock.copy(remainingBlocksEstimate = 1L)
+        assertEquals("~1 block (~2m)", oneBlockLock.countdownLabel(nowMs = anchorMs, blockTimeSec = 120.0, elapsedSinceAnchorSec = 0L))
+        assertEquals("~1 block (<1m)", oneBlockLock.countdownLabel(nowMs = anchorMs + 90_000L, blockTimeSec = 120.0, elapsedSinceAnchorSec = 90L))
+        val tenBlockFastChain = lock.copy(remainingBlocksEstimate = 10L)
+        assertEquals("~10 blocks (~10m)", tenBlockFastChain.countdownLabel(nowMs = anchorMs, blockTimeSec = 60.0, elapsedSinceAnchorSec = 0L))
+    }
+
+    @Test
+    fun parserHardening_outpointsLocksCompactionAndConfirmedTxHistoryWithoutBlockHeight() {
+        val apiClient = MintlayerApiV2Client(MintlayerApiV2Config(maxRetries = 0, baseRetryDelayMs = 1L))
+        val txHex = "ab".repeat(32)
+
+        // 1. parseOutpoint: string source_id.content & externally-tagged {"Transaction": "<64-hex>"}
+        val opStringContent = apiClient.parseOutpoint(
+            JSONObject("""{"index": 2, "source_id": {"type": "Transaction", "content": "$txHex"}}"""),
+            fallbackIndex = 0
+        )
+        assertTrue(opStringContent.hasExplicitOutpoint)
+        assertEquals("Transaction", opStringContent.sourceType)
+        assertEquals(txHex, opStringContent.sourceId)
+        assertEquals(2, opStringContent.index)
+
+        val opExternalTagged = apiClient.parseOutpoint(
+            JSONObject("""{"index": 1, "source_id": {"Transaction": "$txHex"}}"""),
+            fallbackIndex = 0
+        )
+        assertTrue(opExternalTagged.hasExplicitOutpoint)
+        assertEquals("Transaction", opExternalTagged.sourceType)
+        assertEquals(txHex, opExternalTagged.sourceId)
+        assertEquals(1, opExternalTagged.index)
+
+        // 2. classifyUtxoLock: block_count, nested timestamp.timestamp, externally-tagged lock forms
+        val lcBlockCount = apiClient.classifyUtxoLock(
+            "LockThenTransfer",
+            JSONObject("""{"type": "ForBlockCount", "content": {"block_count": 7200}}"""),
+            defaultLockedHint = true
+        )
+        assertEquals(MintlayerLockType.FOR_BLOCK_COUNT, lcBlockCount.lockType)
+        assertEquals(7_200L, lcBlockCount.lockValue)
+
+        val lcNestedTs = apiClient.classifyUtxoLock(
+            "LockThenTransfer",
+            JSONObject("""{"type": "UntilTime", "content": {"timestamp": {"timestamp": 1800000123}}}"""),
+            defaultLockedHint = true
+        )
+        assertEquals(MintlayerLockType.UNTIL_TIME, lcNestedTs.lockType)
+        assertEquals(1_800_000_123L, lcNestedTs.lockValue)
+
+        val lcExtBlocks = apiClient.classifyUtxoLock("LockThenTransfer", JSONObject("""{"ForBlockCount": 7200}"""), true)
+        assertEquals(MintlayerLockType.FOR_BLOCK_COUNT, lcExtBlocks.lockType)
+        assertEquals(7_200L, lcExtBlocks.lockValue)
+
+        val lcExtHeight = apiClient.classifyUtxoLock("LockThenTransfer", JSONObject("""{"UntilHeight": 850000}"""), true)
+        assertEquals(MintlayerLockType.UNTIL_HEIGHT, lcExtHeight.lockType)
+        assertEquals(850_000L, lcExtHeight.lockValue)
+
+        val lcExtTime = apiClient.classifyUtxoLock("LockThenTransfer", JSONObject("""{"UntilTime": {"timestamp": 1800000500}}"""), true)
+        assertEquals(MintlayerLockType.UNTIL_TIME, lcExtTime.lockType)
+        assertEquals(1_800_000_500L, lcExtTime.lockValue)
+
+        val lcExtSec = apiClient.classifyUtxoLock("LockThenTransfer", JSONObject("""{"ForSeconds": 86400}"""), true)
+        assertEquals(MintlayerLockType.FOR_SECONDS, lcExtSec.lockType)
+        assertEquals(86_400L, lcExtSec.lockValue)
+
+        // 3. compactMintlayerTransactionJson preserves account_spending (utxo == null) & outputs[].lock
+        val rawUnstakeTx = JSONObject(
+            """
+            {
+              "id": "$txHex",
+              "block_id": "${"cd".repeat(32)}",
+              "confirmations": "211",
+              "timestamp": "1797697480",
+              "inputs": [
+                {
+                  "account_spending": {"type": "DelegationBalance", "content": {"delegation_id": "$delegationId1"}},
+                  "utxo": null
+                }
+              ],
+              "outputs": [
+                {
+                  "type": "LockThenTransfer",
+                  "destination": "$receiveAddr0",
+                  "lock": {"ForBlockCount": 7200},
+                  "value": {"type": "Coin", "amount": {"atoms": "500000000000000"}}
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+        val compacted = compactMintlayerTransactionJson(rawUnstakeTx)
+        val compactedIn0 = compacted.getJSONArray("inputs").getJSONObject(0)
+        assertTrue("account_spending must survive compaction when utxo is null", compactedIn0.has("account_spending"))
+        assertEquals(
+            delegationId1,
+            compactedIn0.getJSONObject("account_spending").getJSONObject("content").getString("delegation_id")
+        )
+        val compactedOut0 = compacted.getJSONArray("outputs").getJSONObject(0)
+        assertTrue("outputs[].lock must survive compaction", compactedOut0.has("lock"))
+        assertEquals(7_200L, compactedOut0.getJSONObject("lock").getLong("ForBlockCount"))
+
+        // extractTxFundingMetadata also extracts nested account_spending.content.delegation_id
+        val extractedMeta = WalletHdSyncEngine.extractTxFundingMetadata(compacted)
+        assertEquals(UnbondingLockOriginKind.DELEGATION_UNBOND, extractedMeta.originKind)
+        assertEquals(delegationId1, extractedMeta.originDelegationId)
+        assertEquals("cd".repeat(32), extractedMeta.blockId)
+        assertEquals(211L, extractedMeta.confirmations)
+
+        // 4. WalletTransactionHistoryEngine.decodeTransactionJson:
+        //    - confirmed tx with block_id + NO block_height + chainTip=0 must NEVER claim "Pending block confirmation"
+        val confirmedNoTip = WalletTransactionHistoryEngine.decodeTransactionJson(
+            txId = txHex,
+            json = rawUnstakeTx,
+            chainTipHeight = 0L
+        )
+        assertNotNull(confirmedNoTip.stakingMeta)
+        assertFalse(
+            "Confirmed tx with block_id must NEVER print 'Pending block confirmation', got: ${confirmedNoTip.stakingMeta!!.maturityLockNote}",
+            confirmedNoTip.stakingMeta!!.maturityLockNote.contains("Pending block confirmation", ignoreCase = true)
+        )
+        assertTrue(confirmedNoTip.stakingMeta!!.maturityLockNote.contains("Confirmed", ignoreCase = true))
+
+        //    - with live chainTipHeight=755_000 and confirmations="211", computes height=754_790 and rem=6_990
+        val confirmedWithTip = WalletTransactionHistoryEngine.decodeTransactionJson(
+            txId = txHex,
+            json = rawUnstakeTx,
+            chainTipHeight = 755_000L
+        )
+        assertEquals(754_790L, confirmedWithTip.blockHeight)
+        assertTrue(confirmedWithTip.stakingMeta!!.maturityLockNote.contains("6,990 / 7,200 blocks"))
+        assertEquals("Locked for 7200 blocks", confirmedWithTip.outputs.first().lockSummary)
+
+        //    - with explicit resolvedBlockHeight=754_639, resolvedBlockHeight takes priority
+        val confirmedWithResolved = WalletTransactionHistoryEngine.decodeTransactionJson(
+            txId = txHex,
+            json = rawUnstakeTx,
+            chainTipHeight = 755_000L,
+            resolvedBlockHeight = 754_639L
+        )
+        assertEquals(754_639L, confirmedWithResolved.blockHeight)
+        assertTrue(confirmedWithResolved.stakingMeta!!.maturityLockNote.contains("6,839 / 7,200 blocks"))
+    }
+
+    @Test
+    fun walletHdSyncFastPath_includesZeroBalanceSpendDestinationAndOver24LockedAddresses_andViewModelReconciles() = runBlocking {
+        // 30 funded liquid addresses + 26 locked addresses + 1 zero-balance delegation spendDestination (index 70)
+        val spendDestAddr = deterministicMtc(0, 70)
+        val newUnstakeTx = "de".repeat(32)
+        val lockedAddrs = (1..26).map { idx -> deterministicMtc(0, idx) }
+        val liquidAddrs = (30..59).map { idx -> deterministicMtc(0, idx) }
+
+        val prevDerived = buildList {
+            add(DerivedHdAddressState(receiveAddr0, HdChainType.EXTERNAL, 0, liquidAtoms = BigInteger("100000000000000")))
+            lockedAddrs.forEachIndexed { i, addr ->
+                add(DerivedHdAddressState(addr, HdChainType.EXTERNAL, i + 1, lockedAtoms = BigInteger("100000000000"))) // small locked
+            }
+            liquidAddrs.forEachIndexed { i, addr ->
+                add(DerivedHdAddressState(addr, HdChainType.EXTERNAL, i + 30, liquidAtoms = BigInteger("9000000000000000"))) // huge liquid
+            }
+            // Zero-balance delegation spendDestination (NOT in top 24 liquid, 0 locked previously!)
+            add(DerivedHdAddressState(spendDestAddr, HdChainType.EXTERNAL, 70, liquidAtoms = BigInteger.ZERO, lockedAtoms = BigInteger.ZERO))
+        }
+        val prevSnap = NonCustodialWalletSnapshot(
+            primaryReceiveAddress = receiveAddr0,
+            nextUnusedReceiveAddress = deterministicMtc(0, 71),
+            nextUnusedReceiveIndex = 71,
+            nextUnusedChangeAddress = deterministicMtc(1, 0),
+            nextUnusedChangeIndex = 0,
+            chainTipHeight = 800_000L,
+            spendableMlAtoms = BigInteger("270100000000000000"),
+            stakedMlAtoms = BigInteger("50000000000000"),
+            unbondingLockedMlAtoms = BigInteger("2600000000000"),
+            dexLockedMlAtoms = BigInteger.ZERO,
+            derivedAddresses = prevDerived,
+            spendableUtxos = emptyList(),
+            delegations = listOf(
+                WalletDelegationPosition(
+                    delegationId = delegationId1,
+                    poolId = poolId1,
+                    spendDestination = spendDestAddr,
+                    balanceAtoms = BigInteger("50000000000000"),
+                    nextNonce = 1L
+                )
+            ),
+            unbondingLocks = emptyList(),
+            dexLockedOrders = emptyList(),
+            tokenHoldings = emptyList(),
+            mergedTransactionIds = emptyList(),
+            syncedAtMs = 1_800_000_000_000L,
+            isCompleteGapVerified = true
+        )
+
+        val queriedAddrs = ConcurrentHashMap.newKeySet<String>()
+        val indexer = object : WalletHdIndexerPort {
+            override suspend fun fetchChainTipHeight(): Long = 800_100L
+            override suspend fun reconcileAddress(address: String): AddressUtxoReconciliationReport {
+                queriedAddrs.add(address.lowercase())
+                return when (address) {
+                    spendDestAddr -> AddressUtxoReconciliationReport(
+                        address = address,
+                        status = UtxoReconciliationStatus.EXACT_UTXO_AND_SUMMARY_MATCH,
+                        httpStatus = 200,
+                        chainTipHeight = 800_100L,
+                        lockedAtoms = BigInteger("50000000000000"),
+                        lockedOutpoints = listOf(
+                            MintlayerParsedUtxo(
+                                outpoint = MintlayerOutpoint("Transaction", newUnstakeTx, 0, true),
+                                utxoType = "LockThenTransfer",
+                                destination = spendDestAddr,
+                                isTokenV1 = false,
+                                coinAtoms = BigInteger("50000000000000"),
+                                lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+                                lockValue = 7_200L
+                            )
+                        ),
+                        transactionHistoryIds = listOf(newUnstakeTx)
+                    )
+                    else -> AddressUtxoReconciliationReport(address, UtxoReconciliationStatus.UNINDEXED_ZERO_ADDRESS, 404)
+                }
+            }
+            override suspend fun fetchSpendableUtxos(address: String) = emptyList<MintlayerParsedUtxo>()
+            override suspend fun fetchDelegations(address: String): JSONArray? = null
+            override suspend fun fetchOpenOrders(offset: Int, items: Int): JSONArray = JSONArray()
+            override suspend fun resolveTokenDecimalsAndSymbol(tokenId: String) = Triple("TKN", 8, "")
+            override suspend fun fetchNftMetadata(nftId: String): JSONObject? = null
+            override suspend fun fetchTransactionDetailJson(txId: String): JSONObject? {
+                return if (txId.equals(newUnstakeTx, ignoreCase = true)) {
+                    JSONObject()
+                        .put("id", newUnstakeTx)
+                        .put("block_height", 800_050L)
+                        .put("timestamp", "1797697480")
+                        .put(
+                            "inputs",
+                            JSONArray().put(
+                                JSONObject().put(
+                                    "input",
+                                    JSONObject().put("input_type", "Account").put("account_type", "DelegationBalance").put("delegation_id", delegationId1)
+                                )
+                            )
+                        )
+                } else null
+            }
+        }
+
+        val engine = WalletHdSyncEngine(cryptoEngine = fakeCryptoEngine, indexer = indexer, gapLimit = 2)
+        val fastSnap = engine.refreshFastPath(ByteArray(33) { 2 }, previousSnapshot = prevSnap)
+        assertNotNull(fastSnap)
+        assertTrue(
+            "Fast-path MUST query 0-balance delegation spendDestination even when >24 larger liquid addresses exist",
+            spendDestAddr.lowercase() in queriedAddrs
+        )
+        lockedAddrs.forEach { lockedAddr ->
+            assertTrue(
+                "Fast-path MUST include ALL 26 locked addresses without dropping behind take(24)",
+                lockedAddr.lowercase() in queriedAddrs
+            )
+        }
+        assertEquals(1, fastSnap!!.unbondingLocks.size)
+        assertEquals(7_150L, fastSnap.unbondingLocks.first().remainingBlocksEstimate)
+
+        // ViewModel reconcilePartialWalletSnapshot must re-derive remainingBlocksEstimate against safeTip
+        val incomingHigherTipPartial = fastSnap.copy(
+            chainTipHeight = 801_000L,
+            spendableMlAtoms = BigInteger.ZERO,
+            stakedMlAtoms = BigInteger.ZERO,
+            unbondingLockedMlAtoms = BigInteger.ZERO,
+            derivedAddresses = emptyList(),
+            unbondingLocks = emptyList(),
+            isCompleteGapVerified = false
+        )
+        val reconciled = MintlayerSurveillanceViewModel.reconcilePartialWalletSnapshot(
+            previous = fastSnap,
+            incoming = incomingHigherTipPartial
+        )
+        assertEquals(801_000L, reconciled.chainTipHeight)
+        assertEquals(
+            "Preserved locks on partial sync must recalculate remainingBlocksEstimate for safeTip=801,000",
+            6_250L,
+            reconciled.unbondingLocks.first().remainingBlocksEstimate
+        )
+
+        // ViewModel mergeWalletSummariesMonotonically: UTXO-failed locked address preserves lock & spent locks clear lockedUtxoCount
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = MintlayerSurveillanceViewModel(app)
+        val childAddr = deterministicMtc(0, 75)
+        val childLock = WalletUnbondingLockPosition(
+            sourceTxId = "ee".repeat(32),
+            outputIndex = 0,
+            destinationAddress = childAddr,
+            amountAtoms = BigInteger("100000000000000"),
+            lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 3_000L,
+            fundingBlockHeight = 800_000L,
+            metadataResolved = true
+        )
+        val prevSummary = WalletSummary(
+            address = receiveAddr0,
+            clusterRootAddress = receiveAddr0,
+            liquidBalanceMl = 100.0,
+            lockedBalanceMl = 1_000.0,
+            totalControlledMl = 1_100.0,
+            lockedUtxoCount = 2,
+            utxoCrossChecked = true,
+            derivedAddresses = listOf(
+                HdDerivedAddressInfo(receiveAddr0, "Seed", liquidBalanceMl = 100.0, lockedBalanceMl = 0.0, txCount = 5, utxoVerified = true),
+                HdDerivedAddressInfo(childAddr, "Derived", liquidBalanceMl = 25.0, lockedBalanceMl = 1_000.0, txCount = 3, utxoVerified = true, lockedUtxoCount = 2)
+            ),
+            unbondingLocks = listOf(childLock)
+        )
+        // Partial refresh where childAddr summary succeeded (txCount=3, liquid=25, locked=1000) but its /all-utxos failed (utxoVerified=false)
+        val incomingChildUtxoFailed = prevSummary.copy(
+            isAuthoritativeLiveScan = false,
+            utxoCrossChecked = true,
+            lockedUtxoCount = 0,
+            derivedAddresses = listOf(
+                HdDerivedAddressInfo(receiveAddr0, "Seed", liquidBalanceMl = 100.0, lockedBalanceMl = 0.0, txCount = 5, utxoVerified = true),
+                HdDerivedAddressInfo(childAddr, "Derived", liquidBalanceMl = 25.0, lockedBalanceMl = 1_000.0, txCount = 3, utxoVerified = false, lockedUtxoCount = 0)
+            ),
+            unbondingLocks = emptyList()
+        )
+        val mergedUtxoFailed = vm.mergeWalletSummariesMonotonically(prevSummary, incomingChildUtxoFailed)
+        assertEquals(
+            "Lock on address whose /all-utxos failed (utxoVerified=false, locked>0) must be preserved",
+            listOf(childLock.sourceTxId),
+            mergedUtxoFailed.unbondingLocks.map { it.sourceTxId }
+        )
+
+        // When locks mature & are spent (lockedBalanceMl=0, utxoVerified=true), lockedUtxoCount MUST clear to 0 (not stay stuck at 2!)
+        val incomingAllSpent = prevSummary.copy(
+            isAuthoritativeLiveScan = false,
+            utxoCrossChecked = true,
+            liquidBalanceMl = 1_100.0,
+            lockedBalanceMl = 0.0,
+            totalControlledMl = 1_100.0,
+            lockedUtxoCount = 0,
+            derivedAddresses = listOf(
+                HdDerivedAddressInfo(receiveAddr0, "Seed", liquidBalanceMl = 100.0, lockedBalanceMl = 0.0, txCount = 5, utxoVerified = true, lockedUtxoCount = 0),
+                HdDerivedAddressInfo(childAddr, "Derived", liquidBalanceMl = 1_025.0, lockedBalanceMl = 0.0, txCount = 4, utxoVerified = true, lockedUtxoCount = 0)
+            ),
+            unbondingLocks = emptyList()
+        )
+        val mergedSpent = vm.mergeWalletSummariesMonotonically(prevSummary, incomingAllSpent)
+        assertTrue(mergedSpent.unbondingLocks.isEmpty())
+        assertEquals("lockedUtxoCount must drop to 0 once unstakes mature and spend", 0, mergedSpent.lockedUtxoCount)
     }
 }

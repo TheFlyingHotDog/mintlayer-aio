@@ -392,17 +392,7 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
             val eligible = locks
                 .filter { it.lockType != com.example.data.remote.MintlayerLockType.POOL_STAKER_LOCK }
                 .map { lk ->
-                    val unlockH = lk.unlockBlockHeight
-                    if (!lk.isPendingMempool && currentChainHeight > 0L && unlockH != null) {
-                        val liveRem = (unlockH - currentChainHeight).coerceAtLeast(0L)
-                        if (lk.remainingBlocksEstimate == null || liveRem < lk.remainingBlocksEstimate) {
-                            lk.copy(remainingBlocksEstimate = liveRem)
-                        } else {
-                            lk
-                        }
-                    } else {
-                        lk
-                    }
+                    if (currentChainHeight > 0L) lk.withLiveChainHeight(currentChainHeight) else lk
                 }
             if (eligible.isEmpty()) return WidgetUnbondingSummary()
             val active = eligible

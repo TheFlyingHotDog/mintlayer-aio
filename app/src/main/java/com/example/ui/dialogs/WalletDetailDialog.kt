@@ -122,6 +122,8 @@ fun WalletDetailBottomSheet(
     onSelectScopeMode: (WalletScopeMode) -> Unit = {},
     poolNamesById: Map<String, String> = emptyMap(),
     onInspectUnbondingTx: ((String) -> Unit)? = null,
+    currentChainHeight: Long = 0L,
+    observedBlockTimeSec: Double = 120.0,
     modifier: Modifier = Modifier
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -496,7 +498,9 @@ fun WalletDetailBottomSheet(
                     stats = stakingStats,
                     projection = projection,
                     poolNamesById = watchedPoolNamesById,
-                    onInspectUnbondingTx = onInspectUnbondingTx
+                    onInspectUnbondingTx = onInspectUnbondingTx,
+                    currentChainHeight = currentChainHeight,
+                    observedBlockTimeSec = observedBlockTimeSec
                 )
 
                 // Inline Verified Delegations Breakdown inside Deep Dive

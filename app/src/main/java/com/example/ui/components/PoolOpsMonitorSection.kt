@@ -549,11 +549,10 @@ fun PoolOpsMonitorHost(
                         .joinToString(",") { "${it.id}=${it.blocksRemaining}:${it.pendingMempool}" }
                     "$poolPart|$delgPart"
                 }
-                val liveNowMs = if (telemetryAnomalies.isNotEmpty() || events.isNotEmpty() || hasUnbondingCountdown) {
-                    rememberLiveTickerNowMs(intervalMs = 30_000L)
-                } else {
-                    remember { System.currentTimeMillis() }
-                }
+                val liveNowMs = rememberLiveTickerNowMs(
+                    intervalMs = 30_000L,
+                    enabled = telemetryAnomalies.isNotEmpty() || events.isNotEmpty() || hasUnbondingCountdown
+                )
                 val unbondingAnchorMs = remember(unbondingAnchorKey) { liveNowMs }
                 val unbondingElapsedSec = ((liveNowMs - unbondingAnchorMs) / 1000L).coerceAtLeast(0L)
                 val observedBlockTimeSec = h?.telemetry?.networkPulse?.observedAvgBlockTimeSec
@@ -636,7 +635,8 @@ fun PoolOpsMonitorHost(
                             hideBalances = hideBalances,
                             observedBlockTimeSec = observedBlockTimeSec,
                             nowMs = liveNowMs,
-                            elapsedSinceAnchorSec = unbondingElapsedSec
+                            elapsedSinceAnchorSec = unbondingElapsedSec,
+                            anchorMs = unbondingAnchorMs
                         )
                     }
                 }
@@ -657,7 +657,8 @@ fun PoolOpsMonitorHost(
                             hideBalances = hideBalances,
                             observedBlockTimeSec = observedBlockTimeSec,
                             nowMs = liveNowMs,
-                            elapsedSinceAnchorSec = unbondingElapsedSec
+                            elapsedSinceAnchorSec = unbondingElapsedSec,
+                            anchorMs = unbondingAnchorMs
                         )
                     }
                 }
@@ -2044,7 +2045,8 @@ private fun PoolOpsPoolRowCard(
     hideBalances: Boolean = false,
     observedBlockTimeSec: Double = 120.0,
     nowMs: Long = System.currentTimeMillis(),
-    elapsedSinceAnchorSec: Long = 0L
+    elapsedSinceAnchorSec: Long = 0L,
+    anchorMs: Long? = null
 ) {
     val roleAccent = if (pool.role.equals("OPERATED", ignoreCase = true)) MintlayerGreen else NeonCyan
     Column(
@@ -2103,7 +2105,8 @@ private fun PoolOpsPoolRowCard(
                 pool = pool,
                 observedBlockTimeSec = observedBlockTimeSec,
                 nowMs = nowMs,
-                elapsedSinceAnchorSec = elapsedSinceAnchorSec
+                elapsedSinceAnchorSec = elapsedSinceAnchorSec,
+                anchorMs = anchorMs
             )
         }
         if (pool.healthFlags.isNotEmpty() || pool.isDecommissioned) {
