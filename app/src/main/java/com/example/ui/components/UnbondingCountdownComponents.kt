@@ -366,7 +366,7 @@ fun UnbondingLockCountdownRowCard(
             val total = effectiveLock.totalLockBlocks
             val rem = effectiveLock.remainingBlocksEstimate
             if (total != null && rem != null) {
-                append("${String.format(Locale.US, "%,d", rem)} / ${String.format(Locale.US, "%,d", total)} blks")
+                append("${String.format(Locale.US, "%,d", rem)} of ${String.format(Locale.US, "%,d", total)} blks left")
             }
             if (progress != null) {
                 if (isNotEmpty()) append(" • ")
@@ -413,28 +413,32 @@ fun UnbondingLockCountdownRowCard(
 @Composable
 fun PoolOpsPoolUnbondingStrip(
     pool: PoolOpsPoolSnapshot,
+    currentChainHeight: Long = 0L,
     observedBlockTimeSec: Double = 120.0,
     nowMs: Long = System.currentTimeMillis(),
     elapsedSinceAnchorSec: Long = 0L,
     anchorMs: Long? = null,
     modifier: Modifier = Modifier
 ) {
-    if (!pool.isUnbonding) return
+    val effectivePool = remember(pool, currentChainHeight) {
+        if (currentChainHeight > 0L) pool.withLiveChainHeight(currentChainHeight) else pool
+    }
+    if (!effectivePool.isUnbonding) return
     val safeBlockSec = if (observedBlockTimeSec.isFinite() && observedBlockTimeSec in 30.0..600.0) {
         observedBlockTimeSec
     } else {
         120.0
     }
-    val remBlocks = pool.unbondingBlocksRemaining.coerceAtLeast(0L)
-    val totalBlocks = pool.unbondingTotalBlocks.coerceAtLeast(1L)
-    val rawEtaSec = if (pool.unbondingEtaSeconds > 0L) {
-        pool.unbondingEtaSeconds
-    } else {
-        (remBlocks * safeBlockSec).toLong()
+    val remBlocks = effectivePool.unbondingBlocksRemaining.coerceAtLeast(0L)
+    val totalBlocks = effectivePool.unbondingTotalBlocks.coerceAtLeast(1L)
+    val rawEtaSec = when {
+        remBlocks > 0L -> (remBlocks * safeBlockSec).toLong()
+        effectivePool.unbondingEtaSeconds > 0L -> effectivePool.unbondingEtaSeconds
+        else -> 0L
     }
     val clampedElapsed = elapsedSinceAnchorSec.coerceIn(0L, (safeBlockSec.toLong() - 1L).coerceAtLeast(0L))
     val etaSec = if (remBlocks == 0L) 0L else (rawEtaSec - clampedElapsed).coerceAtLeast(1L)
-    val progress = pool.unbondingProgressFraction
+    val progress = effectivePool.unbondingProgressFraction
     val etaShort = formatUnbondingEtaDuration(etaSec)
     val unlockDate = when {
         remBlocks == 0L -> null
@@ -450,7 +454,7 @@ fun PoolOpsPoolUnbondingStrip(
             .background(accent.copy(alpha = 0.11f))
             .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(7.dp))
             .padding(8.dp)
-            .testTag("poolops_pool_unbonding_countdown_${pool.poolId}"),
+            .testTag("poolops_pool_unbonding_countdown_${effectivePool.poolId}"),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Row(
@@ -505,13 +509,13 @@ fun PoolOpsPoolUnbondingStrip(
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
-                text = "${String.format(Locale.US, "%,d", remBlocks)} / ${String.format(Locale.US, "%,d", totalBlocks)} blks (${String.format(Locale.US, "%.1f", progress * 100f)}%)",
+                text = "${String.format(Locale.US, "%,d", remBlocks)} of ${String.format(Locale.US, "%,d", totalBlocks)} blks left (${String.format(Locale.US, "%.1f", progress * 100f)}%)",
                 color = TextSecondary,
                 fontFamily = RobotoMonoFontFamily,
                 fontSize = 10.5.sp
             )
             val rightText = buildString {
-                pool.unbondingUnlockHeight?.let { append("Unlock #${String.format(Locale.US, "%,d", it)}") }
+                effectivePool.unbondingUnlockHeight?.let { append("Unlock #${String.format(Locale.US, "%,d", it)}") }
                 if (!unlockDate.isNullOrBlank()) {
                     if (isNotEmpty()) append(" • ")
                     append(unlockDate)
@@ -534,6 +538,7 @@ fun PoolOpsPoolUnbondingStrip(
 fun PoolOpsUnbondingDelegationCard(
     lock: PoolOpsUnbondingDelegationSnapshot,
     hideBalances: Boolean = false,
+    currentChainHeight: Long = 0L,
     observedBlockTimeSec: Double = 120.0,
     nowMs: Long = System.currentTimeMillis(),
     elapsedSinceAnchorSec: Long = 0L,
@@ -541,37 +546,47 @@ fun PoolOpsUnbondingDelegationCard(
     modifier: Modifier = Modifier
 ) {
     val bech32mMode = LocalBech32mDisplayMode.current
+    val effectiveLock = remember(lock, currentChainHeight) {
+        if (currentChainHeight > 0L) lock.withLiveChainHeight(currentChainHeight) else lock
+    }
     val safeBlockSec = if (observedBlockTimeSec.isFinite() && observedBlockTimeSec in 30.0..600.0) {
         observedBlockTimeSec
     } else {
         120.0
     }
-    val matured = lock.isMatured
-    val accent = if (matured) MintlayerGreen else WhaleGold
-    val remBlocks = lock.blocksRemaining.coerceAtLeast(0L)
-    val totalBlocks = lock.totalBlocks.coerceAtLeast(1L)
+    val matured = effectiveLock.isMatured
+    val isPoolDecomm = effectiveLock.kind.equals("pool_decommission", ignoreCase = true)
+    val accent = when {
+        matured -> MintlayerGreen
+        isPoolDecomm -> FieryRed
+        else -> WhaleGold
+    }
+    val remBlocks = effectiveLock.blocksRemaining.coerceAtLeast(0L)
+    val totalBlocks = effectiveLock.totalBlocks.coerceAtLeast(1L)
     val rawEtaSec = when {
         matured -> 0L
-        lock.etaSeconds > 0L -> lock.etaSeconds
-        lock.pendingMempool -> ((if (remBlocks > 0L) remBlocks else totalBlocks) * safeBlockSec).toLong()
-        else -> (remBlocks * safeBlockSec).toLong()
+        effectiveLock.pendingMempool -> ((if (remBlocks > 0L) remBlocks else totalBlocks) * safeBlockSec).toLong()
+        remBlocks > 0L -> (remBlocks * safeBlockSec).toLong()
+        effectiveLock.etaSeconds > 0L -> effectiveLock.etaSeconds
+        else -> 0L
     }
-    val clampedElapsed = if (lock.pendingMempool) {
+    val clampedElapsed = if (effectiveLock.pendingMempool) {
         0L
     } else {
         elapsedSinceAnchorSec.coerceIn(0L, (safeBlockSec.toLong() - 1L).coerceAtLeast(0L))
     }
     val etaSec = if (matured) 0L else (rawEtaSec - clampedElapsed).coerceAtLeast(1L)
-    val progress = lock.progressFraction
+    val progress = effectiveLock.progressFraction
     val etaShort = formatUnbondingEtaDuration(etaSec)
     val unlockDate = when {
-        lock.pendingMempool || matured -> null
+        effectiveLock.pendingMempool || matured -> null
         anchorMs != null -> formatEstimatedUnlockDate(rawEtaSec, anchorMs)
         else -> formatEstimatedUnlockDate(etaSec, nowMs)
     }
     val badgeText = when {
         matured -> "MATURED"
-        lock.kind.equals("delegation_unstake", ignoreCase = true) -> "DELEGATION UNSTAKING"
+        isPoolDecomm -> "POOL UNBONDING"
+        effectiveLock.kind.equals("delegation_unstake", ignoreCase = true) -> "DELEGATION UNSTAKING"
         else -> "DELEGATION HARVEST LOCK"
     }
 
@@ -582,7 +597,7 @@ fun PoolOpsUnbondingDelegationCard(
             .background(ObsidianBackground)
             .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
             .padding(9.dp)
-            .testTag("poolops_delegation_unbonding_countdown_${lock.id}"),
+            .testTag("poolops_delegation_unbonding_countdown_${effectiveLock.id}"),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(
@@ -611,7 +626,7 @@ fun PoolOpsUnbondingDelegationCard(
                     )
                 }
                 Text(
-                    text = lock.poolLabel.ifBlank { formatBech32mIdentifier(lock.poolId, bech32mMode) },
+                    text = effectiveLock.poolLabel.ifBlank { formatBech32mIdentifier(effectiveLock.poolId, bech32mMode) },
                     color = TextPrimary,
                     fontFamily = RobotoMonoFontFamily,
                     fontWeight = FontWeight.Bold,
@@ -621,7 +636,7 @@ fun PoolOpsUnbondingDelegationCard(
             Text(
                 text = when {
                     matured -> "SPENDABLE"
-                    lock.pendingMempool -> "MEMPOOL • $etaShort"
+                    effectiveLock.pendingMempool -> "MEMPOOL • $etaShort"
                     else -> "$etaShort left"
                 },
                 color = accent,
@@ -636,15 +651,15 @@ fun PoolOpsUnbondingDelegationCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (hideBalances) "•••• ML" else "${String.format(Locale.US, "%,.2f", lock.amountMl)} ML",
+                text = if (hideBalances) "•••• ML" else "${String.format(Locale.US, "%,.2f", effectiveLock.amountMl)} ML",
                 color = TextPrimary,
                 fontFamily = RobotoMonoFontFamily,
                 fontWeight = FontWeight.Bold,
                 fontSize = 12.5.sp
             )
-            if (lock.delegationId.isNotBlank()) {
+            if (effectiveLock.delegationId.isNotBlank()) {
                 Text(
-                    text = formatBech32mIdentifier(lock.delegationId, bech32mMode),
+                    text = formatBech32mIdentifier(effectiveLock.delegationId, bech32mMode),
                     color = NeonCyan,
                     fontFamily = RobotoMonoFontFamily,
                     fontSize = 10.5.sp
@@ -672,18 +687,18 @@ fun PoolOpsUnbondingDelegationCard(
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
-                text = if (lock.pendingMempool) {
+                text = if (effectiveLock.pendingMempool) {
                     "Awaiting block confirmation (${String.format(Locale.US, "%,d", totalBlocks)} blks)"
                 } else {
-                    "${String.format(Locale.US, "%,d", remBlocks)} / ${String.format(Locale.US, "%,d", totalBlocks)} blks (${String.format(Locale.US, "%.1f", progress * 100f)}%)"
+                    "${String.format(Locale.US, "%,d", remBlocks)} of ${String.format(Locale.US, "%,d", totalBlocks)} blks left (${String.format(Locale.US, "%.1f", progress * 100f)}%)"
                 },
                 color = TextSecondary,
                 fontFamily = RobotoMonoFontFamily,
                 fontSize = 10.5.sp
             )
             val rightText = buildString {
-                if (!lock.pendingMempool && lock.unlockHeight != null) {
-                    append("Unlock #${String.format(Locale.US, "%,d", lock.unlockHeight)}")
+                if (!effectiveLock.pendingMempool && effectiveLock.unlockHeight != null) {
+                    append("Unlock #${String.format(Locale.US, "%,d", effectiveLock.unlockHeight)}")
                 }
                 if (!unlockDate.isNullOrBlank()) {
                     if (isNotEmpty()) append(" • ")

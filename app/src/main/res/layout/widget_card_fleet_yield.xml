@@ -242,5 +242,31 @@
                 android:textSize="10.5sp"
                 android:textStyle="bold" />
         </LinearLayout>
+
+        <TextView
+            android:id="@+id/widget_fleet_luck_meta"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="5dp"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:maxLines="1"
+            android:text="Luck --%"
+            android:textColor="#94A3B8"
+            android:textSize="10sp"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/widget_fleet_unbonding_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:maxLines="2"
+            android:text="Pool Unbonding: --"
+            android:textColor="#FBBF24"
+            android:textSize="10.5sp"
+            android:visibility="gone" />
     </LinearLayout>
 </FrameLayout>

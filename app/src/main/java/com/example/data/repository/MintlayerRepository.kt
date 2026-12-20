@@ -147,6 +147,17 @@ class MintlayerRepository(
 
     fun isPriorityWalletSyncActive(): Boolean = priorityWalletSyncCounter.get() > 0
 
+    fun notifyMonotonicMainnetTipHeight(blockHeight: Long) {
+        if (blockHeight <= 0L || deterministicTestStreamsActive.get()) return
+        _marketOverview.update { cur ->
+            if (blockHeight <= cur.latestBlockHeight) cur
+            else cur.copy(
+                latestBlockHeight = blockHeight,
+                network = NetworkType.MAINNET
+            )
+        }
+    }
+
     fun notifyExternalMainnetTipObserved(blockHeight: Long, latencyMs: Long = 120L) {
         if (blockHeight <= 0L || deterministicTestStreamsActive.get()) return
         _marketOverview.update { cur ->

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -89,10 +90,12 @@ import com.example.poolops.DiscoveredPoolOpsNode
 import com.example.poolops.ParsedColdDecommissionUri
 import com.example.poolops.PoolOpsColdDecommissionUriParser
 import com.example.poolops.PoolOpsCoreUpgradeReadiness
+import com.example.poolops.PoolOpsHarvestQueueTelemetry
 import com.example.poolops.PoolOpsHealthSnapshot
 import com.example.poolops.PoolOpsLanDiscovery
 import com.example.poolops.PoolOpsNodeStatus
 import com.example.poolops.PoolOpsPairingConfig
+import com.example.poolops.PoolOpsStakingTelemetry
 import com.example.poolops.PoolOpsPairingUriParser
 import com.example.poolops.PoolOpsPoolSnapshot
 import com.example.poolops.PoolOpsSseEvent
@@ -131,6 +134,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import javax.crypto.Cipher
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -143,8 +147,8 @@ fun PoolOpsMonitorHost(
     val health by viewModel.poolOpsHealth.collectAsState()
     val pools by viewModel.poolOpsPools.collectAsState()
     val unbondingDelegations by viewModel.poolOpsUnbondingDelegations.collectAsState()
-    val payloadObservedBlockTimeSec by viewModel.poolOpsObservedBlockTimeSec.collectAsState()
     val events by viewModel.poolOpsRecentEvents.collectAsState()
+    val market by viewModel.marketOverview.collectAsState()
     val isSyncing by viewModel.isSyncingPoolOps.collectAsState()
     val statusMsg by viewModel.poolOpsStatusMessage.collectAsState()
     val hideBalances by viewModel.hideBalances.collectAsState()
@@ -407,13 +411,82 @@ fun PoolOpsMonitorHost(
                         } else {
                             "—"
                         },
-                        subtext = if (h != null && h.staking.expectedBlocks7d > 0.0) {
-                            "Expected 7d: ${String.format(Locale.US, "%.1f", h.staking.expectedBlocks7d)}"
+                        subtext = if (h != null && h.status != PoolOpsNodeStatus.OFFLINE) {
+                            val luck = formatBlockLuckSummary(h.staking.blocksProduced7d, h.staking.expectedBlocks7d)
+                            when {
+                                luck != null -> "Luck ${luck.first}% • Exp ${String.format(Locale.US, "%.1f", h.staking.expectedBlocks7d)}"
+                                h.staking.expectedBlocks7d > 0.0 -> "Expected 7d: ${String.format(Locale.US, "%.1f", h.staking.expectedBlocks7d)}"
+                                else -> "Block production tracker"
+                            }
                         } else {
                             "Block production tracker"
                         },
                         accent = WhaleGold,
                         modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Live ticker shared across anomalies, unbonding countdowns, luck age, autopilot countdown, and SSE timestamps
+                val telemetryAnomalies = h?.telemetry?.anomalies.orEmpty()
+                val liveChainHeight = maxOf(
+                    h?.telemetry?.networkPulse?.currentHeight ?: 0L,
+                    h?.sync?.bestBlockHeight ?: 0L,
+                    market.latestBlockHeight
+                )
+                val effectivePools = remember(pools, liveChainHeight) {
+                    if (liveChainHeight > 0L) pools.map { it.withLiveChainHeight(liveChainHeight) } else pools
+                }
+                val effectiveUnbondingDelegations = remember(unbondingDelegations, liveChainHeight) {
+                    if (liveChainHeight > 0L) unbondingDelegations.map { it.withLiveChainHeight(liveChainHeight) } else unbondingDelegations
+                }
+                val hasUnbondingCountdown = effectivePools.any { it.isUnbonding } ||
+                    effectiveUnbondingDelegations.any { !it.isMatured }
+                val hasAutopilotCountdown = h != null &&
+                    h.status != PoolOpsNodeStatus.OFFLINE &&
+                    (h.telemetry?.harvestQueue?.nextAutopilotSyncInSec ?: -1) >= 0
+                val unbondingAnchorKey = remember(effectivePools, effectiveUnbondingDelegations) {
+                    val poolPart = effectivePools.filter { it.isUnbonding }
+                        .joinToString(",") { "${it.poolId}=${it.unbondingBlocksRemaining}" }
+                    val delgPart = effectiveUnbondingDelegations
+                        .joinToString(",") { "${it.id}=${it.blocksRemaining}:${it.pendingMempool}" }
+                    "$poolPart|$delgPart"
+                }
+                val liveNowMs = rememberLiveTickerNowMs(
+                    intervalMs = if (hasAutopilotCountdown) 15_000L else 30_000L,
+                    enabled = telemetryAnomalies.isNotEmpty() ||
+                        events.isNotEmpty() ||
+                        hasUnbondingCountdown ||
+                        hasAutopilotCountdown ||
+                        (h?.staking?.lastBlockProducedAtMs ?: 0L) > 0L
+                )
+                val unbondingAnchorMs = remember(unbondingAnchorKey) { liveNowMs }
+                val unbondingElapsedSec = ((liveNowMs - unbondingAnchorMs) / 1000L).coerceAtLeast(0L)
+                // Anchor multi-day unbonding countdowns to the consensus target block interval (120s/block)
+                // rather than short-term observed network pulse variance.
+                val countdownBlockTimeSec = com.example.wallet.resolveProtocolCountdownBlockTimeSec(
+                    h?.telemetry?.networkPulse?.targetBlockTimeSec
+                )
+
+                // 7-Day Block Luck % & Last Block Won Strip
+                if (h != null && h.status != PoolOpsNodeStatus.OFFLINE &&
+                    (h.staking.expectedBlocks7d >= 0.05 ||
+                        h.staking.lastBlockProducedHeight > 0L ||
+                        h.staking.lastBlockProducedAtMs > 0L)
+                ) {
+                    PoolOpsFleetLuckBanner(
+                        staking = h.staking,
+                        nowMs = liveNowMs
+                    )
+                }
+
+                // Live Autopilot Harvest Queue & Sync Countdown Strip
+                val harvestQueue = h?.telemetry?.harvestQueue
+                if (h != null && h.status != PoolOpsNodeStatus.OFFLINE && harvestQueue != null) {
+                    PoolOpsAutopilotHarvestStrip(
+                        harvestQueue = harvestQueue,
+                        healthTimestampMs = h.timestampMs,
+                        hideBalances = hideBalances,
+                        nowMs = liveNowMs
                     )
                 }
 
@@ -443,7 +516,17 @@ fun PoolOpsMonitorHost(
                             readiness.daemonVersionSkew -> WhaleGold
                             else -> MintlayerGreen
                         }
-                        val blocksRemText = readiness.blocksRemaining?.let { rem ->
+                        val liveForkTip = maxOf(
+                            h.telemetry?.networkPulse?.currentHeight ?: 0L,
+                            h.sync.bestBlockHeight,
+                            market.latestBlockHeight
+                        )
+                        val effectiveForkRem = if (liveForkTip > 0L) {
+                            (readiness.consensusForkHeight - liveForkTip).coerceAtLeast(0L)
+                        } else {
+                            readiness.blocksRemaining
+                        }
+                        val blocksRemText = effectiveForkRem?.let { rem ->
                             if (rem > 0L) " • ${String.format(Locale.US, "%,d", rem)} blocks until #${String.format(Locale.US, "%,d", readiness.consensusForkHeight)}"
                             else " • Consensus height #${String.format(Locale.US, "%,d", readiness.consensusForkHeight)} active"
                         }.orEmpty()
@@ -539,26 +622,6 @@ fun PoolOpsMonitorHost(
                 }
 
                 // Live ML-PoolOps Telemetry Anomalies
-                val telemetryAnomalies = h?.telemetry?.anomalies.orEmpty()
-                val hasUnbondingCountdown = pools.any { it.isUnbonding } ||
-                    unbondingDelegations.any { !it.isMatured }
-                val unbondingAnchorKey = remember(pools, unbondingDelegations) {
-                    val poolPart = pools.filter { it.isUnbonding }
-                        .joinToString(",") { "${it.poolId}=${it.unbondingBlocksRemaining}" }
-                    val delgPart = unbondingDelegations
-                        .joinToString(",") { "${it.id}=${it.blocksRemaining}:${it.pendingMempool}" }
-                    "$poolPart|$delgPart"
-                }
-                val liveNowMs = rememberLiveTickerNowMs(
-                    intervalMs = 30_000L,
-                    enabled = telemetryAnomalies.isNotEmpty() || events.isNotEmpty() || hasUnbondingCountdown
-                )
-                val unbondingAnchorMs = remember(unbondingAnchorKey) { liveNowMs }
-                val unbondingElapsedSec = ((liveNowMs - unbondingAnchorMs) / 1000L).coerceAtLeast(0L)
-                val observedBlockTimeSec = h?.telemetry?.networkPulse?.observedAvgBlockTimeSec
-                    ?.takeIf { it.isFinite() && it in 30.0..600.0 }
-                    ?: payloadObservedBlockTimeSec.takeIf { it.isFinite() && it in 30.0..600.0 }
-                    ?: (h?.telemetry?.networkPulse?.targetBlockTimeSec?.toDouble() ?: 120.0)
                 if (telemetryAnomalies.isNotEmpty()) {
                     Column(
                         modifier = Modifier
@@ -620,42 +683,45 @@ fun PoolOpsMonitorHost(
                 }
 
                 // Operated & Watched Pools from PoolOps
-                if (pools.isNotEmpty()) {
+                if (effectivePools.isNotEmpty()) {
                     HorizontalDivider(color = BorderSubtle.copy(alpha = 0.7f))
                     Text(
-                        text = "OPERATED & MONITORED POOLS (${pools.size})",
+                        text = "OPERATED & MONITORED POOLS (${effectivePools.size})",
                         color = NeonCyan,
                         fontFamily = RobotoMonoFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 11.5.sp
                     )
-                    pools.forEach { pool ->
+                    effectivePools.forEach { pool ->
                         PoolOpsPoolRowCard(
                             pool = pool,
                             hideBalances = hideBalances,
-                            observedBlockTimeSec = observedBlockTimeSec,
+                            currentChainHeight = liveChainHeight,
+                            observedBlockTimeSec = countdownBlockTimeSec,
                             nowMs = liveNowMs,
                             elapsedSinceAnchorSec = unbondingElapsedSec,
-                            anchorMs = unbondingAnchorMs
+                            anchorMs = unbondingAnchorMs,
+                            onInspectPool = { poolId -> viewModel.lookupExplorerEntity(poolId) }
                         )
                     }
                 }
 
                 // Unbonding / Unstaking Delegations from PoolOps
-                if (unbondingDelegations.isNotEmpty()) {
+                if (effectiveUnbondingDelegations.isNotEmpty()) {
                     HorizontalDivider(color = BorderSubtle.copy(alpha = 0.7f))
                     Text(
-                        text = "UNBONDING DELEGATIONS (${unbondingDelegations.size})",
+                        text = "UNBONDING DELEGATIONS (${effectiveUnbondingDelegations.size})",
                         color = WhaleGold,
                         fontFamily = RobotoMonoFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 11.5.sp
                     )
-                    unbondingDelegations.forEach { delgLock ->
+                    effectiveUnbondingDelegations.forEach { delgLock ->
                         PoolOpsUnbondingDelegationCard(
                             lock = delgLock,
                             hideBalances = hideBalances,
-                            observedBlockTimeSec = observedBlockTimeSec,
+                            currentChainHeight = liveChainHeight,
+                            observedBlockTimeSec = countdownBlockTimeSec,
                             nowMs = liveNowMs,
                             elapsedSinceAnchorSec = unbondingElapsedSec,
                             anchorMs = unbondingAnchorMs
@@ -668,7 +734,8 @@ fun PoolOpsMonitorHost(
                     PoolOpsLiveEventsSection(
                         events = events,
                         nowMs = liveNowMs,
-                        onClearEvents = { viewModel.clearPoolOpsRecentEvents() }
+                        onClearEvents = { viewModel.clearPoolOpsRecentEvents() },
+                        onInspectEntity = { target -> viewModel.lookupExplorerEntity(target) }
                     )
                 }
 
@@ -2038,17 +2105,236 @@ internal fun ColdDecommissionReturnDialog(
     )
 }
 
+internal fun formatBlockLuckSummary(
+    blocks7d: Int,
+    expectedBlocks7d: Double
+): Pair<Int, String>? {
+    if (!expectedBlocks7d.isFinite() || expectedBlocks7d < 0.05) return null
+    val pct = ((blocks7d.coerceAtLeast(0).toDouble() / expectedBlocks7d) * 100.0).roundToInt()
+    val label = "${pct}% luck (${blocks7d.coerceAtLeast(0)} / ${String.format(Locale.US, "%.1f", expectedBlocks7d)} exp)"
+    return pct to label
+}
+
+internal fun formatAutopilotCountdownLabel(
+    nextAutopilotSyncInSec: Int?,
+    healthTimestampMs: Long = 0L,
+    nowMs: Long = System.currentTimeMillis()
+): String {
+    if (nextAutopilotSyncInSec == null || nextAutopilotSyncInSec < 0) return "Autopilot standby"
+    val elapsedSec = if (healthTimestampMs > 0L) {
+        ((nowMs - healthTimestampMs) / 1000L).coerceAtLeast(0L)
+    } else {
+        0L
+    }
+    val remSec = (nextAutopilotSyncInSec.toLong() - elapsedSec).coerceAtLeast(0L)
+    return when {
+        remSec == 0L -> "Autopilot check due"
+        remSec < 60L -> "Next check ~${remSec}s"
+        else -> {
+            val mins = remSec / 60L
+            val secs = remSec % 60L
+            if (secs > 0L) "Next check ~${mins}m ${secs}s" else "Next check ~${mins}m"
+        }
+    }
+}
+
+internal fun formatCompactRelativeAge(timestampMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+    if (timestampMs <= 0L) return "unknown"
+    val diffSec = ((nowMs - timestampMs) / 1000L).coerceAtLeast(0L)
+    return when {
+        diffSec < 60L -> "${diffSec}s ago"
+        diffSec < 3_600L -> "${diffSec / 60L}m ago"
+        diffSec < 86_400L -> "${diffSec / 3_600L}h ago"
+        else -> "${diffSec / 86_400L}d ago"
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PoolOpsPoolRowCard(
+internal fun PoolOpsFleetLuckBanner(
+    staking: PoolOpsStakingTelemetry,
+    nowMs: Long = System.currentTimeMillis(),
+    modifier: Modifier = Modifier
+) {
+    val luck = formatBlockLuckSummary(staking.blocksProduced7d, staking.expectedBlocks7d)
+    val luckAccent = when {
+        luck == null -> NeonCyan
+        luck.first >= 90 -> MintlayerGreen
+        luck.first >= 60 -> WhaleGold
+        else -> FieryRed
+    }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(ObsidianBackground)
+            .border(1.dp, luckAccent.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 9.dp, vertical = 7.dp)
+            .testTag("poolops_fleet_luck_banner"),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (luck != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(luckAccent.copy(alpha = 0.16f))
+                        .border(1.dp, luckAccent.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "7D LUCK ${luck.first}%",
+                        color = luckAccent,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 10.5.sp
+                    )
+                }
+            }
+            Text(
+                text = buildString {
+                    if (luck != null) {
+                        append("${staking.blocksProduced7d} / ${String.format(Locale.US, "%.1f", staking.expectedBlocks7d)} exp")
+                    }
+                    if (staking.blocksProduced30d > 0) {
+                        if (isNotEmpty()) append(" • ")
+                        append("30d: ${staking.blocksProduced30d} blk")
+                    }
+                }.ifBlank { "Block performance active" },
+                color = TextSecondary,
+                fontFamily = RobotoMonoFontFamily,
+                fontSize = 10.5.sp
+            )
+        }
+        val lastBlockLine = when {
+            staking.lastBlockProducedHeight > 0L && staking.lastBlockProducedAtMs > 0L ->
+                "Last block won: #${String.format(Locale.US, "%,d", staking.lastBlockProducedHeight)} • ${formatCompactRelativeAge(staking.lastBlockProducedAtMs, nowMs)}"
+            staking.lastBlockProducedHeight > 0L ->
+                "Last block won: #${String.format(Locale.US, "%,d", staking.lastBlockProducedHeight)}"
+            staking.lastBlockProducedAtMs > 0L ->
+                "Last block won: ${formatCompactRelativeAge(staking.lastBlockProducedAtMs, nowMs)}"
+            else -> null
+        }
+        if (lastBlockLine != null) {
+            Text(
+                text = lastBlockLine,
+                color = TextMuted,
+                fontFamily = RobotoMonoFontFamily,
+                fontSize = 10.5.sp,
+                softWrap = true
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PoolOpsAutopilotHarvestStrip(
+    harvestQueue: PoolOpsHarvestQueueTelemetry,
+    healthTimestampMs: Long = 0L,
+    hideBalances: Boolean = false,
+    nowMs: Long = System.currentTimeMillis(),
+    modifier: Modifier = Modifier
+) {
+    val countdownText = formatAutopilotCountdownLabel(
+        nextAutopilotSyncInSec = harvestQueue.nextAutopilotSyncInSec,
+        healthTimestampMs = healthTimestampMs,
+        nowMs = nowMs
+    )
+    val accent = when {
+        harvestQueue.eligiblePoolCount > 0 -> WhaleGold
+        harvestQueue.nextAutopilotSyncInSec != null && harvestQueue.nextAutopilotSyncInSec >= 0 -> MintlayerGreen
+        else -> NeonCyan
+    }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(ObsidianBackground)
+            .border(1.dp, accent.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 9.dp, vertical = 7.dp)
+            .testTag("poolops_autopilot_harvest_strip"),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = "AUTOPILOT HARVEST",
+                color = accent,
+                fontFamily = RobotoMonoFontFamily,
+                fontWeight = FontWeight.Black,
+                fontSize = 10.5.sp
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(accent.copy(alpha = 0.16f))
+                    .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                    .testTag("poolops_autopilot_countdown_pill")
+            ) {
+                Text(
+                    text = countdownText,
+                    color = accent,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.sp
+                )
+            }
+        }
+        val harvestedStr = if (hideBalances) {
+            "•••• ML"
+        } else {
+            "${String.format(Locale.US, "%,.2f", harvestQueue.totalAutoHarvestedMl)} ML"
+        }
+        val queueParts = buildList {
+            add("Queue: ${harvestQueue.eligiblePoolCount}")
+            add("Batch: ${harvestQueue.nextBatchCount}/${harvestQueue.maxPerTick.coerceAtLeast(1)}")
+            if (harvestQueue.remainingAfterNextBatch > 0) {
+                add("+${harvestQueue.remainingAfterNextBatch} queued")
+            }
+            if (harvestQueue.inMempoolCooldownCount > 0) {
+                add("${harvestQueue.inMempoolCooldownCount} cooldown")
+            }
+            add("Harvested: $harvestedStr")
+        }.joinToString(" • ")
+        Text(
+            text = queueParts,
+            color = TextSecondary,
+            fontFamily = RobotoMonoFontFamily,
+            fontSize = 10.5.sp,
+            softWrap = true
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PoolOpsPoolRowCard(
     pool: PoolOpsPoolSnapshot,
     hideBalances: Boolean = false,
+    currentChainHeight: Long = 0L,
     observedBlockTimeSec: Double = 120.0,
     nowMs: Long = System.currentTimeMillis(),
     elapsedSinceAnchorSec: Long = 0L,
-    anchorMs: Long? = null
+    anchorMs: Long? = null,
+    onInspectPool: ((String) -> Unit)? = null
 ) {
     val roleAccent = if (pool.role.equals("OPERATED", ignoreCase = true)) MintlayerGreen else NeonCyan
+    val canInspect = onInspectPool != null && pool.poolId.isNotBlank()
+    val satPct = pool.saturationPercent.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+    val satAccent = when {
+        satPct >= 100.0 -> FieryRed
+        satPct >= 85.0 -> WhaleGold
+        else -> MintlayerGreen
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2059,7 +2345,11 @@ private fun PoolOpsPoolRowCard(
                 if (pool.isDecommissioned) FieryRed.copy(alpha = 0.65f) else roleAccent.copy(alpha = 0.35f),
                 RoundedCornerShape(8.dp)
             )
-            .padding(9.dp),
+            .let { base ->
+                if (canInspect) base.clickable { onInspectPool!!.invoke(pool.poolId) } else base
+            }
+            .padding(9.dp)
+            .testTag("poolops_pool_row_${pool.poolId}"),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(
@@ -2100,9 +2390,84 @@ private fun PoolOpsPoolRowCard(
             fontSize = 11.sp,
             softWrap = true
         )
+        if (pool.totalStakedMl > 0.0 || pool.operatorPledgeMl > 0.0 || pool.delegatorCount > 0 || pool.blocksProduced7d > 0) {
+            val totalStakeStr = if (hideBalances) "•••• ML" else "${String.format(Locale.US, "%,.0f", pool.totalStakedMl)} ML"
+            val pledgeStr = if (hideBalances) "••••" else String.format(Locale.US, "%,.0f", pool.operatorPledgeMl)
+            val delgStr = if (hideBalances) "••••" else String.format(Locale.US, "%,.0f", pool.delegatedBalanceMl)
+            val detailParts = buildList {
+                if (pool.totalStakedMl > 0.0 || pool.operatorPledgeMl > 0.0) {
+                    add("Stake $totalStakeStr ($pledgeStr pledge / $delgStr delg)")
+                }
+                if (pool.delegatorCount > 0) {
+                    add("${pool.delegatorCount} delegator${if (pool.delegatorCount == 1) "" else "s"}")
+                }
+                if (pool.blocksProduced7d > 0) {
+                    add("7d: ${pool.blocksProduced7d} blk")
+                }
+                if (pool.costPerBlockMl > 0.0) {
+                    add("Cost ${String.format(Locale.US, "%.1f", pool.costPerBlockMl)} ML")
+                }
+            }.joinToString(" • ")
+            if (detailParts.isNotBlank()) {
+                Text(
+                    text = detailParts,
+                    color = TextMuted,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontSize = 10.5.sp,
+                    softWrap = true
+                )
+            }
+        }
+        if (satPct > 0.0 && !pool.isDecommissioned) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("poolops_pool_saturation_${pool.poolId}"),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Saturation ${String.format(Locale.US, "%.1f%%", satPct)}",
+                        color = satAccent,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp
+                    )
+                    if (satPct >= 85.0) {
+                        Text(
+                            text = if (satPct >= 100.0) "OVERSATURATED" else "NEAR SATURATION",
+                            color = satAccent,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 9.5.sp
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(BorderSubtle.copy(alpha = 0.45f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth((satPct / 100.0).toFloat().coerceIn(0.02f, 1f))
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(satAccent)
+                    )
+                }
+            }
+        }
         if (pool.isUnbonding) {
             PoolOpsPoolUnbondingStrip(
                 pool = pool,
+                currentChainHeight = currentChainHeight,
                 observedBlockTimeSec = observedBlockTimeSec,
                 nowMs = nowMs,
                 elapsedSinceAnchorSec = elapsedSinceAnchorSec,
@@ -2829,15 +3194,45 @@ internal fun formatPoolOpsEventTimestamp(
     return "$absolute ($relative)"
 }
 
+internal enum class PoolOpsEventFilter(val label: String) {
+    ALL("ALL"),
+    ALERTS("ALERTS"),
+    BLOCKS("BLOCKS"),
+    DELEGATIONS("DELEGATIONS")
+}
+
+internal fun matchesPoolOpsEventFilter(ev: PoolOpsSseEvent, filter: PoolOpsEventFilter): Boolean {
+    val type = ev.eventType.trim().lowercase(Locale.US)
+    val sev = ev.severity.trim().uppercase(Locale.US)
+    return when (filter) {
+        PoolOpsEventFilter.ALL -> true
+        PoolOpsEventFilter.BLOCKS -> type == "block_produced"
+        PoolOpsEventFilter.DELEGATIONS -> type in setOf(
+            "delegation_surge",
+            "pool_decommissioned",
+            "pool_margin_changed",
+            "pool_cost_changed"
+        )
+        PoolOpsEventFilter.ALERTS -> sev == "CRITICAL" || sev == "HIGH" ||
+            (type != "block_produced" && type != "mempool_tx_seen")
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PoolOpsLiveEventsSection(
     events: List<PoolOpsSseEvent>,
     onClearEvents: () -> Unit,
     nowMs: Long = System.currentTimeMillis(),
     timeZone: TimeZone = TimeZone.getDefault(),
-    locale: Locale = Locale.getDefault()
+    locale: Locale = Locale.getDefault(),
+    onInspectEntity: ((String) -> Unit)? = null
 ) {
     if (events.isEmpty()) return
+    var selectedFilter by remember { mutableStateOf(PoolOpsEventFilter.ALL) }
+    val filteredEvents = remember(events, selectedFilter) {
+        events.filter { matchesPoolOpsEventFilter(it, selectedFilter) }
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2885,19 +3280,76 @@ internal fun PoolOpsLiveEventsSection(
                 )
             }
         }
-        events.take(4).forEach { ev ->
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            PoolOpsEventFilter.entries.forEach { filter ->
+                val count = if (filter == PoolOpsEventFilter.ALL) {
+                    events.size
+                } else {
+                    events.count { matchesPoolOpsEventFilter(it, filter) }
+                }
+                val isSelected = selectedFilter == filter
+                val chipAccent = when {
+                    isSelected -> WhaleGold
+                    count > 0 -> TextSecondary
+                    else -> TextMuted
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (isSelected) WhaleGold.copy(alpha = 0.18f) else ObsidianBackground)
+                        .border(
+                            1.dp,
+                            if (isSelected) WhaleGold.copy(alpha = 0.75f) else BorderSubtle,
+                            RoundedCornerShape(5.dp)
+                        )
+                        .clickable { selectedFilter = filter }
+                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                        .testTag("poolops_events_filter_${filter.name}")
+                ) {
+                    Text(
+                        text = "${filter.label} ($count)",
+                        color = chipAccent,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = if (isSelected) FontWeight.Black else FontWeight.Bold,
+                        fontSize = 10.sp
+                    )
+                }
+            }
+        }
+        if (filteredEvents.isEmpty()) {
+            Text(
+                text = "No ${selectedFilter.label.lowercase(Locale.US)} events in recent buffer.",
+                color = TextMuted,
+                fontFamily = RobotoMonoFontFamily,
+                fontSize = 10.5.sp,
+                modifier = Modifier.testTag("poolops_events_filter_empty")
+            )
+        }
+        filteredEvents.take(4).forEach { ev ->
             val evAccent = when (ev.severity.uppercase(Locale.US)) {
                 "CRITICAL" -> FieryRed
                 "HIGH" -> WhaleGold
                 else -> NeonCyan
             }
+            val inspectTarget = ev.txHash.trim()
+                .ifBlank { ev.poolId.trim() }
+                .ifBlank { ev.walletAddress.trim() }
+            val canInspect = onInspectEntity != null && inspectTarget.isNotBlank()
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(7.dp))
                     .background(ObsidianBackground)
                     .border(1.dp, evAccent.copy(alpha = 0.4f), RoundedCornerShape(7.dp))
-                    .padding(8.dp),
+                    .let { base ->
+                        if (canInspect) base.clickable { onInspectEntity!!.invoke(inspectTarget) } else base
+                    }
+                    .padding(8.dp)
+                    .testTag("poolops_event_card_${ev.eventId}"),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
@@ -2929,11 +3381,20 @@ internal fun PoolOpsLiveEventsSection(
                         softWrap = true
                     )
                 }
+                if (canInspect) {
+                    val preview = if (inspectTarget.length > 18) "${inspectTarget.take(14)}…" else inspectTarget
+                    Text(
+                        text = "Tap to inspect $preview →",
+                        color = NeonCyan,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 10.sp
+                    )
+                }
             }
         }
-        if (events.size > 4) {
+        if (filteredEvents.size > 4) {
             Text(
-                text = "Showing 4 most recent of ${events.size} events • Tap CLEAR to dismiss all",
+                text = "Showing 4 most recent of ${filteredEvents.size} events • Tap CLEAR to dismiss all",
                 color = TextMuted,
                 fontFamily = RobotoMonoFontFamily,
                 fontSize = 10.sp,

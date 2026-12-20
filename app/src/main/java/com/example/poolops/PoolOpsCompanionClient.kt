@@ -5,6 +5,7 @@ import com.example.util.BoundedLruMap
 import com.example.util.SharedNetworkPool
 import com.example.util.optCleanString
 import com.example.util.readBoundedUtf8
+import com.example.wallet.MINTLAYER_PROTOCOL_TARGET_BLOCK_TIME_SEC
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
@@ -895,7 +896,7 @@ class PoolOpsCompanionClient(
                             o.optLong("unbonding_unlock_height", -1L).takeIf { it > 0L }
                         } else unbondStart?.let { it + unbondTotal }
                         val unbondEta = o.optLong("unbonding_eta_seconds", -1L).takeIf { it >= 0L }
-                            ?: if (unbondRem > 0L) (unbondRem * observedBlockTimeSec).toLong() else 0L
+                            ?: if (unbondRem > 0L) (unbondRem * MINTLAYER_PROTOCOL_TARGET_BLOCK_TIME_SEC).toLong() else 0L
                         add(
                             PoolOpsPoolSnapshot(
                                 poolId = poolId,
@@ -945,7 +946,7 @@ class PoolOpsCompanionClient(
                             o.optLong("unlock_height", -1L).takeIf { it > 0L }
                         } else startH?.let { it + total }
                         val etaSec = o.optLong("eta_seconds", -1L).takeIf { it >= 0L }
-                            ?: if (rem > 0L) (rem * observedBlockTimeSec).toLong() else 0L
+                            ?: if (rem > 0L) (rem * MINTLAYER_PROTOCOL_TARGET_BLOCK_TIME_SEC).toLong() else 0L
                         add(
                             PoolOpsUnbondingDelegationSnapshot(
                                 id = id,

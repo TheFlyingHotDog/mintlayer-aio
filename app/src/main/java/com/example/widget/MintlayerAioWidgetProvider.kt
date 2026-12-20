@@ -21,12 +21,16 @@ import com.example.poolops.PoolOpsCompanionClient
 import com.example.poolops.PoolOpsCoreUpgradeReadiness
 import com.example.poolops.PoolOpsHealthSnapshot
 import com.example.poolops.PoolOpsNodeStatus
+import com.example.poolops.PoolOpsPoolSnapshot
+import com.example.poolops.PoolOpsUnbondingDelegationSnapshot
 import com.example.poolops.PoolOpsVaultStore
+import com.example.ui.components.formatUnbondingEtaDuration
 import com.example.util.SharedNetworkPool
 import com.example.util.readBoundedUtf8
 import com.example.wallet.NonCustodialSnapshotCacheStore
 import com.example.wallet.NonCustodialVaultProfile
 import com.example.wallet.WalletVaultManager
+import com.example.wallet.resolveProtocolCountdownBlockTimeSec
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -87,14 +91,23 @@ data class MintlayerWidgetSnapshot(
     val blocks24h: Int = 0,
     val blocks7d: Int = 0,
     val blocks30d: Int = 0,
+    val expectedBlocks7d: Double = 0.0,
+    val lastBlockProducedHeight: Long = 0L,
+    val lastBlockProducedAtMs: Long = 0L,
     val estDailyYieldMl: Double = 0.0,
     val estMonthlyYieldMl: Double = 0.0,
+    val poolOpsUnbondingNextEtaLabel: String = "",
+    val poolOpsUnbondingNextBlocksRemaining: Long = -1L,
+    val poolOpsUnbondingActiveCount: Int = 0,
+    val poolOpsUnbondingNextLabel: String = "",
     // PoolOps 2: Autopilot & Harvest Queue
     val harvestEligibleCount: Int = 0,
     val harvestNextBatchCount: Int = 0,
     val harvestMaxPerTick: Int = 5,
+    val harvestRemainingAfterNextBatch: Int = 0,
     val harvestCooldownCount: Int = 0,
     val lastHarvestAtMs: Long = 0L,
+    val nextAutopilotSyncAtMs: Long = 0L,
     val totalAutoHarvestedMl: Double = 0.0,
     // PoolOps 3: RPC & Indexer Telemetry
     val walletRpcLastLatencyMs: Long = -1L,
@@ -123,7 +136,10 @@ data class MintlayerWidgetSnapshot(
     // Core 1.5 Compatibility Status
     val coreCompatStatus: String = "",
     val coreCompatHeadline: String = "",
-    val coreCompatAlertCritical: Boolean = false
+    val coreCompatAlertCritical: Boolean = false,
+    val coreConsensusForkHeight: Long = 0L,
+    val coreForkBlocksRemaining: Long = -1L,
+    val coreInstalledVersion: String = ""
 )
 
 object MintlayerAioWidgetStore {
@@ -189,13 +205,22 @@ object MintlayerAioWidgetStore {
             blocks24h = ext?.optInt("b24", 0) ?: 0,
             blocks7d = ext?.optInt("b7", 0) ?: 0,
             blocks30d = ext?.optInt("b30", 0) ?: 0,
+            expectedBlocks7d = ext?.optDouble("b7_exp", 0.0)?.safeFinite() ?: 0.0,
+            lastBlockProducedHeight = ext?.optLong("lb_h", 0L) ?: 0L,
+            lastBlockProducedAtMs = ext?.optLong("lb_ts", 0L) ?: 0L,
             estDailyYieldMl = ext?.optDouble("y_day", 0.0)?.safeFinite() ?: 0.0,
             estMonthlyYieldMl = ext?.optDouble("y_mo", 0.0)?.safeFinite() ?: 0.0,
+            poolOpsUnbondingNextEtaLabel = ext?.optString("po_unb_eta", "").orEmpty(),
+            poolOpsUnbondingNextBlocksRemaining = ext?.optLong("po_unb_blks", -1L) ?: -1L,
+            poolOpsUnbondingActiveCount = ext?.optInt("po_unb_cnt", 0) ?: 0,
+            poolOpsUnbondingNextLabel = ext?.optString("po_unb_lbl", "").orEmpty(),
             harvestEligibleCount = ext?.optInt("h_elig", 0) ?: 0,
             harvestNextBatchCount = ext?.optInt("h_next", 0) ?: 0,
             harvestMaxPerTick = ext?.optInt("h_max", 5) ?: 5,
+            harvestRemainingAfterNextBatch = ext?.optInt("h_rem", 0) ?: 0,
             harvestCooldownCount = ext?.optInt("h_cd", 0) ?: 0,
             lastHarvestAtMs = ext?.optLong("h_ts", 0L) ?: 0L,
+            nextAutopilotSyncAtMs = ext?.optLong("h_sync_at", 0L) ?: 0L,
             totalAutoHarvestedMl = ext?.optDouble("h_tot", 0.0)?.safeFinite() ?: 0.0,
             walletRpcLastLatencyMs = ext?.optLong("rpc_last", -1L) ?: -1L,
             walletRpcAvgLatencyMs = ext?.optLong("rpc_avg", -1L) ?: -1L,
@@ -220,7 +245,10 @@ object MintlayerAioWidgetStore {
             topAnomalyDetail = ext?.optString("an_det", "").orEmpty(),
             coreCompatStatus = ext?.optString("core_compat_st", "").orEmpty(),
             coreCompatHeadline = ext?.optString("core_compat_hl", "").orEmpty(),
-            coreCompatAlertCritical = ext?.optBoolean("core_compat_crit", false) ?: false
+            coreCompatAlertCritical = ext?.optBoolean("core_compat_crit", false) ?: false,
+            coreConsensusForkHeight = ext?.optLong("core_fork_h", 0L) ?: 0L,
+            coreForkBlocksRemaining = ext?.optLong("core_fork_rem", -1L) ?: -1L,
+            coreInstalledVersion = ext?.optString("core_ver", "").orEmpty()
         )
     }
 
@@ -253,13 +281,22 @@ object MintlayerAioWidgetStore {
             put("b24", snapshot.blocks24h)
             put("b7", snapshot.blocks7d)
             put("b30", snapshot.blocks30d)
+            put("b7_exp", snapshot.expectedBlocks7d.safeFinite())
+            put("lb_h", snapshot.lastBlockProducedHeight)
+            put("lb_ts", snapshot.lastBlockProducedAtMs)
             put("y_day", snapshot.estDailyYieldMl.safeFinite())
             put("y_mo", snapshot.estMonthlyYieldMl.safeFinite())
+            put("po_unb_eta", snapshot.poolOpsUnbondingNextEtaLabel)
+            put("po_unb_blks", snapshot.poolOpsUnbondingNextBlocksRemaining)
+            put("po_unb_cnt", snapshot.poolOpsUnbondingActiveCount)
+            put("po_unb_lbl", snapshot.poolOpsUnbondingNextLabel)
             put("h_elig", snapshot.harvestEligibleCount)
             put("h_next", snapshot.harvestNextBatchCount)
             put("h_max", snapshot.harvestMaxPerTick)
+            put("h_rem", snapshot.harvestRemainingAfterNextBatch)
             put("h_cd", snapshot.harvestCooldownCount)
             put("h_ts", snapshot.lastHarvestAtMs)
+            put("h_sync_at", snapshot.nextAutopilotSyncAtMs)
             put("h_tot", snapshot.totalAutoHarvestedMl.safeFinite())
             put("rpc_last", snapshot.walletRpcLastLatencyMs)
             put("rpc_avg", snapshot.walletRpcAvgLatencyMs)
@@ -285,6 +322,9 @@ object MintlayerAioWidgetStore {
             put("core_compat_st", snapshot.coreCompatStatus)
             put("core_compat_hl", snapshot.coreCompatHeadline)
             put("core_compat_crit", snapshot.coreCompatAlertCritical)
+            put("core_fork_h", snapshot.coreConsensusForkHeight)
+            put("core_fork_rem", snapshot.coreForkBlocksRemaining)
+            put("core_ver", snapshot.coreInstalledVersion)
         }
         context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -346,6 +386,8 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
 
     companion object {
         const val ACTION_REFRESH_WIDGET = "com.example.widget.ACTION_REFRESH_MINTLAYER_AIO"
+        const val EXTRA_WIDGET_TARGET_NAV_INDEX = "widget_target_nav_index"
+        const val EXTRA_WIDGET_TARGET_STAKE_SUBTAB = "widget_target_stake_subtab"
         private const val ATOMS_PER_ML = 100_000_000_000.0
         internal const val REFRESH_BROADCAST_COOLDOWN_MS = 20_000L
         private const val MAX_WIDGET_HTTP_BODY_BYTES = 256 * 1024
@@ -377,6 +419,86 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
             val blocksRemaining: Long = -1L,
             val activeCount: Int = 0
         )
+
+        internal data class WidgetPoolOpsUnbondingSummary(
+            val etaLabel: String = "",
+            val blocksRemaining: Long = -1L,
+            val activeCount: Int = 0,
+            val nextLabel: String = ""
+        )
+
+        internal fun summarizePoolOpsUnbondingForWidget(
+            pools: List<PoolOpsPoolSnapshot>,
+            delegations: List<PoolOpsUnbondingDelegationSnapshot>,
+            currentChainHeight: Long = 0L,
+            targetBlockTimeSec: Int = 120
+        ): WidgetPoolOpsUnbondingSummary {
+            val safeBlockSec = resolveProtocolCountdownBlockTimeSec(targetBlockTimeSec)
+            data class Candidate(
+                val label: String,
+                val remBlocks: Long,
+                val totalBlocks: Long,
+                val pendingMempool: Boolean,
+                val isMatured: Boolean
+            )
+            val candidates = buildList {
+                pools.filter { it.isUnbonding }.forEach { raw ->
+                    val eff = if (currentChainHeight > 0L) raw.withLiveChainHeight(currentChainHeight) else raw
+                    val rem = eff.unbondingBlocksRemaining.coerceAtLeast(0L)
+                    add(
+                        Candidate(
+                            label = eff.poolName.ifBlank { eff.poolId.take(14) },
+                            remBlocks = rem,
+                            totalBlocks = eff.unbondingTotalBlocks.coerceAtLeast(1L),
+                            pendingMempool = false,
+                            isMatured = rem == 0L
+                        )
+                    )
+                }
+                delegations.forEach { raw ->
+                    val eff = if (currentChainHeight > 0L) raw.withLiveChainHeight(currentChainHeight) else raw
+                    val rem = eff.blocksRemaining.coerceAtLeast(0L)
+                    add(
+                        Candidate(
+                            label = eff.poolLabel.ifBlank { eff.poolId.take(14) },
+                            remBlocks = rem,
+                            totalBlocks = eff.totalBlocks.coerceAtLeast(1L),
+                            pendingMempool = eff.pendingMempool,
+                            isMatured = eff.isMatured
+                        )
+                    )
+                }
+            }
+            if (candidates.isEmpty()) return WidgetPoolOpsUnbondingSummary()
+            val active = candidates
+                .filter { !it.isMatured }
+                .sortedWith(
+                    compareBy<Candidate> { it.pendingMempool }
+                        .thenBy { if (it.pendingMempool) it.totalBlocks else it.remBlocks }
+                )
+            val next = active.firstOrNull()
+            if (next != null) {
+                val effBlocks = if (next.pendingMempool && next.remBlocks <= 0L) next.totalBlocks else next.remBlocks
+                val etaSec = (effBlocks * safeBlockSec).toLong().coerceAtLeast(1L)
+                val etaShort = formatUnbondingEtaDuration(etaSec)
+                val etaLabel = if (next.pendingMempool) "Mempool ($etaShort)" else "$etaShort left"
+                return WidgetPoolOpsUnbondingSummary(
+                    etaLabel = etaLabel,
+                    blocksRemaining = if (next.pendingMempool) -1L else next.remBlocks,
+                    activeCount = active.size,
+                    nextLabel = next.label
+                )
+            }
+            return WidgetPoolOpsUnbondingSummary(
+                etaLabel = "Matured",
+                blocksRemaining = 0L,
+                activeCount = 0,
+                nextLabel = candidates.first().label
+            )
+        }
+
+        internal fun resolveWidgetUnbondingBlockTimeSec(snapshot: MintlayerWidgetSnapshot): Double =
+            resolveProtocolCountdownBlockTimeSec(snapshot.targetBlockTimeSec)
 
         internal fun summarizeUnbondingForWidget(
             locks: List<com.example.wallet.WalletUnbondingLockPosition>,
@@ -493,7 +615,7 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                                     val unbSummary = summarizeUnbondingForWidget(
                                         locks = cachedMl.unbondingLocks,
                                         currentChainHeight = bestHeight,
-                                        observedBlockTimeSec = working.observedAvgBlockTimeSec.takeIf { it in 30.0..600.0 } ?: 120.0
+                                        observedBlockTimeSec = resolveWidgetUnbondingBlockTimeSec(working)
                                     )
                                     working = working.copy(
                                         walletLiquidMl = liq,
@@ -564,11 +686,28 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                             val token = vault.loadDecryptedToken()
                             if (cfg != null && !token.isNullOrBlank()) {
                                 val label = cfg.label.ifBlank { cfg.nodeId }
-                                val healthRes = PoolOpsCompanionClient().fetchHealth(cfg, token)
+                                val client = PoolOpsCompanionClient()
+                                val healthRes = client.fetchHealth(cfg, token)
                                 healthRes.onSuccess { health ->
                                     working = mergePoolOpsHealth(working, label, health)
                                     gotPairedPulse = health.sync.bestBlockHeight > 0L
                                     hasAnyChange = true
+                                    runCatching {
+                                        client.fetchPoolsPayload(cfg, token).onSuccess { payload ->
+                                            val poUnb = summarizePoolOpsUnbondingForWidget(
+                                                pools = payload.pools,
+                                                delegations = payload.unbondingDelegations,
+                                                currentChainHeight = working.chainHeight,
+                                                targetBlockTimeSec = working.targetBlockTimeSec
+                                            )
+                                            working = working.copy(
+                                                poolOpsUnbondingNextEtaLabel = poUnb.etaLabel,
+                                                poolOpsUnbondingNextBlocksRemaining = poUnb.blocksRemaining,
+                                                poolOpsUnbondingActiveCount = poUnb.activeCount,
+                                                poolOpsUnbondingNextLabel = poUnb.nextLabel
+                                            )
+                                        }
+                                    }
                                 }.onFailure {
                                     working = working.copy(
                                         poolOpsLabel = label,
@@ -636,7 +775,7 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                             val refreshedUnb = summarizeUnbondingForWidget(
                                 locks = cachedWalletUnbondingLocks,
                                 currentChainHeight = working.chainHeight,
-                                observedBlockTimeSec = working.observedAvgBlockTimeSec.takeIf { it in 30.0..600.0 } ?: 120.0
+                                observedBlockTimeSec = resolveWidgetUnbondingBlockTimeSec(working)
                             )
                             working = working.copy(
                                 walletUnbondingNextEtaLabel = refreshedUnb.etaLabel,
@@ -678,6 +817,10 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
             walletUnbondingNextEtaLabel: String? = null,
             walletUnbondingNextBlocksRemaining: Long? = null,
             walletUnbondingActiveCount: Int? = null,
+            poolOpsUnbondingNextEtaLabel: String? = null,
+            poolOpsUnbondingNextBlocksRemaining: Long? = null,
+            poolOpsUnbondingActiveCount: Int? = null,
+            poolOpsUnbondingNextLabel: String? = null,
             walletPendingRewardsMl: Double? = null,
             stakingActive: Boolean? = null,
             chainHeight: Long? = null,
@@ -697,6 +840,10 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                     walletUnbondingNextEtaLabel = walletUnbondingNextEtaLabel ?: current.walletUnbondingNextEtaLabel,
                     walletUnbondingNextBlocksRemaining = walletUnbondingNextBlocksRemaining ?: current.walletUnbondingNextBlocksRemaining,
                     walletUnbondingActiveCount = walletUnbondingActiveCount ?: current.walletUnbondingActiveCount,
+                    poolOpsUnbondingNextEtaLabel = poolOpsUnbondingNextEtaLabel ?: current.poolOpsUnbondingNextEtaLabel,
+                    poolOpsUnbondingNextBlocksRemaining = poolOpsUnbondingNextBlocksRemaining ?: current.poolOpsUnbondingNextBlocksRemaining,
+                    poolOpsUnbondingActiveCount = poolOpsUnbondingActiveCount ?: current.poolOpsUnbondingActiveCount,
+                    poolOpsUnbondingNextLabel = poolOpsUnbondingNextLabel ?: current.poolOpsUnbondingNextLabel,
                     walletPendingRewardsMl = walletPendingRewardsMl?.takeIf { it.isFinite() } ?: current.walletPendingRewardsMl,
                     stakingActive = stakingActive ?: current.stakingActive,
                     chainHeight = chainHeight?.takeIf { it > 0L } ?: current.chainHeight,
@@ -730,6 +877,8 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                 peerCount = 0,
                 uptimeSeconds = 0L,
                 walletLocked = false,
+                targetBlockTimeSec = 120,
+                observedAvgBlockTimeSec = 0.0,
                 activePoolsOperated = 0,
                 fleetTotalPledgeMl = 0.0,
                 fleetTotalDelegatedMl = 0.0,
@@ -737,12 +886,21 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                 blocks24h = 0,
                 blocks7d = 0,
                 blocks30d = 0,
+                expectedBlocks7d = 0.0,
+                lastBlockProducedHeight = 0L,
+                lastBlockProducedAtMs = 0L,
                 estDailyYieldMl = 0.0,
                 estMonthlyYieldMl = 0.0,
+                poolOpsUnbondingNextEtaLabel = "",
+                poolOpsUnbondingNextBlocksRemaining = -1L,
+                poolOpsUnbondingActiveCount = 0,
+                poolOpsUnbondingNextLabel = "",
                 harvestEligibleCount = 0,
                 harvestNextBatchCount = 0,
+                harvestRemainingAfterNextBatch = 0,
                 harvestCooldownCount = 0,
                 lastHarvestAtMs = 0L,
+                nextAutopilotSyncAtMs = 0L,
                 totalAutoHarvestedMl = 0.0,
                 walletRpcLastLatencyMs = -1L,
                 walletRpcAvgLatencyMs = -1L,
@@ -765,7 +923,10 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                 topAnomalyDetail = "",
                 coreCompatStatus = "",
                 coreCompatHeadline = "",
-                coreCompatAlertCritical = false
+                coreCompatAlertCritical = false,
+                coreConsensusForkHeight = 0L,
+                coreForkBlocksRemaining = -1L,
+                coreInstalledVersion = ""
             )
         }
 
@@ -832,16 +993,26 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                 fleetTotalPledgeMl = tel?.fleetYield?.totalPledgeMl ?: base.fleetTotalPledgeMl,
                 fleetTotalDelegatedMl = tel?.fleetYield?.totalDelegatedMl ?: base.fleetTotalDelegatedMl,
                 fleetTotalStakeMl = tel?.fleetYield?.totalFleetStakeMl ?: base.fleetTotalStakeMl,
-                blocks24h = tel?.fleetYield?.blocks24h ?: health.staking.blocksProduced24h,
-                blocks7d = tel?.fleetYield?.blocks7d ?: health.staking.blocksProduced7d,
-                blocks30d = tel?.fleetYield?.blocks30d ?: health.staking.blocksProduced30d,
+                blocks24h = maxOf(tel?.fleetYield?.blocks24h ?: 0, health.staking.blocksProduced24h),
+                blocks7d = maxOf(tel?.fleetYield?.blocks7d ?: 0, health.staking.blocksProduced7d),
+                blocks30d = maxOf(tel?.fleetYield?.blocks30d ?: 0, health.staking.blocksProduced30d),
+                expectedBlocks7d = health.staking.expectedBlocks7d.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+                lastBlockProducedHeight = health.staking.lastBlockProducedHeight.coerceAtLeast(0L),
+                lastBlockProducedAtMs = health.staking.lastBlockProducedAtMs.coerceAtLeast(0L),
                 estDailyYieldMl = tel?.fleetYield?.estDailyYieldMl ?: base.estDailyYieldMl,
                 estMonthlyYieldMl = tel?.fleetYield?.estMonthlyYieldMl ?: base.estMonthlyYieldMl,
                 harvestEligibleCount = tel?.harvestQueue?.eligiblePoolCount ?: 0,
                 harvestNextBatchCount = tel?.harvestQueue?.nextBatchCount ?: 0,
                 harvestMaxPerTick = tel?.harvestQueue?.maxPerTick ?: 5,
+                harvestRemainingAfterNextBatch = tel?.harvestQueue?.remainingAfterNextBatch ?: 0,
                 harvestCooldownCount = tel?.harvestQueue?.inMempoolCooldownCount ?: 0,
                 lastHarvestAtMs = parsedLastHarvestMs,
+                nextAutopilotSyncAtMs = tel?.harvestQueue?.nextAutopilotSyncInSec
+                    ?.takeIf { it >= 0 }
+                    ?.let { sec ->
+                        val anchor = if (health.timestampMs > 0L) health.timestampMs else System.currentTimeMillis()
+                        anchor + sec * 1000L
+                    } ?: 0L,
                 totalAutoHarvestedMl = tel?.harvestQueue?.totalAutoHarvestedMl ?: 0.0,
                 walletRpcLastLatencyMs = tel?.rpcIndexer?.walletRpcLastLatencyMs ?: health.latencyMs,
                 walletRpcAvgLatencyMs = tel?.rpcIndexer?.walletRpcAvgLatencyMs ?: health.latencyMs,
@@ -866,7 +1037,10 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                 topAnomalyDetail = topAnom?.detail.orEmpty(),
                 coreCompatStatus = readiness?.compatibilityStatus.orEmpty(),
                 coreCompatHeadline = resolvedCompatHeadline,
-                coreCompatAlertCritical = isCoreCompatCritical
+                coreCompatAlertCritical = isCoreCompatCritical,
+                coreConsensusForkHeight = readiness?.consensusForkHeight?.takeIf { it > 0L } ?: 0L,
+                coreForkBlocksRemaining = readiness?.blocksRemaining ?: -1L,
+                coreInstalledVersion = readiness?.installedVersion?.ifBlank { readiness.recommendedVersion }.orEmpty()
             )
         }
 
@@ -1028,9 +1202,13 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                 views.setRemoteAdapter(R.id.widget_cards_list, serviceIntent)
             }
 
-            // Tap Header / Empty state -> Open Mintlayer AIO (immutable PendingIntent; keep ListView parent click-free for smooth touch scrolling)
+            // Tap Header / Empty state -> Open Mintlayer AIO (PoolOps widget routes directly to Pool Operator Hub)
             val openIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                if (isPoolOpsLayout) {
+                    putExtra(EXTRA_WIDGET_TARGET_NAV_INDEX, 2)
+                    putExtra(EXTRA_WIDGET_TARGET_STAKE_SUBTAB, 1)
+                }
             }
             val openPi = PendingIntent.getActivity(
                 context,

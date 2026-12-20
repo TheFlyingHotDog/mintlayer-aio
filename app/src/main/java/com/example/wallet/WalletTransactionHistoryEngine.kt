@@ -746,7 +746,7 @@ class WalletTransactionHistoryEngine(
                                 remBlocks != null && remBlocks > 0L -> {
                                     val etaText = formatShortDuration(remBlocks * 120L)
                                     val unlockSuffix = unlockHeight?.let { " • Unlock #${String.format(java.util.Locale.US, "%,d", it)}" }.orEmpty()
-                                    "~${String.format(java.util.Locale.US, "%,d", remBlocks)} / ${String.format(java.util.Locale.US, "%,d", lockBlocks)} blocks ($etaText) remaining$unlockSuffix"
+                                    "~${String.format(java.util.Locale.US, "%,d", remBlocks)} of ${String.format(java.util.Locale.US, "%,d", lockBlocks)} blocks ($etaText) remaining$unlockSuffix"
                                 }
                                 blockHeight == null && blockId.isNullOrBlank() ->
                                     "Pending block confirmation — ~${String.format(java.util.Locale.US, "%,d", lockBlocks)}-block maturity cooldown begins once confirmed"

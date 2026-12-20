@@ -134,5 +134,19 @@
             android:text="Tip #--  •  Mainnet API v2 Connected"
             android:textColor="#CBD5E1"
             android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/widget_node_core_pill"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:maxLines="1"
+            android:text="Core v1.5.1 Ready"
+            android:textColor="#6EE7B7"
+            android:textSize="10sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
     </LinearLayout>
 </FrameLayout>

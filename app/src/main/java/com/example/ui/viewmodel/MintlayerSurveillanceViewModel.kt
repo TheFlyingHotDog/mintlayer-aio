@@ -2624,6 +2624,7 @@ class MintlayerSurveillanceViewModel internal constructor(
                 if (!isSessionValid()) return@launch
                 healthRes.onSuccess { health ->
                     _poolOpsHealth.value = health
+                    applyPoolOpsHealthCountdownAnchor(health)
                     _poolOpsStatusMessage.value = "${health.status.badgeLabel} • ${health.latencyMs} ms"
                     val mkt = marketOverview.value
                     com.example.widget.MintlayerAioWidgetProvider.updateSnapshotAndBroadcast(
@@ -2658,9 +2659,7 @@ class MintlayerSurveillanceViewModel internal constructor(
                     val poolsRes = poolOpsClient.fetchPoolsPayload(config, token)
                     if (!isSessionValid()) return@launch
                     poolsRes.onSuccess { payload ->
-                        _poolOpsPools.value = payload.pools
-                        _poolOpsUnbondingDelegations.value = payload.unbondingDelegations
-                        _poolOpsObservedBlockTimeSec.value = payload.observedAvgBlockTimeSec
+                        applyPoolOpsPoolsPayload(payload)
                     }.onFailure { err ->
                         if (isPoolOpsAuthRejected(err)) {
                             haltPoolOpsLoopsForAuthFailure(
@@ -2678,6 +2677,51 @@ class MintlayerSurveillanceViewModel internal constructor(
         }
         refreshPoolOpsJob = job
         job.start()
+    }
+
+    internal fun applyPoolOpsHealthCountdownAnchor(health: PoolOpsHealthSnapshot) {
+        _poolOpsObservedBlockTimeSec.value = com.example.wallet.resolveProtocolCountdownBlockTimeSec(
+            health.telemetry?.networkPulse?.targetBlockTimeSec
+        )
+        // Propagate synced Mainnet tip height from the operator's local PoolOps node monotonically
+        // so Wallet, Staking, Pool Operator Hub, and PoolOps Monitor countdowns stay aligned to the exact same block.
+        if (health.sync.isSynced && !health.sync.isInitialBlockDownload &&
+            health.network.equals("mainnet", ignoreCase = true)
+        ) {
+            val bestTip = maxOf(
+                health.telemetry?.networkPulse?.currentHeight ?: 0L,
+                health.sync.bestBlockHeight
+            )
+            if (bestTip > 0L) {
+                repository.notifyMonotonicMainnetTipHeight(bestTip)
+            }
+        }
+    }
+
+    internal fun applyPoolOpsPoolsPayload(payload: com.example.poolops.PoolOpsPoolsPayload) {
+        _poolOpsPools.value = payload.pools
+        _poolOpsUnbondingDelegations.value = payload.unbondingDelegations
+        // Keep multi-day unbonding countdowns anchored to the consensus target block interval (120s/block)
+        // rather than overwriting with short-term observed_avg_block_time_sec from /api/poolops/v1/pools.
+        val health = _poolOpsHealth.value
+        val liveTip = maxOf(
+            health?.telemetry?.networkPulse?.currentHeight ?: 0L,
+            health?.sync?.bestBlockHeight ?: 0L,
+            marketOverview.value.latestBlockHeight
+        )
+        val poUnbSummary = com.example.widget.MintlayerAioWidgetProvider.summarizePoolOpsUnbondingForWidget(
+            pools = payload.pools,
+            delegations = payload.unbondingDelegations,
+            currentChainHeight = liveTip,
+            targetBlockTimeSec = health?.telemetry?.networkPulse?.targetBlockTimeSec ?: 120
+        )
+        com.example.widget.MintlayerAioWidgetProvider.updateSnapshotAndBroadcast(
+            context = getApplication(),
+            poolOpsUnbondingNextEtaLabel = poUnbSummary.etaLabel,
+            poolOpsUnbondingNextBlocksRemaining = poUnbSummary.blocksRemaining,
+            poolOpsUnbondingActiveCount = poUnbSummary.activeCount,
+            poolOpsUnbondingNextLabel = poUnbSummary.nextLabel
+        )
     }
 
     private fun startPoolOpsMonitoringLoops() {

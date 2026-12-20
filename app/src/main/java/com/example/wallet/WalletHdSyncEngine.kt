@@ -62,6 +62,22 @@ enum class UnbondingLockOriginKind(val badgeLabel: String) {
     MATURITY_LOCK("MATURITY LOCK")
 }
 
+const val MINTLAYER_PROTOCOL_TARGET_BLOCK_TIME_SEC: Double = 120.0
+
+/**
+ * Multi-day block-based unbonding countdowns (~7,200 blocks / ~10 days) must be anchored to the
+ * consensus target block interval (120s/block on Mainnet) rather than short-term observed block
+ * streaks, because PoS difficulty retargeting mean-reverts toward target over thousands of blocks.
+ */
+fun resolveProtocolCountdownBlockTimeSec(targetBlockTimeSec: Int?): Double {
+    val candidate = targetBlockTimeSec?.toDouble() ?: return MINTLAYER_PROTOCOL_TARGET_BLOCK_TIME_SEC
+    return if (candidate.isFinite() && candidate in 30.0..600.0) {
+        candidate
+    } else {
+        MINTLAYER_PROTOCOL_TARGET_BLOCK_TIME_SEC
+    }
+}
+
 data class WalletUnbondingLockPosition(
     val sourceTxId: String,
     val outputIndex: Int,

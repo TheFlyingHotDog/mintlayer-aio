@@ -246,7 +246,7 @@ internal object MintlayerWidgetCardBuilder {
         val rv = RemoteViews(context.packageName, layoutRes)
         when (kind) {
             WidgetCardKind.HERO_MARKET -> bindHeroMarket(rv, snap, isCompact, isWide)
-            WidgetCardKind.NODE_SYNC_HEALTH -> bindNodeSyncHealth(rv, snap, isPaired, isCompact, isWide, sizeProfile.widthDp)
+            WidgetCardKind.NODE_SYNC_HEALTH -> bindNodeSyncHealth(rv, snap, isPaired, maskSensitive, isCompact, isWide, sizeProfile.widthDp)
             WidgetCardKind.WALLET_STAKING -> bindWalletStaking(rv, snap, isPaired, maskSensitive, isCompact, isWide)
             WidgetCardKind.NETWORK_PULSE -> bindNetworkPulse(rv, snap, isCompact, isWide)
             WidgetCardKind.FLEET_YIELD -> bindFleetYield(rv, snap, isPaired, maskSensitive, isCompact, isWide)
@@ -258,7 +258,7 @@ internal object MintlayerWidgetCardBuilder {
         }
 
         // Fill-in intent for ListView setPendingIntentTemplate (explicit MainActivity template)
-        rv.setOnClickFillInIntent(R.id.widget_card_root, Intent())
+        rv.setOnClickFillInIntent(R.id.widget_card_root, buildCardFillInIntent(kind, isPaired))
 
         return BuiltWidgetCardItem(
             kind = kind,
@@ -266,6 +266,39 @@ internal object MintlayerWidgetCardBuilder {
             layoutResId = layoutRes,
             remoteViews = rv
         )
+    }
+
+    internal fun buildCardFillInIntent(kind: WidgetCardKind, isPaired: Boolean): Intent {
+        return Intent().apply {
+            when (kind) {
+                WidgetCardKind.HERO_MARKET,
+                WidgetCardKind.WALLET_STAKING -> {
+                    putExtra(MintlayerAioWidgetProvider.EXTRA_WIDGET_TARGET_NAV_INDEX, 0)
+                }
+                WidgetCardKind.NETWORK_PULSE -> {
+                    if (isPaired) {
+                        putExtra(MintlayerAioWidgetProvider.EXTRA_WIDGET_TARGET_NAV_INDEX, 2)
+                        putExtra(MintlayerAioWidgetProvider.EXTRA_WIDGET_TARGET_STAKE_SUBTAB, 1)
+                    } else {
+                        putExtra(MintlayerAioWidgetProvider.EXTRA_WIDGET_TARGET_NAV_INDEX, 6)
+                    }
+                }
+                WidgetCardKind.NODE_SYNC_HEALTH,
+                WidgetCardKind.FLEET_YIELD,
+                WidgetCardKind.HARVEST_QUEUE,
+                WidgetCardKind.RPC_INDEXER,
+                WidgetCardKind.PC_SAFETY,
+                WidgetCardKind.FLEET_ALERTS,
+                WidgetCardKind.FOOTER_STATUS -> {
+                    if (isPaired) {
+                        putExtra(MintlayerAioWidgetProvider.EXTRA_WIDGET_TARGET_NAV_INDEX, 2)
+                        putExtra(MintlayerAioWidgetProvider.EXTRA_WIDGET_TARGET_STAKE_SUBTAB, 1)
+                    } else {
+                        putExtra(MintlayerAioWidgetProvider.EXTRA_WIDGET_TARGET_NAV_INDEX, 0)
+                    }
+                }
+            }
+        }
     }
 
     private fun bindHeroMarket(
@@ -337,6 +370,7 @@ internal object MintlayerWidgetCardBuilder {
         views: RemoteViews,
         snap: MintlayerWidgetSnapshot,
         isPaired: Boolean,
+        maskSensitive: Boolean,
         isCompact: Boolean,
         isWide: Boolean,
         widthDp: Int
@@ -416,6 +450,44 @@ internal object MintlayerWidgetCardBuilder {
                 R.id.widget_node_meta,
                 "Block $heightTxt • ${snap.peerCount}p • Up ${MintlayerAioWidgetProvider.formatUptime(snap.uptimeSeconds)}$rpcInlineTag$ibdTag"
             )
+            val forkHeight = snap.coreConsensusForkHeight
+            val liveForkRem = when {
+                forkHeight > 0L && snap.chainHeight > 0L -> (forkHeight - snap.chainHeight).coerceAtLeast(0L)
+                snap.coreForkBlocksRemaining >= 0L -> snap.coreForkBlocksRemaining
+                else -> -1L
+            }
+            if (snap.coreCompatAlertCritical) {
+                views.setViewVisibility(R.id.widget_node_core_pill, View.VISIBLE)
+                val critText = if (maskSensitive) {
+                    "⚠ Core Compatibility Alert"
+                } else if (liveForkRem > 0L && forkHeight > 0L) {
+                    "⚠ Core Upgrade Required • ${String.format(Locale.US, "%,d", liveForkRem)} blks to #${String.format(Locale.US, "%,d", forkHeight)}"
+                } else {
+                    "⚠ ${snap.coreCompatHeadline.ifBlank { "Core Upgrade Required" }}"
+                }
+                views.setTextViewText(R.id.widget_node_core_pill, critText)
+                views.setTextColor(R.id.widget_node_core_pill, Color.parseColor("#FF6B6B"))
+            } else if (forkHeight > 0L) {
+                val verTag = snap.coreInstalledVersion.trim().let { v ->
+                    if (v.isBlank()) "Core v1.5" else if (v.startsWith("v", ignoreCase = true)) "Core $v" else "Core v$v"
+                }
+                val coreText = when {
+                    liveForkRem > 0L -> {
+                        val days = (liveForkRem * 120.0) / 86_400.0
+                        if (isCompact) {
+                            "✓ $verTag • ${String.format(Locale.US, "%,d", liveForkRem)} blks (~${String.format(Locale.US, "%.0f", days)}d)"
+                        } else {
+                            "✓ $verTag Ready • ${String.format(Locale.US, "%,d", liveForkRem)} blks (~${String.format(Locale.US, "%.1f", days)}d) to #${String.format(Locale.US, "%,d", forkHeight)}"
+                        }
+                    }
+                    else -> "✓ $verTag • #${String.format(Locale.US, "%,d", forkHeight)} Active"
+                }
+                views.setViewVisibility(R.id.widget_node_core_pill, View.VISIBLE)
+                views.setTextViewText(R.id.widget_node_core_pill, coreText)
+                views.setTextColor(R.id.widget_node_core_pill, Color.parseColor("#6EE7B7"))
+            } else {
+                views.setViewVisibility(R.id.widget_node_core_pill, View.GONE)
+            }
         } else {
             val heightTxt = if (snap.chainHeight > 0L) String.format(Locale.US, "#%,d", snap.chainHeight) else "#--"
             views.setInt(R.id.section_node_sync_health, "setBackgroundResource", R.drawable.widget_card_accent_cyan)
@@ -433,6 +505,7 @@ internal object MintlayerWidgetCardBuilder {
                 R.id.widget_node_meta,
                 "Tip $heightTxt • Mainnet API v2 Connected"
             )
+            views.setViewVisibility(R.id.widget_node_core_pill, View.GONE)
         }
 
         views.setTextViewTextSize(R.id.widget_node_pill_primary, TypedValue.COMPLEX_UNIT_SP, if (isCompact) 8.5f else 10f)
@@ -575,6 +648,60 @@ internal object MintlayerWidgetCardBuilder {
             views.setTextViewText(R.id.widget_fleet_blocks_24h, if (maskSensitive) "24H ••" else "24H ${snap.blocks24h}")
             views.setTextViewText(R.id.widget_fleet_blocks_7d, if (maskSensitive) "7D ••" else "7D ${snap.blocks7d}")
             views.setTextViewText(R.id.widget_fleet_blocks_30d, if (maskSensitive) "30D ••" else "30D ${snap.blocks30d}")
+
+            if (!maskSensitive) {
+                val hasLuck = snap.expectedBlocks7d.isFinite() && snap.expectedBlocks7d >= 0.05
+                val luckPct = if (hasLuck) ((snap.blocks7d.coerceAtLeast(0).toDouble() / snap.expectedBlocks7d) * 100.0).roundToInt() else -1
+                val luckParts = buildList {
+                    if (hasLuck) {
+                        if (isCompact) add("Luck ${luckPct}%")
+                        else add("Luck ${luckPct}% (${snap.blocks7d}/${String.format(Locale.US, "%.1f", snap.expectedBlocks7d)})")
+                    }
+                    when {
+                        snap.lastBlockProducedHeight > 0L && snap.lastBlockProducedAtMs > 0L ->
+                            if (isCompact) add("Last ${MintlayerAioWidgetProvider.formatRelativeAge(snap.lastBlockProducedAtMs)}")
+                            else add("Last #${String.format(Locale.US, "%,d", snap.lastBlockProducedHeight)} (${MintlayerAioWidgetProvider.formatRelativeAge(snap.lastBlockProducedAtMs)})")
+                        snap.lastBlockProducedHeight > 0L ->
+                            add("Last #${String.format(Locale.US, "%,d", snap.lastBlockProducedHeight)}")
+                        snap.lastBlockProducedAtMs > 0L ->
+                            add("Last ${MintlayerAioWidgetProvider.formatRelativeAge(snap.lastBlockProducedAtMs)}")
+                    }
+                }
+                if (luckParts.isNotEmpty()) {
+                    views.setViewVisibility(R.id.widget_fleet_luck_meta, View.VISIBLE)
+                    views.setTextViewText(R.id.widget_fleet_luck_meta, luckParts.joinToString(" • "))
+                    val luckColor = when {
+                        !hasLuck -> Color.parseColor("#94A3B8")
+                        luckPct >= 90 -> Color.parseColor("#6EE7B7")
+                        luckPct >= 60 -> Color.parseColor("#FBBF24")
+                        else -> Color.parseColor("#FF6B6B")
+                    }
+                    views.setTextColor(R.id.widget_fleet_luck_meta, luckColor)
+                } else {
+                    views.setViewVisibility(R.id.widget_fleet_luck_meta, View.GONE)
+                }
+
+                val poEta = snap.poolOpsUnbondingNextEtaLabel.trim()
+                if (poEta.isNotEmpty() && (snap.poolOpsUnbondingActiveCount > 0 || poEta.equals("Matured", ignoreCase = true))) {
+                    val labelPrefix = snap.poolOpsUnbondingNextLabel.trim().takeIf { !isCompact && it.isNotBlank() }?.let { "$it • " }.orEmpty()
+                    val extraSuffix = if (snap.poolOpsUnbondingActiveCount > 1) " (+${snap.poolOpsUnbondingActiveCount - 1})" else ""
+                    val blkSuffix = if (!isCompact && snap.poolOpsUnbondingActiveCount <= 1 && snap.poolOpsUnbondingNextBlocksRemaining > 0L && !poEta.startsWith("Mempool", ignoreCase = true)) {
+                        " (${String.format(Locale.US, "%,d", snap.poolOpsUnbondingNextBlocksRemaining)} blks)"
+                    } else ""
+                    val rowText = "Unbonding: $labelPrefix$poEta$blkSuffix$extraSuffix"
+                    views.setViewVisibility(R.id.widget_fleet_unbonding_row, View.VISIBLE)
+                    views.setTextViewText(R.id.widget_fleet_unbonding_row, rowText)
+                    views.setTextColor(
+                        R.id.widget_fleet_unbonding_row,
+                        if (poEta.equals("Matured", ignoreCase = true)) Color.parseColor("#34D399") else Color.parseColor("#FBBF24")
+                    )
+                } else {
+                    views.setViewVisibility(R.id.widget_fleet_unbonding_row, View.GONE)
+                }
+            } else {
+                views.setViewVisibility(R.id.widget_fleet_luck_meta, View.GONE)
+                views.setViewVisibility(R.id.widget_fleet_unbonding_row, View.GONE)
+            }
         } else {
             views.setTextViewText(R.id.widget_fleet_pools_val, "--")
             views.setTextViewText(R.id.widget_fleet_stake_val, "-- ML")
@@ -585,6 +712,8 @@ internal object MintlayerWidgetCardBuilder {
             views.setTextViewText(R.id.widget_fleet_blocks_24h, "24H --")
             views.setTextViewText(R.id.widget_fleet_blocks_7d, "7D --")
             views.setTextViewText(R.id.widget_fleet_blocks_30d, "30D --")
+            views.setViewVisibility(R.id.widget_fleet_luck_meta, View.GONE)
+            views.setViewVisibility(R.id.widget_fleet_unbonding_row, View.GONE)
         }
         if (!isCompact) {
             val valSp = if (isWide) 15f else 13.5f
@@ -631,6 +760,28 @@ internal object MintlayerWidgetCardBuilder {
                 views.setTextColor(R.id.widget_harvest_last_pill, Color.parseColor("#34D399"))
                 views.setInt(R.id.widget_harvest_last_pill, "setBackgroundResource", R.drawable.widget_pill_emerald)
             }
+            if (!maskSensitive && (snap.nextAutopilotSyncAtMs > 0L || snap.harvestRemainingAfterNextBatch > 0)) {
+                val nowMs = System.currentTimeMillis()
+                val parts = buildList {
+                    if (snap.nextAutopilotSyncAtMs > 0L) {
+                        val remSec = ((snap.nextAutopilotSyncAtMs - nowMs) / 1000L).coerceAtLeast(0L)
+                        val syncText = when {
+                            remSec == 0L -> "Next check due"
+                            remSec < 60L -> "Next check ~${remSec}s"
+                            else -> "Next check ~${remSec / 60L}m"
+                        }
+                        add(syncText)
+                    }
+                    if (snap.harvestRemainingAfterNextBatch > 0) {
+                        add("+${snap.harvestRemainingAfterNextBatch} after batch")
+                    }
+                }
+                views.setViewVisibility(R.id.widget_harvest_autopilot_meta, View.VISIBLE)
+                views.setTextViewText(R.id.widget_harvest_autopilot_meta, parts.joinToString(" • "))
+                views.setTextColor(R.id.widget_harvest_autopilot_meta, Color.parseColor("#6EE7B7"))
+            } else {
+                views.setViewVisibility(R.id.widget_harvest_autopilot_meta, View.GONE)
+            }
         } else {
             views.setTextViewText(R.id.widget_harvest_queue_val, "--")
             views.setTextViewText(R.id.widget_harvest_batch_val, "0 / ${snap.harvestMaxPerTick}")
@@ -638,6 +789,7 @@ internal object MintlayerWidgetCardBuilder {
             views.setTextViewText(R.id.widget_harvest_last_pill, "STANDBY")
             views.setTextColor(R.id.widget_harvest_last_pill, Color.parseColor("#94A3B8"))
             views.setInt(R.id.widget_harvest_last_pill, "setBackgroundResource", R.drawable.widget_pill_slate)
+            views.setViewVisibility(R.id.widget_harvest_autopilot_meta, View.GONE)
         }
         if (!isCompact) {
             val valSp = if (isWide) 15f else 13.5f

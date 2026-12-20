@@ -488,7 +488,7 @@ class UnbondingCountdownTest {
         assertNotNull(midLockRec.stakingMeta)
         assertEquals(poolId1, midLockRec.stakingMeta!!.poolId)
         assertTrue(midLockRec.stakingMeta!!.actionSummary.contains("Decommission Staking Pool"))
-        assertTrue(midLockRec.stakingMeta!!.maturityLockNote.contains("3,600 / 7,200 blocks"))
+        assertTrue(midLockRec.stakingMeta!!.maturityLockNote.contains("3,600 of 7,200 blocks"))
         assertTrue(midLockRec.stakingMeta!!.maturityLockNote.contains("Unlock #807,200"))
 
         val maturedRec = WalletTransactionHistoryEngine.decodeTransactionJson(
@@ -1098,7 +1098,7 @@ class UnbondingCountdownTest {
         assertNotNull(rec.stakingMeta)
         val note = rec.stakingMeta!!.maturityLockNote
         assertTrue("Sub-hour lock should display minutes, got: $note", note.contains("~10m"))
-        assertFalse("UntilHeight lock must NOT show bogus '/ 7,200 blocks', got: $note", note.contains("/ 7,200"))
+        assertFalse("UntilHeight lock must NOT show bogus '/ 7,200' or 'of 7,200 blocks', got: $note", note.contains("/ 7,200") || note.contains("of 7,200"))
         assertTrue(note.contains("Unlock #800,010"))
     }
 
@@ -2667,16 +2667,16 @@ class UnbondingCountdownTest {
                 }
             }
         }
-        composeTestRule.onNodeWithText("3,600 / 7,200 blks • 50.0%", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("3,600 of 7,200 blks left • 50.0%", substring = true).assertIsDisplayed()
 
-        // Advance chain tip by 1,800 blocks -> remaining drops to 1,800 / 7,200 (75.0%)
+        // Advance chain tip by 1,800 blocks -> remaining drops to 1,800 of 7,200 left (75.0%)
         composeTestRule.runOnUiThread {
             androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
                 tipState.longValue = 805_400L
             }
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("1,800 / 7,200 blks • 75.0%", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("1,800 of 7,200 blks left • 75.0%", substring = true).assertIsDisplayed()
     }
 
     @Test
@@ -2841,7 +2841,7 @@ class UnbondingCountdownTest {
             chainTipHeight = 755_000L
         )
         assertEquals(754_790L, confirmedWithTip.blockHeight)
-        assertTrue(confirmedWithTip.stakingMeta!!.maturityLockNote.contains("6,990 / 7,200 blocks"))
+        assertTrue(confirmedWithTip.stakingMeta!!.maturityLockNote.contains("6,990 of 7,200 blocks"))
         assertEquals("Locked for 7200 blocks", confirmedWithTip.outputs.first().lockSummary)
 
         //    - with explicit resolvedBlockHeight=754_639, resolvedBlockHeight takes priority
@@ -2852,7 +2852,7 @@ class UnbondingCountdownTest {
             resolvedBlockHeight = 754_639L
         )
         assertEquals(754_639L, confirmedWithResolved.blockHeight)
-        assertTrue(confirmedWithResolved.stakingMeta!!.maturityLockNote.contains("6,839 / 7,200 blocks"))
+        assertTrue(confirmedWithResolved.stakingMeta!!.maturityLockNote.contains("6,839 of 7,200 blocks"))
     }
 
     @Test
@@ -3057,5 +3057,267 @@ class UnbondingCountdownTest {
         val mergedSpent = vm.mergeWalletSummariesMonotonically(prevSummary, incomingAllSpent)
         assertTrue(mergedSpent.unbondingLocks.isEmpty())
         assertEquals("lockedUtxoCount must drop to 0 once unstakes mature and spend", 0, mergedSpent.lockedUtxoCount)
+    }
+
+    @Test
+    fun protocolAnchoredUnbondingEtas_resistShortTermBlockSpeedSkew_andClarifyRemainingBlockLabels() {
+        // Replays exact Dec 19, 2026 Mainnet #754,691 -> #754,701 fast streak (67.5s/block):
+        // 5,649 remaining blocks of 7,200 (Unlock #760,350) MUST estimate ~7d 20h 18m (~7.8d, 677,880s)
+        // at protocol 120s/block — NEVER ~4d 9h 55m (~4.4d, 381,307s).
+        val skewedLegacyJson = JSONObject()
+            .put("schema_version", 1)
+            .put("observed_avg_block_time_sec", 67.5)
+            .put(
+                "pools",
+                JSONArray().put(
+                    JSONObject()
+                        .put("pool_id", poolId1)
+                        .put("pool_name", "Mainnet Staking Pool #308")
+                        .put("status_label", "UNBONDING_LOCK")
+                        .put("is_decommissioned", true)
+                        .put("unbonding_start_height", 753_150L)
+                        .put("unbonding_blocks_remaining", 5_649L)
+                        .put("unbonding_total_blocks", 7_200L)
+                        .put("unbonding_unlock_height", 760_350L)
+                )
+            )
+            .put(
+                "unbonding_delegations",
+                JSONArray().put(
+                    JSONObject()
+                        .put("id", "unbond-fast-streak")
+                        .put("kind", "delegation_unstake")
+                        .put("status", "UNBONDING_LOCK")
+                        .put("pool_id", poolId1)
+                        .put("pool_label", "Mainnet Staking Pool #308")
+                        .put("delegation_id", delegationId1)
+                        .put("amount_ml", 540_729.9235)
+                        .put("destination_address", receiveAddr0)
+                        .put("start_height", 753_150L)
+                        .put("total_blocks", 7_200L)
+                        .put("blocks_remaining", 5_649L)
+                        .put("unlock_height", 760_350L)
+                        .put("pending_mempool", false)
+                )
+            )
+            .toString()
+
+        val payload = PoolOpsCompanionClient.parsePoolsPayloadJson(skewedLegacyJson)
+        assertEquals(
+            "Omitted pool unbonding_eta_seconds fallback must anchor to 120s/block (677,880s), not 67.5s/block",
+            5_649L * 120L,
+            payload.pools.first().unbondingEtaSeconds
+        )
+        assertEquals(
+            "Omitted delegation eta_seconds fallback must anchor to 120s/block (677,880s), not 67.5s/block",
+            5_649L * 120L,
+            payload.unbondingDelegations.first().etaSeconds
+        )
+
+        // Compose cards must anchor to protocol 120s/block even when given skewed legacy server etaSeconds (381,307s)
+        // and display unambiguous "X of 7,200 blks left" progress labels.
+        val walletLock = WalletUnbondingLockPosition(
+            sourceTxId = "ab".repeat(32),
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("54072992350000000"),
+            lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 5_649L,
+            fundingBlockHeight = 753_150L,
+            originKind = UnbondingLockOriginKind.DELEGATION_UNBOND,
+            originPoolId = poolId1,
+            originDelegationId = delegationId1
+        )
+        val skewedLegacyPool = PoolOpsPoolSnapshot(
+            poolId = poolId1,
+            poolName = "Legacy Skewed Pool",
+            statusLabel = "UNBONDING_LOCK",
+            isDecommissioned = true,
+            unbondingStartHeight = 753_150L,
+            unbondingBlocksRemaining = 5_649L,
+            unbondingTotalBlocks = 7_200L,
+            unbondingUnlockHeight = 760_350L,
+            unbondingEtaSeconds = 381_307L // pre-v1.6.8 67.5s/block skewed value
+        )
+        val skewedLegacyDelg = PoolOpsUnbondingDelegationSnapshot(
+            id = "unbond-legacy-skew",
+            kind = "delegation_unstake",
+            status = "UNBONDING_LOCK",
+            poolId = poolId1,
+            poolLabel = "Legacy Skewed Delg",
+            delegationId = delegationId1,
+            amountMl = 540_729.9235,
+            totalBlocks = 7_200L,
+            blocksRemaining = 5_649L,
+            unlockHeight = 760_350L,
+            etaSeconds = 381_307L // pre-v1.6.8 67.5s/block skewed value
+        )
+
+        val skewedPoolDecommLock = PoolOpsUnbondingDelegationSnapshot(
+            id = "unbond-pool-decomm-archived",
+            kind = "pool_decommission",
+            status = "UNBONDING_LOCK",
+            poolId = poolId2,
+            poolLabel = "Archived Operated Pool #2",
+            amountMl = 40_000.0,
+            totalBlocks = 7_200L,
+            blocksRemaining = 5_649L,
+            unlockHeight = 760_350L,
+            etaSeconds = 381_307L
+        )
+
+        // Verify PoolOpsPoolSnapshot & PoolOpsUnbondingDelegationSnapshot live chain-height alignment
+        // (matching ML-PoolOps Desktop & WalletUnbondingLockPosition to the exact block).
+        val advancedPool = skewedLegacyPool.withLiveChainHeight(754_705L)
+        assertEquals(5_645L, advancedPool.unbondingBlocksRemaining)
+        assertEquals(5_645L * 120L, advancedPool.unbondingEtaSeconds)
+        val advancedDelg = skewedLegacyDelg.withLiveChainHeight(754_705L)
+        assertEquals(5_645L, advancedDelg.blocksRemaining)
+        assertEquals(5_645L * 120L, advancedDelg.etaSeconds)
+        val maturedDelg = skewedLegacyDelg.withLiveChainHeight(760_350L)
+        assertEquals(0L, maturedDelg.blocksRemaining)
+        assertTrue(maturedDelg.isMatured)
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    UnbondingLockCountdownRowCard(
+                        lock = walletLock,
+                        poolName = "Mainnet Staking Pool #308",
+                        currentChainHeight = 754_701L,
+                        observedBlockTimeSec = 120.0
+                    )
+                    PoolOpsPoolUnbondingStrip(
+                        pool = skewedLegacyPool,
+                        currentChainHeight = 754_701L,
+                        observedBlockTimeSec = 120.0
+                    )
+                    PoolOpsUnbondingDelegationCard(
+                        lock = skewedLegacyDelg,
+                        currentChainHeight = 754_701L,
+                        observedBlockTimeSec = 120.0
+                    )
+                    PoolOpsUnbondingDelegationCard(
+                        lock = skewedPoolDecommLock,
+                        currentChainHeight = 754_701L,
+                        observedBlockTimeSec = 120.0
+                    )
+                }
+            }
+        }
+
+        // All 4 cards must render ~7d 20h 18m left (NEVER ~4d 9h 55m left)
+        assertEquals(
+            "Expected all 4 unbonding cards to display protocol-anchored ~7d 20h 18m left",
+            4,
+            composeTestRule.onAllNodesWithText("~7d 20h 18m left", substring = true).fetchSemanticsNodes().size
+        )
+        assertEquals(
+            "Must never display 67.5s/block skewed ~4d 9h 55m",
+            0,
+            composeTestRule.onAllNodesWithText("~4d 9h 55m", substring = true).fetchSemanticsNodes().size
+        )
+        composeTestRule.onNodeWithText("~5,649 blocks (~7.8d)", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("5,649 of 7,200 blks left • 21.5%", substring = true).assertIsDisplayed()
+        assertEquals(
+            "All 3 PoolOps unbonding strips/cards must clarify '5,649 of 7,200 blks left (21.5%)'",
+            3,
+            composeTestRule.onAllNodesWithText("5,649 of 7,200 blks left (21.5%)", substring = true).fetchSemanticsNodes().size
+        )
+        // Archived pool_decommission lock in unbonding_delegations[] must display POOL UNBONDING (never DELEGATION HARVEST LOCK)
+        composeTestRule.onNodeWithText("POOL UNBONDING").assertIsDisplayed()
+        assertEquals(
+            0,
+            composeTestRule.onAllNodesWithText("DELEGATION HARVEST LOCK").fetchSemanticsNodes().size
+        )
+
+        // Widget clearPoolOps must clear stale observedAvgBlockTimeSec and reset targetBlockTimeSec to 120
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val fastStreakSnap = MintlayerWidgetSnapshot(
+            poolOpsLabel = "Home Node",
+            poolOpsStatus = "HEALTHY",
+            targetBlockTimeSec = 120,
+            observedAvgBlockTimeSec = 67.5
+        )
+        assertEquals(
+            "Widget unbonding countdown must anchor to protocol targetBlockTimeSec (120s), not 67.5s observedAvgBlockTimeSec",
+            120.0,
+            MintlayerAioWidgetProvider.resolveWidgetUnbondingBlockTimeSec(fastStreakSnap),
+            0.001
+        )
+        assertEquals(120.0, com.example.wallet.resolveProtocolCountdownBlockTimeSec(null), 0.001)
+        assertEquals(120.0, com.example.wallet.resolveProtocolCountdownBlockTimeSec(0), 0.001)
+        assertEquals(120.0, com.example.wallet.resolveProtocolCountdownBlockTimeSec(120), 0.001)
+
+        // ViewModel must NOT overwrite poolOpsObservedBlockTimeSec with short-term 67.5s/block from /pools or /health
+        // AND must monotonically propagate synced Mainnet tip height from PoolOps health so all tabs stay block-aligned.
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = MintlayerSurveillanceViewModel(app)
+        // Unsynced IBD health must NOT advance tip
+        vm.applyPoolOpsHealthCountdownAnchor(
+            com.example.poolops.PoolOpsHealthSnapshot(
+                nodeId = "home-node",
+                network = "mainnet",
+                sync = com.example.poolops.PoolOpsSyncTelemetry(
+                    isSynced = false,
+                    isInitialBlockDownload = true,
+                    bestBlockHeight = 999_999L
+                ),
+                telemetry = com.example.poolops.PoolOpsCompanionTelemetry(
+                    networkPulse = com.example.poolops.PoolOpsNetworkPulseTelemetry(
+                        currentHeight = 999_999L,
+                        targetBlockTimeSec = 120,
+                        observedAvgBlockTimeSec = 67.5
+                    )
+                )
+            )
+        )
+        assertTrue(
+            "IBD PoolOps health must not push bogus height into marketOverview",
+            vm.marketOverview.value.latestBlockHeight < 999_999L
+        )
+        vm.applyPoolOpsHealthCountdownAnchor(
+            com.example.poolops.PoolOpsHealthSnapshot(
+                nodeId = "home-node",
+                network = "mainnet",
+                sync = com.example.poolops.PoolOpsSyncTelemetry(
+                    isSynced = true,
+                    isInitialBlockDownload = false,
+                    bestBlockHeight = 754_705L
+                ),
+                telemetry = com.example.poolops.PoolOpsCompanionTelemetry(
+                    networkPulse = com.example.poolops.PoolOpsNetworkPulseTelemetry(
+                        currentHeight = 754_705L,
+                        targetBlockTimeSec = 120,
+                        observedAvgBlockTimeSec = 67.5
+                    )
+                )
+            )
+        )
+        vm.applyPoolOpsPoolsPayload(payload)
+        assertEquals(
+            "ViewModel countdown block time must stay anchored to 120.0s even when /pools & /health report 67.5s/block",
+            120.0,
+            vm.poolOpsObservedBlockTimeSec.value,
+            0.001
+        )
+        assertTrue(
+            "Synced Mainnet PoolOps health must propagate tip height monotonically so all screens align to #754,705",
+            vm.marketOverview.value.latestBlockHeight >= 754_705L
+        )
+
+        MintlayerAioWidgetStore.update(ctx) {
+            it.copy(
+                poolOpsLabel = "Home Node",
+                poolOpsStatus = "HEALTHY",
+                targetBlockTimeSec = 120,
+                observedAvgBlockTimeSec = 67.5
+            )
+        }
+        MintlayerAioWidgetProvider.updateSnapshotAndBroadcast(ctx, clearPoolOps = true)
+        val cleared = MintlayerAioWidgetStore.load(ctx)
+        assertEquals(0.0, cleared.observedAvgBlockTimeSec, 0.001)
+        assertEquals(120, cleared.targetBlockTimeSec)
     }
 }

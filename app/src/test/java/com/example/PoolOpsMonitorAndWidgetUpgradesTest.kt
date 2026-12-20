@@ -1,0 +1,445 @@
+package com.example
+
+import android.content.Context
+import android.content.Intent
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.TextView
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.AppPrivacyAndLockStore
+import com.example.poolops.PoolOpsCompanionTelemetry
+import com.example.poolops.PoolOpsCoreUpgradeReadiness
+import com.example.poolops.PoolOpsHarvestQueueTelemetry
+import com.example.poolops.PoolOpsHealthSnapshot
+import com.example.poolops.PoolOpsNetworkPulseTelemetry
+import com.example.poolops.PoolOpsNodeStatus
+import com.example.poolops.PoolOpsPoolSnapshot
+import com.example.poolops.PoolOpsSseEvent
+import com.example.poolops.PoolOpsStakingTelemetry
+import com.example.poolops.PoolOpsSyncTelemetry
+import com.example.poolops.PoolOpsUnbondingDelegationSnapshot
+import com.example.ui.components.PoolOpsAutopilotHarvestStrip
+import com.example.ui.components.PoolOpsFleetLuckBanner
+import com.example.ui.components.PoolOpsLiveEventsSection
+import com.example.ui.components.PoolOpsPoolRowCard
+import com.example.ui.components.formatAutopilotCountdownLabel
+import com.example.ui.components.formatBlockLuckSummary
+import com.example.ui.theme.MyApplicationTheme
+import com.example.widget.MintlayerAioWidgetProvider
+import com.example.widget.MintlayerAioWidgetStore
+import com.example.widget.MintlayerWidgetCardBuilder
+import com.example.widget.MintlayerWidgetSnapshot
+import com.example.widget.WidgetCardKind
+import com.example.widget.WidgetSizeProfile
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class PoolOpsMonitorAndWidgetUpgradesTest {
+
+    @get:Rule
+    val composeTestRule = createComposeRule()
+
+    @Test
+    fun upgrade1_poolOpsFleetUnbondingWidgetSummary_andFleetYieldCard_withPrivacyMask() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        AppPrivacyAndLockStore.setAppLockEnabled(ctx, false)
+        AppPrivacyAndLockStore.setHideBalancesEnabled(ctx, false)
+
+        val unbondingPool = PoolOpsPoolSnapshot(
+            poolId = "mpool1qtestpool000000000000000000000000000000000000000000",
+            poolName = "Home Staker #1",
+            statusLabel = "UNBONDING_LOCK",
+            isDecommissioned = true,
+            unbondingStartHeight = 753_150L,
+            unbondingBlocksRemaining = 5_649L,
+            unbondingTotalBlocks = 7_200L,
+            unbondingUnlockHeight = 760_350L,
+            unbondingEtaSeconds = 381_307L // legacy skewed ETA must be ignored
+        )
+        val unbondingDelg = PoolOpsUnbondingDelegationSnapshot(
+            id = "unbond-2",
+            kind = "delegation_unstake",
+            status = "UNBONDING_LOCK",
+            poolId = "mpool1qtestpool222222222222222222222222222222222222222222",
+            poolLabel = "Home Staker #2",
+            blocksRemaining = 6_200L,
+            totalBlocks = 7_200L,
+            unlockHeight = 760_901L
+        )
+        // Advance tip by 4 blocks to #754,705 -> soonest lock is 5,645 blks (~7d 20h 10m left)
+        val summary = MintlayerAioWidgetProvider.summarizePoolOpsUnbondingForWidget(
+            pools = listOf(unbondingPool),
+            delegations = listOf(unbondingDelg),
+            currentChainHeight = 754_705L,
+            targetBlockTimeSec = 120
+        )
+        assertEquals("~7d 20h 10m left", summary.etaLabel)
+        assertEquals(5_645L, summary.blocksRemaining)
+        assertEquals(2, summary.activeCount)
+        assertEquals("Home Staker #1", summary.nextLabel)
+
+        val snap = MintlayerWidgetSnapshot(
+            poolOpsLabel = "Home Node",
+            poolOpsStatus = "HEALTHY",
+            activePoolsOperated = 2,
+            fleetTotalStakeMl = 1_500_000.0,
+            estDailyYieldMl = 250.0,
+            estMonthlyYieldMl = 7_500.0,
+            blocks24h = 3,
+            blocks7d = 19,
+            blocks30d = 76,
+            poolOpsUnbondingNextEtaLabel = summary.etaLabel,
+            poolOpsUnbondingNextBlocksRemaining = summary.blocksRemaining,
+            poolOpsUnbondingActiveCount = summary.activeCount,
+            poolOpsUnbondingNextLabel = summary.nextLabel
+        )
+        // Store round-trip preserves new PoolOps unbonding fields
+        MintlayerAioWidgetStore.save(ctx, snap)
+        val reloaded = MintlayerAioWidgetStore.load(ctx)
+        assertEquals("~7d 20h 10m left", reloaded.poolOpsUnbondingNextEtaLabel)
+        assertEquals(5_645L, reloaded.poolOpsUnbondingNextBlocksRemaining)
+        assertEquals(2, reloaded.poolOpsUnbondingActiveCount)
+        assertEquals("Home Staker #1", reloaded.poolOpsUnbondingNextLabel)
+
+        val items = MintlayerWidgetCardBuilder.buildCardItems(
+            context = ctx,
+            appWidgetId = 101,
+            snap = reloaded,
+            isPoolOpsLayout = true,
+            sizeProfile = WidgetSizeProfile.DEFAULT
+        )
+        val fleetView = items.first { it.kind == WidgetCardKind.FLEET_YIELD }
+            .remoteViews.apply(ctx, FrameLayout(ctx))
+        val unbRow = fleetView.findViewById<TextView>(R.id.widget_fleet_unbonding_row)
+        assertEquals(View.VISIBLE, unbRow.visibility)
+        assertEquals("Unbonding: Home Staker #1 • ~7d 20h 10m left (+1)", unbRow.text.toString())
+
+        // Privacy / App Lock MUST hide PoolOps unbonding row completely
+        AppPrivacyAndLockStore.setAppLockEnabled(ctx, true)
+        val maskedItems = MintlayerWidgetCardBuilder.buildCardItems(
+            context = ctx,
+            appWidgetId = 101,
+            snap = reloaded,
+            isPoolOpsLayout = true,
+            sizeProfile = WidgetSizeProfile.DEFAULT
+        )
+        val maskedFleetView = maskedItems.first { it.kind == WidgetCardKind.FLEET_YIELD }
+            .remoteViews.apply(ctx, FrameLayout(ctx))
+        assertEquals(View.GONE, maskedFleetView.findViewById<TextView>(R.id.widget_fleet_unbonding_row).visibility)
+        AppPrivacyAndLockStore.setAppLockEnabled(ctx, false)
+    }
+
+    @Test
+    fun upgrade2_poolOpsPoolRowCard_rendersSaturationStakeBreakdownHideBalancesAndTapToInspect() {
+        val nearSatPool = PoolOpsPoolSnapshot(
+            poolId = "mpool1qnearsat000000000000000000000000000000000000000000",
+            poolName = "Alpha Operator Pool",
+            role = "OPERATED",
+            totalStakedMl = 2_450_000.0,
+            operatorPledgeMl = 150_000.0,
+            delegatedBalanceMl = 2_300_000.0,
+            marginPercent = 2.5,
+            costPerBlockMl = 5.0,
+            effectiveApyPercent = 14.25,
+            saturationPercent = 91.2,
+            delegatorCount = 42,
+            blocksProduced24h = 2,
+            blocksProduced7d = 14,
+            rewardsEarned24hMl = 280.4
+        )
+        val overSatPool = nearSatPool.copy(
+            poolId = "mpool1qoversat000000000000000000000000000000000000000000",
+            poolName = "Beta Oversat Pool",
+            saturationPercent = 112.4,
+            delegatorCount = 18,
+            blocksProduced7d = 8
+        )
+        var inspectedPoolId: String? = null
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    PoolOpsPoolRowCard(
+                        pool = nearSatPool,
+                        hideBalances = false,
+                        onInspectPool = { inspectedPoolId = it }
+                    )
+                    PoolOpsPoolRowCard(
+                        pool = overSatPool,
+                        hideBalances = true
+                    )
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithText("Stake 2,450,000 ML (150,000 pledge / 2,300,000 delg)", substring = true)
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("42 delegators • 7d: 14 blk • Cost 5.0 ML", substring = true)
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("Saturation 91.2%", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("NEAR SATURATION").assertIsDisplayed()
+
+        // Oversaturated hidden-balance card masks stake while showing OVERSATURATED warning
+        composeTestRule.onNodeWithText("Stake •••• ML (•••• pledge / •••• delg)", substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("OVERSATURATED").performScrollTo().assertIsDisplayed()
+
+        // Tapping pool row triggers Explorer inspection callback
+        composeTestRule.onNodeWithTag("poolops_pool_row_${nearSatPool.poolId}")
+            .performScrollTo()
+            .performClick()
+        assertEquals(nearSatPool.poolId, inspectedPoolId)
+    }
+
+    @Test
+    fun upgrade3And4_luckBanner_autopilotCountdown_andWidgetTelemetryPersistenceAndMasking() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        AppPrivacyAndLockStore.setAppLockEnabled(ctx, false)
+        AppPrivacyAndLockStore.setHideBalancesEnabled(ctx, false)
+
+        val nowMs = 1_800_000_000_000L
+        val luck = formatBlockLuckSummary(blocks7d = 19, expectedBlocks7d = 18.4)
+        assertNotNull(luck)
+        assertEquals(103, luck!!.first)
+        assertEquals("103% luck (19 / 18.4 exp)", luck.second)
+        assertNull(formatBlockLuckSummary(blocks7d = 0, expectedBlocks7d = 0.0))
+
+        assertEquals(
+            "Next check ~2m 15s",
+            formatAutopilotCountdownLabel(nextAutopilotSyncInSec = 150, healthTimestampMs = nowMs - 15_000L, nowMs = nowMs)
+        )
+        assertEquals(
+            "Autopilot check due",
+            formatAutopilotCountdownLabel(nextAutopilotSyncInSec = 10, healthTimestampMs = nowMs - 30_000L, nowMs = nowMs)
+        )
+
+        val staking = PoolOpsStakingTelemetry(
+            stakingEnabled = true,
+            activePoolsOperated = 2,
+            lastBlockProducedHeight = 754_610L,
+            lastBlockProducedAtMs = nowMs - 4 * 3_600_000L,
+            blocksProduced24h = 3,
+            blocksProduced7d = 19,
+            blocksProduced30d = 76,
+            expectedBlocks7d = 18.4
+        )
+        val harvestQueue = PoolOpsHarvestQueueTelemetry(
+            eligiblePoolCount = 5,
+            nextBatchCount = 4,
+            remainingAfterNextBatch = 1,
+            inMempoolCooldownCount = 1,
+            maxPerTick = 4,
+            totalAutoHarvestedMl = 4_120.5,
+            nextAutopilotSyncInSec = 150
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    PoolOpsFleetLuckBanner(staking = staking, nowMs = nowMs)
+                    PoolOpsAutopilotHarvestStrip(
+                        harvestQueue = harvestQueue,
+                        healthTimestampMs = nowMs - 15_000L,
+                        hideBalances = false,
+                        nowMs = nowMs
+                    )
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithTag("poolops_fleet_luck_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithText("7D LUCK 103%").assertIsDisplayed()
+        composeTestRule.onNodeWithText("19 / 18.4 exp • 30d: 76 blk").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Last block won: #754,610 • 4h ago").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("poolops_autopilot_harvest_strip").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Next check ~2m 15s").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Queue: 5 • Batch: 4/4 • +1 queued • 1 cooldown • Harvested: 4,120.50 ML")
+            .assertIsDisplayed()
+
+        // Verify mergePoolOpsHealth populates widget luck, last block, autopilot sync, and Core fork fields
+        val health = PoolOpsHealthSnapshot(
+            timestampMs = System.currentTimeMillis(),
+            nodeId = "home-node",
+            status = PoolOpsNodeStatus.HEALTHY,
+            sync = PoolOpsSyncTelemetry(isSynced = true, bestBlockHeight = 754_701L, peerCount = 24),
+            staking = staking.copy(lastBlockProducedAtMs = System.currentTimeMillis() - 7_200_000L),
+            telemetry = PoolOpsCompanionTelemetry(
+                nodeDaemonReachable = true,
+                walletDaemonReachable = true,
+                networkPulse = PoolOpsNetworkPulseTelemetry(currentHeight = 754_701L, targetBlockTimeSec = 120),
+                harvestQueue = harvestQueue.copy(nextAutopilotSyncInSec = 180)
+            ),
+            upgradeReadiness = PoolOpsCoreUpgradeReadiness(
+                installedVersion = "v1.5.1",
+                consensusForkHeight = 806_500L,
+                blocksRemaining = 51_799L,
+                isNodeReady = true,
+                compatibilityStatus = "compatible"
+            )
+        )
+        val merged = MintlayerAioWidgetProvider.mergePoolOpsHealth(MintlayerWidgetSnapshot(), "Home Node", health)
+        assertEquals(18.4, merged.expectedBlocks7d, 0.001)
+        assertEquals(754_610L, merged.lastBlockProducedHeight)
+        assertEquals(1, merged.harvestRemainingAfterNextBatch)
+        assertTrue(merged.nextAutopilotSyncAtMs > System.currentTimeMillis())
+        assertEquals(806_500L, merged.coreConsensusForkHeight)
+        assertEquals("v1.5.1", merged.coreInstalledVersion)
+
+        val cards = MintlayerWidgetCardBuilder.buildCardItems(
+            context = ctx,
+            appWidgetId = 102,
+            snap = merged,
+            isPoolOpsLayout = true,
+            sizeProfile = WidgetSizeProfile.DEFAULT
+        )
+        val fleetView = cards.first { it.kind == WidgetCardKind.FLEET_YIELD }.remoteViews.apply(ctx, FrameLayout(ctx))
+        val luckView = fleetView.findViewById<TextView>(R.id.widget_fleet_luck_meta)
+        assertEquals(View.VISIBLE, luckView.visibility)
+        assertTrue("Expected Luck 103% and Last #754,610, got: ${luckView.text}", luckView.text.contains("Luck 103%") && luckView.text.contains("#754,610"))
+
+        val harvestView = cards.first { it.kind == WidgetCardKind.HARVEST_QUEUE }.remoteViews.apply(ctx, FrameLayout(ctx))
+        val autopilotView = harvestView.findViewById<TextView>(R.id.widget_harvest_autopilot_meta)
+        assertEquals(View.VISIBLE, autopilotView.visibility)
+        assertTrue("Expected Next check & +1 after batch, got: ${autopilotView.text}", autopilotView.text.contains("Next check") && autopilotView.text.contains("+1 after batch"))
+
+        val nodeView = cards.first { it.kind == WidgetCardKind.NODE_SYNC_HEALTH }.remoteViews.apply(ctx, FrameLayout(ctx))
+        val corePill = nodeView.findViewById<TextView>(R.id.widget_node_core_pill)
+        assertEquals(View.VISIBLE, corePill.visibility)
+        assertTrue("Expected Core v1.5.1 Ready and 51,799 blks, got: ${corePill.text}", corePill.text.contains("Core v1.5.1 Ready") && corePill.text.contains("51,799 blks"))
+
+        // Privacy mode hides luck & autopilot rows on widget
+        AppPrivacyAndLockStore.setHideBalancesEnabled(ctx, true)
+        val privateCards = MintlayerWidgetCardBuilder.buildCardItems(
+            context = ctx,
+            appWidgetId = 102,
+            snap = merged,
+            isPoolOpsLayout = true,
+            sizeProfile = WidgetSizeProfile.DEFAULT
+        )
+        assertEquals(
+            View.GONE,
+            privateCards.first { it.kind == WidgetCardKind.FLEET_YIELD }.remoteViews.apply(ctx, FrameLayout(ctx))
+                .findViewById<TextView>(R.id.widget_fleet_luck_meta).visibility
+        )
+        assertEquals(
+            View.GONE,
+            privateCards.first { it.kind == WidgetCardKind.HARVEST_QUEUE }.remoteViews.apply(ctx, FrameLayout(ctx))
+                .findViewById<TextView>(R.id.widget_harvest_autopilot_meta).visibility
+        )
+        AppPrivacyAndLockStore.setHideBalancesEnabled(ctx, false)
+    }
+
+    @Test
+    fun upgrade5_poolOpsLiveEventsSection_supportsCategoryFilterChipsClearAndTapToExplorer() {
+        val nowMs = 1_800_000_000_000L
+        val blockTx = "aa".repeat(32)
+        val events = listOf(
+            PoolOpsSseEvent(
+                eventId = "evt-crit-1",
+                eventType = "staking_stopped",
+                severity = "CRITICAL",
+                timestampMs = nowMs - 60_000L,
+                title = "Staking Paused on Node",
+                message = "Wallet locked after reboot"
+            ),
+            PoolOpsSseEvent(
+                eventId = "evt-blk-1",
+                eventType = "block_produced",
+                severity = "INFO",
+                timestampMs = nowMs - 120_000L,
+                poolId = "mpool1qtestpool000000000000000000000000000000000000000000",
+                txHash = blockTx,
+                title = "Block Produced #754,701",
+                message = "Earned 151.2 ML block reward"
+            ),
+            PoolOpsSseEvent(
+                eventId = "evt-dlg-1",
+                eventType = "delegation_surge",
+                severity = "HIGH",
+                timestampMs = nowMs - 180_000L,
+                poolId = "mpool1qtestpool000000000000000000000000000000000000000000",
+                title = "Delegation Inflow (+40,000 ML)",
+                message = "New stake delegated"
+            )
+        )
+        var inspectedTarget: String? = null
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    PoolOpsLiveEventsSection(
+                        events = events,
+                        onClearEvents = {},
+                        nowMs = nowMs,
+                        onInspectEntity = { inspectedTarget = it }
+                    )
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithTag("poolops_events_filter_ALL").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("poolops_events_filter_ALERTS").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("poolops_events_filter_BLOCKS").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("poolops_events_filter_DELEGATIONS").assertIsDisplayed()
+
+        // Filter to BLOCKS -> only block event visible; tapping it inspects txHash in Explorer
+        composeTestRule.onNodeWithTag("poolops_events_filter_BLOCKS").performClick()
+        composeTestRule.onNodeWithText("Block Produced #754,701", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Staking Paused on Node", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("Delegation Inflow", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithTag("poolops_event_card_evt-blk-1").performClick()
+        assertEquals(blockTx, inspectedTarget)
+
+        // Filter to DELEGATIONS -> only delegation event visible; tapping it inspects poolId
+        composeTestRule.onNodeWithTag("poolops_events_filter_DELEGATIONS").performClick()
+        composeTestRule.onNodeWithText("Delegation Inflow (+40,000 ML)", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Block Produced #754,701", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithTag("poolops_event_card_evt-dlg-1").performClick()
+        assertEquals("mpool1qtestpool000000000000000000000000000000000000000000", inspectedTarget)
+    }
+
+    @Test
+    fun upgrade6_widgetCardDeepLinks_routePoolOpsToOperatorHub_andEnforceMainActivityAllowlist() {
+        val fleetIntent = MintlayerWidgetCardBuilder.buildCardFillInIntent(WidgetCardKind.FLEET_YIELD, isPaired = true)
+        assertEquals(2 to 1, MainActivity.resolveWidgetNavigationTarget(fleetIntent))
+
+        val nodeIntent = MintlayerWidgetCardBuilder.buildCardFillInIntent(WidgetCardKind.NODE_SYNC_HEALTH, isPaired = true)
+        assertEquals(2 to 1, MainActivity.resolveWidgetNavigationTarget(nodeIntent))
+
+        val alertsIntent = MintlayerWidgetCardBuilder.buildCardFillInIntent(WidgetCardKind.FLEET_ALERTS, isPaired = true)
+        assertEquals(2 to 1, MainActivity.resolveWidgetNavigationTarget(alertsIntent))
+
+        val walletIntent = MintlayerWidgetCardBuilder.buildCardFillInIntent(WidgetCardKind.WALLET_STAKING, isPaired = true)
+        assertEquals(0 to null, MainActivity.resolveWidgetNavigationTarget(walletIntent))
+
+        val unpairedPulseIntent = MintlayerWidgetCardBuilder.buildCardFillInIntent(WidgetCardKind.NETWORK_PULSE, isPaired = false)
+        assertEquals(6 to null, MainActivity.resolveWidgetNavigationTarget(unpairedPulseIntent))
+
+        // Untrusted / out-of-range nav index must be rejected by MainActivity allowlist
+        val invalidNav = Intent().apply {
+            putExtra(MintlayerAioWidgetProvider.EXTRA_WIDGET_TARGET_NAV_INDEX, 99)
+        }
+        assertNull(MainActivity.resolveWidgetNavigationTarget(invalidNav))
+    }
+}

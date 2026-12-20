@@ -351,6 +351,24 @@ data class PoolOpsPoolSnapshot(
             val rem = unbondingBlocksRemaining.coerceIn(0L, total)
             return ((total - rem).toFloat() / total.toFloat()).coerceIn(0f, 1f)
         }
+
+    fun withLiveChainHeight(chainTipHeight: Long): PoolOpsPoolSnapshot {
+        if (chainTipHeight <= 0L || !isUnbonding) return this
+        val total = unbondingTotalBlocks.coerceAtLeast(1L)
+        val targetUnlock = unbondingUnlockHeight
+            ?: unbondingStartHeight?.takeIf { it > 0L }?.let { it + total }
+            ?: return this
+        val liveRem = (targetUnlock - chainTipHeight).coerceAtLeast(0L)
+        val liveEta = (liveRem * com.example.wallet.MINTLAYER_PROTOCOL_TARGET_BLOCK_TIME_SEC).toLong()
+        if (unbondingBlocksRemaining == liveRem && unbondingUnlockHeight == targetUnlock && unbondingEtaSeconds == liveEta) {
+            return this
+        }
+        return copy(
+            unbondingBlocksRemaining = liveRem,
+            unbondingUnlockHeight = targetUnlock,
+            unbondingEtaSeconds = liveEta
+        )
+    }
 }
 
 data class PoolOpsUnbondingDelegationSnapshot(
@@ -383,6 +401,26 @@ data class PoolOpsUnbondingDelegationSnapshot(
             val rem = blocksRemaining.coerceIn(0L, total)
             return ((total - rem).toFloat() / total.toFloat()).coerceIn(0f, 1f)
         }
+
+    fun withLiveChainHeight(chainTipHeight: Long): PoolOpsUnbondingDelegationSnapshot {
+        if (chainTipHeight <= 0L || pendingMempool || status.equals("MATURED", ignoreCase = true)) return this
+        val total = totalBlocks.coerceAtLeast(1L)
+        val targetUnlock = unlockHeight
+            ?: startHeight?.takeIf { it > 0L }?.let { it + total }
+            ?: return this
+        val liveRem = (targetUnlock - chainTipHeight).coerceAtLeast(0L)
+        val nextStatus = if (liveRem == 0L) "MATURED" else status
+        val liveEta = if (liveRem == 0L) 0L else (liveRem * com.example.wallet.MINTLAYER_PROTOCOL_TARGET_BLOCK_TIME_SEC).toLong()
+        if (blocksRemaining == liveRem && unlockHeight == targetUnlock && status == nextStatus && etaSeconds == liveEta) {
+            return this
+        }
+        return copy(
+            blocksRemaining = liveRem,
+            unlockHeight = targetUnlock,
+            status = nextStatus,
+            etaSeconds = liveEta
+        )
+    }
 }
 
 data class PoolOpsPoolsPayload(

@@ -291,12 +291,15 @@ class MainActivity : FragmentActivity() {
         ) {
             val hasPayload = intent.data != null ||
                 !intent.getStringExtra("alert_wallet_address").isNullOrBlank() ||
-                intent.getBooleanExtra("open_alerts_tab", false)
+                intent.getBooleanExtra("open_alerts_tab", false) ||
+                intent.hasExtra(com.example.widget.MintlayerAioWidgetProvider.EXTRA_WIDGET_TARGET_NAV_INDEX)
             if (hasPayload) {
                 viewModel.setDeferredLockedIntent(android.content.Intent(intent))
                 intent.data = null
                 intent.removeExtra("alert_wallet_address")
                 intent.removeExtra("open_alerts_tab")
+                intent.removeExtra(com.example.widget.MintlayerAioWidgetProvider.EXTRA_WIDGET_TARGET_NAV_INDEX)
+                intent.removeExtra(com.example.widget.MintlayerAioWidgetProvider.EXTRA_WIDGET_TARGET_STAKE_SUBTAB)
                 return
             }
         }
@@ -333,11 +336,36 @@ class MainActivity : FragmentActivity() {
         if (intent?.getBooleanExtra("open_alerts_tab", false) == true) {
             intent.removeExtra("open_alerts_tab")
             viewModel.setNavIndex(4)
+            return
+        }
+        val widgetTarget = resolveWidgetNavigationTarget(intent)
+        if (widgetTarget != null) {
+            intent?.removeExtra(com.example.widget.MintlayerAioWidgetProvider.EXTRA_WIDGET_TARGET_NAV_INDEX)
+            intent?.removeExtra(com.example.widget.MintlayerAioWidgetProvider.EXTRA_WIDGET_TARGET_STAKE_SUBTAB)
+            val (navIndex, stakeSubTab) = widgetTarget
+            if (navIndex == 2 && stakeSubTab != null) {
+                viewModel.setStakeHubSubTab(stakeSubTab)
+            }
+            viewModel.setNavIndex(navIndex)
         }
     }
 
     companion object {
         internal const val CAMERA_CAPTURE_LOCK_GRACE_MS = 120_000L
+        private val ALLOWED_WIDGET_NAV_TABS = setOf(0, 2, 3, 4, 6)
+
+        internal fun resolveWidgetNavigationTarget(intent: android.content.Intent?): Pair<Int, Int?>? {
+            if (intent == null || !intent.hasExtra(com.example.widget.MintlayerAioWidgetProvider.EXTRA_WIDGET_TARGET_NAV_INDEX)) {
+                return null
+            }
+            val rawNav = intent.getIntExtra(com.example.widget.MintlayerAioWidgetProvider.EXTRA_WIDGET_TARGET_NAV_INDEX, -1)
+            if (rawNav !in ALLOWED_WIDGET_NAV_TABS) return null
+            val rawSub = if (intent.hasExtra(com.example.widget.MintlayerAioWidgetProvider.EXTRA_WIDGET_TARGET_STAKE_SUBTAB)) {
+                intent.getIntExtra(com.example.widget.MintlayerAioWidgetProvider.EXTRA_WIDGET_TARGET_STAKE_SUBTAB, -1)
+                    .takeIf { it in 0..1 }
+            } else null
+            return rawNav to rawSub
+        }
         private val awaitingCameraCapture = java.util.concurrent.atomic.AtomicBoolean(false)
         private val cameraCaptureStartedAtMs = java.util.concurrent.atomic.AtomicLong(-1L)
 
