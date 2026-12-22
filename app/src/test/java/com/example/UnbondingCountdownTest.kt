@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -44,6 +45,7 @@ import com.example.poolops.PoolOpsCompanionClient
 import com.example.poolops.PoolOpsPoolSnapshot
 import com.example.poolops.PoolOpsUnbondingDelegationSnapshot
 import com.example.ui.components.ActiveStakingPositionsCard
+import com.example.ui.components.NonCustodialWalletCard
 import com.example.ui.components.PoolOpsPoolUnbondingStrip
 import com.example.ui.components.PoolOpsUnbondingDelegationCard
 import com.example.ui.components.UnbondingLockCountdownRowCard
@@ -51,9 +53,11 @@ import com.example.ui.components.UnbondingLocksCountdownSection
 import com.example.ui.components.WalletStakingStatusTelemetryCard
 import com.example.ui.components.formatUnbondingEtaDuration
 import com.example.ui.dialogs.WalletDetailBottomSheet
+import com.example.ui.screens.PoolOperatorRoleWalletCard
 import com.example.ui.screens.SavedWalletCard
 import com.example.ui.screens.StreamlinedPoolPayoutsMainWalletCard
 import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.theme.WhaleGold
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
 import com.example.wallet.ApiV2WalletHdIndexerPort
 import com.example.wallet.DelegationWithdrawInputSpec
@@ -64,11 +68,14 @@ import com.example.wallet.MintlayerCryptoEngine
 import com.example.wallet.NonCustodialSnapshotCacheStore
 import com.example.wallet.NonCustodialVaultProfile
 import com.example.wallet.NonCustodialWalletSnapshot
+import com.example.wallet.PoolOperatorRoleWalletUiState
+import com.example.wallet.PoolOperatorWalletRole
 import com.example.wallet.PoolPayoutsDestinationUiState
 import com.example.wallet.SignedTransferTransactionResult
 import com.example.wallet.SpendableUtxoInputSpec
 import com.example.wallet.TransferOutputSpec
 import com.example.wallet.UnbondingLockOriginKind
+import com.example.wallet.WalletAssetHolding
 import com.example.wallet.WalletDelegationPosition
 import com.example.wallet.WalletHdIndexerPort
 import com.example.wallet.WalletHdSyncEngine
@@ -3319,5 +3326,413 @@ class UnbondingCountdownTest {
         val cleared = MintlayerAioWidgetStore.load(ctx)
         assertEquals(0.0, cleared.observedAvgBlockTimeSec, 0.001)
         assertEquals(120, cleared.targetBlockTimeSec)
+    }
+
+    @Test
+    fun nonCustodialWalletCard_keepsSendAndReceiveButtonsAboveUnbondingCountdowns() {
+        val profile = NonCustodialVaultProfile(
+            walletName = "Main Vault",
+            primaryReceiveAddress = receiveAddr0,
+            accountPubKeyHex = "02".repeat(33),
+            wordCount = 12,
+            hasPassphrase = false,
+            createdAtMs = 1_700_000_000_000L,
+            btcSegwitZpub = "zpub-test",
+            btcNestedSegwitYpub = "ypub-test",
+            primaryBtcSegwitAddress = "bc1qtest0000000000000000000000000000000000"
+        )
+        val unbondingLocks = (1..13).map { index ->
+            val hexByte = index.toString(16).padStart(2, '0')
+            WalletUnbondingLockPosition(
+                sourceTxId = hexByte.repeat(32),
+                outputIndex = 0,
+                destinationAddress = receiveAddr0,
+                amountAtoms = BigInteger.valueOf(index.toLong()) * BigInteger("10000000000000"),
+                lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+                lockValue = 7_200L,
+                remainingBlocksEstimate = 3_600L + index * 50L,
+                fundingBlockHeight = 753_150L,
+                originKind = UnbondingLockOriginKind.DELEGATION_UNBOND,
+                originPoolId = poolId1,
+                originDelegationId = delegationId1
+            )
+        }
+        val strayPoolStakerLock = WalletUnbondingLockPosition(
+            sourceTxId = "fe".repeat(32),
+            outputIndex = 1,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("4000000000000000"),
+            lockType = MintlayerLockType.POOL_STAKER_LOCK,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 7_200L,
+            fundingBlockHeight = 753_150L,
+            originKind = UnbondingLockOriginKind.POOL_DECOMMISSION,
+            originPoolId = poolId1
+        )
+        val snapshot = NonCustodialWalletSnapshot(
+            primaryReceiveAddress = receiveAddr0,
+            nextUnusedReceiveAddress = receiveAddr0,
+            nextUnusedReceiveIndex = 0,
+            nextUnusedChangeAddress = receiveAddr0,
+            nextUnusedChangeIndex = 0,
+            chainTipHeight = 756_808L,
+            spendableMlAtoms = BigInteger("1946000000000"),
+            stakedMlAtoms = BigInteger("274000000000"),
+            unbondingLockedMlAtoms = BigInteger("522534554000000000"),
+            dexLockedMlAtoms = BigInteger.ZERO,
+            derivedAddresses = emptyList(),
+            spendableUtxos = emptyList(),
+            delegations = emptyList(),
+            unbondingLocks = unbondingLocks + strayPoolStakerLock,
+            dexLockedOrders = emptyList(),
+            tokenHoldings = listOf(
+                WalletAssetHolding(
+                    tokenId = "tmltk1qtoken000000000000000000000000000001",
+                    symbol = "MLUSD",
+                    decimals = 6,
+                    spendableAtoms = BigInteger("250000000")
+                )
+            ),
+            mergedTransactionIds = emptyList()
+        )
+
+        var sendClicks = 0
+        var receiveClicks = 0
+        var inspectedUnbondingTx: String? = null
+        val hideBalancesState = mutableStateOf(false)
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    NonCustodialWalletCard(
+                        profile = profile,
+                        snapshot = snapshot,
+                        txHistory = emptyList(),
+                        spotPriceUsd = 0.00187,
+                        isSyncing = false,
+                        statusMessage = "Updated balances & staking (block #756808)",
+                        onOpenCreateWallet = {},
+                        onOpenImportWallet = {},
+                        onSyncNow = {},
+                        onOpenSend = { sendClicks++ },
+                        onOpenReceive = { receiveClicks++ },
+                        onOpenSecurity = {},
+                        onSelectTransaction = {},
+                        hideBalances = hideBalancesState.value,
+                        poolNamesById = mapOf(poolId1.lowercase() to "Mainnet Staking Pool #355"),
+                        onInspectUnbondingTx = { inspectedUnbondingTx = it },
+                        currentChainHeight = 756_808L,
+                        observedBlockTimeSec = 120.0
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val totalMlBounds = composeTestRule.onNodeWithTag("non_custodial_total_ml").getUnclippedBoundsInRoot()
+        val sendBounds = composeTestRule.onNodeWithTag("wallet_open_send_btn").getUnclippedBoundsInRoot()
+        val receiveBounds = composeTestRule.onNodeWithTag("wallet_open_receive_btn").getUnclippedBoundsInRoot()
+        val unbondingCardBounds = composeTestRule.onNodeWithTag("wallet_unbonding_countdowns_card").getUnclippedBoundsInRoot()
+        val unbondingBounds = composeTestRule.onNodeWithTag("unbonding_locks_countdown_section").getUnclippedBoundsInRoot()
+        val tokenHoldingBounds = composeTestRule
+            .onNodeWithTag("wallet_token_holding_tmltk1qtoken000000000000000000000000000001")
+            .getUnclippedBoundsInRoot()
+
+        assertTrue(
+            "SEND ML button (top=${sendBounds.top}) must appear below total ML balance (bottom=${totalMlBounds.bottom})",
+            sendBounds.top >= totalMlBounds.bottom
+        )
+        assertTrue(
+            "SEND ML button (bottom=${sendBounds.bottom}) must stay ABOVE unbonding countdown card (top=${unbondingCardBounds.top})",
+            sendBounds.bottom <= unbondingCardBounds.top
+        )
+        assertTrue(
+            "RECEIVE ML button (bottom=${receiveBounds.bottom}) must stay ABOVE unbonding countdown card (top=${unbondingCardBounds.top})",
+            receiveBounds.bottom <= unbondingCardBounds.top
+        )
+        assertTrue(
+            "SEND ML button (bottom=${sendBounds.bottom}) must stay ABOVE unbonding countdown section (top=${unbondingBounds.top})",
+            sendBounds.bottom <= unbondingBounds.top
+        )
+        assertTrue(
+            "Unbonding countdown card (bottom=${unbondingCardBounds.bottom}) must stay ABOVE native token holdings (top=${tokenHoldingBounds.top})",
+            unbondingCardBounds.bottom <= tokenHoldingBounds.top
+        )
+
+        composeTestRule.onNodeWithText("UNBONDING / UNSTAKING COUNTDOWNS (13)").performScrollTo().assertIsDisplayed()
+        assertEquals(
+            "Stray POOL_STAKER_LOCK must never render a countdown badge in NonCustodialWalletCard",
+            0,
+            composeTestRule.onAllNodesWithTag("unbonding_lock_countdown_badge_${strayPoolStakerLock.sourceTxId}_1")
+                .fetchSemanticsNodes().size
+        )
+
+        val firstEligibleTxId = unbondingLocks.first().sourceTxId
+        composeTestRule.onNodeWithTag("unbonding_lock_countdown_badge_${firstEligibleTxId}_0").performScrollTo().performClick()
+        assertEquals(firstEligibleTxId, inspectedUnbondingTx)
+
+        composeTestRule.onNodeWithTag("wallet_open_send_btn").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("wallet_open_receive_btn").performScrollTo().performClick()
+        assertEquals(1, sendClicks)
+        assertEquals(1, receiveClicks)
+
+        // Privacy mode masks unbonding countdown balances too
+        composeTestRule.runOnUiThread {
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                hideBalancesState.value = true
+            }
+        }
+        composeTestRule.waitForIdle()
+        assertTrue(
+            "hideBalances=true must mask unbonding lock amounts inside NonCustodialWalletCard",
+            composeTestRule.onAllNodesWithText("•••• ML Unbonding", substring = true).fetchSemanticsNodes().isNotEmpty()
+        )
+    }
+
+    @Test
+    fun nonCustodialWalletCard_omitsUnbondingCardWhenEmptyOrOnlyPoolStakerLock() {
+        val profile = NonCustodialVaultProfile(
+            walletName = "Pool Operator Main",
+            primaryReceiveAddress = receiveAddr0,
+            accountPubKeyHex = "02".repeat(33),
+            wordCount = 12,
+            hasPassphrase = false,
+            createdAtMs = 1_700_000_000_000L
+        )
+        val strayOnlyLock = WalletUnbondingLockPosition(
+            sourceTxId = "fd".repeat(32),
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("4000000000000000"),
+            lockType = MintlayerLockType.POOL_STAKER_LOCK,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 7_200L,
+            fundingBlockHeight = 753_150L,
+            originKind = UnbondingLockOriginKind.POOL_DECOMMISSION,
+            originPoolId = poolId1
+        )
+        val snapshotState = mutableStateOf(
+            NonCustodialWalletSnapshot(
+                primaryReceiveAddress = receiveAddr0,
+                nextUnusedReceiveAddress = receiveAddr0,
+                nextUnusedReceiveIndex = 0,
+                nextUnusedChangeAddress = receiveAddr0,
+                nextUnusedChangeIndex = 0,
+                chainTipHeight = 756_808L,
+                spendableMlAtoms = BigInteger("10000000000000"),
+                stakedMlAtoms = BigInteger.ZERO,
+                unbondingLockedMlAtoms = BigInteger.ZERO,
+                dexLockedMlAtoms = BigInteger.ZERO,
+                derivedAddresses = emptyList(),
+                spendableUtxos = emptyList(),
+                delegations = emptyList(),
+                unbondingLocks = listOf(strayOnlyLock),
+                dexLockedOrders = emptyList(),
+                tokenHoldings = emptyList(),
+                mergedTransactionIds = emptyList()
+            )
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    NonCustodialWalletCard(
+                        profile = profile,
+                        snapshot = snapshotState.value,
+                        txHistory = emptyList(),
+                        spotPriceUsd = 0.002,
+                        isSyncing = false,
+                        statusMessage = null,
+                        onOpenCreateWallet = {},
+                        onOpenImportWallet = {},
+                        onSyncNow = {},
+                        onOpenSend = {},
+                        onOpenReceive = {},
+                        onOpenSecurity = {},
+                        onSelectTransaction = {}
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        assertEquals(0, composeTestRule.onAllNodesWithTag("wallet_unbonding_countdowns_card").fetchSemanticsNodes().size)
+        assertEquals(0, composeTestRule.onAllNodesWithTag("unbonding_locks_countdown_section").fetchSemanticsNodes().size)
+        composeTestRule.onNodeWithTag("wallet_open_send_btn").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("wallet_open_receive_btn").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun poolOperatorAndStakingCallers_keepActionsAboveCountdownsAndFilterPoolStakerLocks() {
+        val profile = NonCustodialVaultProfile(
+            walletName = "Cold Decommission Vault",
+            primaryReceiveAddress = receiveAddr0,
+            accountPubKeyHex = "03".repeat(33),
+            wordCount = 24,
+            hasPassphrase = false,
+            createdAtMs = 1_700_000_000_000L
+        )
+        val eligibleLock1 = WalletUnbondingLockPosition(
+            sourceTxId = "a1".repeat(32),
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("4000000000000000"),
+            lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 3_000L,
+            fundingBlockHeight = 753_000L,
+            originKind = UnbondingLockOriginKind.POOL_DECOMMISSION,
+            originPoolId = poolId1
+        )
+        val eligibleLock2 = WalletUnbondingLockPosition(
+            sourceTxId = "a2".repeat(32),
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("500000000000000"),
+            lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 4_200L,
+            fundingBlockHeight = 754_200L,
+            originKind = UnbondingLockOriginKind.DELEGATION_UNBOND,
+            originPoolId = poolId1,
+            originDelegationId = delegationId1
+        )
+        val strayPoolStakerLock = WalletUnbondingLockPosition(
+            sourceTxId = "fc".repeat(32),
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("4000000000000000"),
+            lockType = MintlayerLockType.POOL_STAKER_LOCK,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 7_200L,
+            fundingBlockHeight = 753_000L,
+            originKind = UnbondingLockOriginKind.POOL_DECOMMISSION,
+            originPoolId = poolId1
+        )
+
+        val coldSnap = NonCustodialWalletSnapshot(
+            primaryReceiveAddress = receiveAddr0,
+            nextUnusedReceiveAddress = receiveAddr0,
+            nextUnusedReceiveIndex = 0,
+            nextUnusedChangeAddress = receiveAddr0,
+            nextUnusedChangeIndex = 0,
+            chainTipHeight = 757_200L,
+            spendableMlAtoms = BigInteger("100000000000000"),
+            stakedMlAtoms = BigInteger.ZERO,
+            unbondingLockedMlAtoms = BigInteger("4500000000000000"),
+            dexLockedMlAtoms = BigInteger.ZERO,
+            derivedAddresses = emptyList(),
+            spendableUtxos = emptyList(),
+            delegations = emptyList(),
+            unbondingLocks = listOf(eligibleLock1, eligibleLock2, strayPoolStakerLock),
+            dexLockedOrders = emptyList(),
+            tokenHoldings = emptyList(),
+            mergedTransactionIds = emptyList()
+        )
+        val payoutsStrayOnlyState = mutableStateOf(
+            PoolPayoutsDestinationUiState(
+                selectedAccount = profile,
+                availableAccounts = listOf(profile),
+                snapshot = coldSnap.copy(unbondingLocks = listOf(strayPoolStakerLock))
+            )
+        )
+        val stakingStats = WalletSummary(
+            address = receiveAddr0,
+            lockedBalanceMl = 40_000.0,
+            totalControlledMl = 40_000.0,
+            unbondingLocks = listOf(eligibleLock1, strayPoolStakerLock)
+        ).computeStakingStatusStats(spotPriceUsd = 0.002)
+
+        assertEquals(
+            "computeStakingStatusStats must exclude POOL_STAKER_LOCK entries",
+            1,
+            stakingStats.unbondingLocks.size
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    PoolOperatorRoleWalletCard(
+                        state = PoolOperatorRoleWalletUiState(
+                            role = PoolOperatorWalletRole.COLD_DECOMMISSION,
+                            profile = profile,
+                            snapshot = coldSnap
+                        ),
+                        accentColor = WhaleGold,
+                        roleDescription = "Cold vault",
+                        sweepButtonLabel = "SEND MATURED FUNDS",
+                        hideBalances = false,
+                        cardTestTag = "pool_operator_cold_card",
+                        onCreateWallet = {},
+                        onImportWallet = {},
+                        onRefresh = {},
+                        onShowQr = {},
+                        onOpenKeys = {},
+                        onOpenSweep = {},
+                        onOpenColdSign = {},
+                        currentChainHeight = 757_200L,
+                        observedBlockTimeSec = 120.0
+                    )
+                    StreamlinedPoolPayoutsMainWalletCard(
+                        state = payoutsStrayOnlyState.value,
+                        hideBalances = false,
+                        currentChainHeight = 757_200L,
+                        observedBlockTimeSec = 120.0,
+                        onSelectAccount = {},
+                        onRefresh = {},
+                        onCreateDedicatedAccount = {},
+                        onOpenMainWalletTab = {},
+                        onShowQr = {},
+                        onMigrateLegacyVault = {}
+                    )
+                    WalletStakingStatusTelemetryCard(
+                        stats = stakingStats,
+                        currentChainHeight = 757_200L,
+                        observedBlockTimeSec = 120.0
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Cold Decommission Vault: primary action buttons MUST sit strictly ABOVE unbonding countdowns
+        val coldSignBounds = composeTestRule.onNodeWithTag("pool_operator_cold_card_sign_decomm_btn").getUnclippedBoundsInRoot()
+        val coldSweepBounds = composeTestRule.onNodeWithText("SEND MATURED FUNDS").getUnclippedBoundsInRoot()
+        val coldKeysBounds = composeTestRule.onNodeWithTag("pool_operator_cold_card_keys_btn").getUnclippedBoundsInRoot()
+        val coldCountdownHeaderBounds = composeTestRule.onNodeWithText("UNBONDING MATURITY COUNTDOWN (2)").getUnclippedBoundsInRoot()
+
+        assertTrue(
+            "Cold Vault SIGN DECOMMISSION (bottom=${coldSignBounds.bottom}) must stay ABOVE unbonding countdowns (top=${coldCountdownHeaderBounds.top})",
+            coldSignBounds.bottom <= coldCountdownHeaderBounds.top
+        )
+        assertTrue(
+            "Cold Vault SEND MATURED FUNDS (bottom=${coldSweepBounds.bottom}) must stay ABOVE unbonding countdowns (top=${coldCountdownHeaderBounds.top})",
+            coldSweepBounds.bottom <= coldCountdownHeaderBounds.top
+        )
+        assertTrue(
+            "Cold Vault KEYS & PHRASE (bottom=${coldKeysBounds.bottom}) must stay ABOVE unbonding countdowns (top=${coldCountdownHeaderBounds.top})",
+            coldKeysBounds.bottom <= coldCountdownHeaderBounds.top
+        )
+
+        // 2. Pool Payouts Main Wallet card: stray POOL_STAKER_LOCK alone must NOT emit empty host Box
+        assertEquals(
+            "StreamlinedPoolPayoutsMainWalletCard must not emit empty countdown host when only POOL_STAKER_LOCK exists",
+            0,
+            composeTestRule.onAllNodesWithTag("pool_payouts_unbonding_countdown_host").fetchSemanticsNodes().size
+        )
+
+        // When 1 eligible + 1 stray lock exist, header count must show (1), NOT (2)
+        composeTestRule.runOnUiThread {
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                payoutsStrayOnlyState.value = payoutsStrayOnlyState.value.copy(
+                    snapshot = coldSnap.copy(unbondingLocks = listOf(eligibleLock1, strayPoolStakerLock))
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("PAYOUT UNBONDING COUNTDOWN (1)").performScrollTo().assertIsDisplayed()
+
+        // 3. Staking Status Telemetry Card: header count must show (1), NOT (2)
+        composeTestRule.onNodeWithText("LIVE MATURITY LOCK COUNTDOWN (1)").performScrollTo().assertIsDisplayed()
     }
 }

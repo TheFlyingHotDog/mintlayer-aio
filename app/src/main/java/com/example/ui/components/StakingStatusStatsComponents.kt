@@ -27,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -523,17 +524,20 @@ fun WalletStakingStatusTelemetryCard(
                 softWrap = true
             )
 
-            if (stats.unbondingLocks.isNotEmpty()) {
+            val eligibleUnbondingLocks = remember(stats.unbondingLocks) {
+                stats.unbondingLocks.filterEligibleUnbondingLocks()
+            }
+            if (eligibleUnbondingLocks.isNotEmpty()) {
                 val derivedPriceUsd = if (stats.maturityLockedMl > 0.0 && stats.maturityLockedUsd > 0.0) {
                     stats.maturityLockedUsd / stats.maturityLockedMl
                 } else {
                     0.0
                 }
                 UnbondingLocksCountdownSection(
-                    unbondingLocks = stats.unbondingLocks,
+                    unbondingLocks = eligibleUnbondingLocks,
                     poolNamesById = poolNamesById,
                     spotPriceUsd = derivedPriceUsd,
-                    headerTitle = "LIVE MATURITY LOCK COUNTDOWN (${stats.unbondingLocks.size})",
+                    headerTitle = "LIVE MATURITY LOCK COUNTDOWN (${eligibleUnbondingLocks.size})",
                     onInspectTxId = onInspectUnbondingTx,
                     currentChainHeight = currentChainHeight,
                     observedBlockTimeSec = observedBlockTimeSec

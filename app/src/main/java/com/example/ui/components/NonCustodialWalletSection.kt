@@ -593,24 +593,9 @@ fun NonCustodialWalletCard(
                         BalanceBucketPill("UNBONDING", snapshot?.unbondingLockedMl ?: 0.0, WhaleGold, hideBalances)
                         BalanceBucketPill("IN ORDERS", snapshot?.dexLockedMl ?: 0.0, PurpleAccent, hideBalances)
                     }
-
-                    val walletUnbondingLocks = snapshot?.unbondingLocks.orEmpty()
-                    if (walletUnbondingLocks.isNotEmpty()) {
-                        HorizontalDivider(color = BorderSubtle.copy(alpha = 0.7f), thickness = 1.dp)
-                        UnbondingLocksCountdownSection(
-                            unbondingLocks = walletUnbondingLocks,
-                            poolNamesById = poolNamesById,
-                            spotPriceUsd = spotPriceUsd,
-                            hideBalances = hideBalances,
-                            headerTitle = "UNBONDING / UNSTAKING COUNTDOWNS (${walletUnbondingLocks.size})",
-                            onInspectTxId = onInspectUnbondingTx,
-                            currentChainHeight = currentChainHeight,
-                            observedBlockTimeSec = observedBlockTimeSec
-                        )
-                    }
                 }
 
-                // Primary Send / Receive Action Buttons
+                // Primary Send / Receive Action Buttons (stay pinned above unbonding/unstaking countdowns)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         enabled = snapshot != null,
@@ -630,6 +615,32 @@ fun NonCustodialWalletCard(
                         Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("RECEIVE ML", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)
+                    }
+                }
+
+                val walletUnbondingLocks = remember(snapshot?.unbondingLocks) {
+                    snapshot?.unbondingLocks.orEmpty().filterEligibleUnbondingLocks()
+                }
+                if (walletUnbondingLocks.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(ObsidianBackground)
+                            .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
+                            .padding(12.dp)
+                            .testTag("wallet_unbonding_countdowns_card")
+                    ) {
+                        UnbondingLocksCountdownSection(
+                            unbondingLocks = walletUnbondingLocks,
+                            poolNamesById = poolNamesById,
+                            spotPriceUsd = spotPriceUsd,
+                            hideBalances = hideBalances,
+                            headerTitle = "UNBONDING / UNSTAKING COUNTDOWNS (${walletUnbondingLocks.size})",
+                            onInspectTxId = onInspectUnbondingTx,
+                            currentChainHeight = currentChainHeight,
+                            observedBlockTimeSec = observedBlockTimeSec
+                        )
                     }
                 }
 

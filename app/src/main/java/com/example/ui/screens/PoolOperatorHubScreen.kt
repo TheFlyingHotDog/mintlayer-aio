@@ -105,6 +105,7 @@ import com.example.ui.components.SecretInputSecurityScope
 import com.example.ui.components.SecretScreenLifecycleEffect
 import com.example.ui.components.SimpleConfirmDialog
 import com.example.ui.components.UnbondingLocksCountdownSection
+import com.example.ui.components.filterEligibleUnbondingLocks
 import com.example.ui.components.copyPlainTextToClipboardSafe
 import com.example.ui.components.copySensitiveToClipboardSafe
 import com.example.ui.components.currentCardSpacing
@@ -1189,7 +1190,9 @@ internal fun StreamlinedPoolPayoutsMainWalletCard(
                     }
                 }
 
-                val payoutUnbondingLocks = snapshot?.unbondingLocks.orEmpty()
+                val payoutUnbondingLocks = remember(snapshot?.unbondingLocks) {
+                    snapshot?.unbondingLocks.orEmpty().filterEligibleUnbondingLocks()
+                }
                 if (payoutUnbondingLocks.isNotEmpty()) {
                     Box(modifier = Modifier.fillMaxWidth().testTag("pool_payouts_unbonding_countdown_host")) {
                         UnbondingLocksCountdownSection(
@@ -1220,7 +1223,7 @@ internal fun StreamlinedPoolPayoutsMainWalletCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PoolOperatorRoleWalletCard(
+internal fun PoolOperatorRoleWalletCard(
     state: PoolOperatorRoleWalletUiState,
     accentColor: Color,
     roleDescription: String,
@@ -1639,22 +1642,8 @@ private fun PoolOperatorRoleWalletCard(
                     }
                 }
 
-                // Unbonding lock countdowns (relevant especially for Cold Decommission pledges & delegations)
-                val locks = snapshot?.unbondingLocks.orEmpty()
-                if (locks.isNotEmpty()) {
-                    UnbondingLocksCountdownSection(
-                        unbondingLocks = locks,
-                        poolNamesById = poolNamesById,
-                        spotPriceUsd = spotPriceUsd,
-                        hideBalances = hideBalances,
-                        headerTitle = "UNBONDING MATURITY COUNTDOWN (${locks.size})",
-                        onInspectTxId = onInspectUnbondingTx,
-                        currentChainHeight = currentChainHeight,
-                        observedBlockTimeSec = observedBlockTimeSec
-                    )
-                }
-
                 // Role-Isolated Actions: Cold Decommission Sign + Send Matured + Keys & Phrase
+                // (stay pinned above unbonding countdowns so actions are never pushed below long lock lists)
                 if (onOpenColdSign != null) {
                     Button(
                         onClick = onOpenColdSign,
@@ -1695,6 +1684,7 @@ private fun PoolOperatorRoleWalletCard(
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 40.dp)
+                            .testTag("${cardTestTag}_sweep_btn")
                     ) {
                         Icon(
                             Icons.AutoMirrored.Filled.Send,
@@ -1731,6 +1721,23 @@ private fun PoolOperatorRoleWalletCard(
                             fontSize = 10.5.sp
                         )
                     }
+                }
+
+                // Unbonding lock countdowns (relevant especially for Cold Decommission pledges & delegations)
+                val locks = remember(snapshot?.unbondingLocks) {
+                    snapshot?.unbondingLocks.orEmpty().filterEligibleUnbondingLocks()
+                }
+                if (locks.isNotEmpty()) {
+                    UnbondingLocksCountdownSection(
+                        unbondingLocks = locks,
+                        poolNamesById = poolNamesById,
+                        spotPriceUsd = spotPriceUsd,
+                        hideBalances = hideBalances,
+                        headerTitle = "UNBONDING MATURITY COUNTDOWN (${locks.size})",
+                        onInspectTxId = onInspectUnbondingTx,
+                        currentChainHeight = currentChainHeight,
+                        observedBlockTimeSec = observedBlockTimeSec
+                    )
                 }
 
                 state.statusMessage?.takeIf { it.isNotBlank() }?.let { msg ->

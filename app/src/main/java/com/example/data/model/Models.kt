@@ -1612,7 +1612,9 @@ fun WalletSummary.computeStakingStatusStats(
         isInMaturityCooldown = lockedBalanceMl > 0.0,
         maturityCooldownBlocks = MintlayerStakingMath.MATURITY_LOCK_COOLDOWN_BLOCKS,
         stakingPostureBadge = posture,
-        unbondingLocks = unbondingLocks
+        unbondingLocks = unbondingLocks.filter {
+            it.lockType != com.example.data.remote.MintlayerLockType.POOL_STAKER_LOCK
+        }
     )
 }
 

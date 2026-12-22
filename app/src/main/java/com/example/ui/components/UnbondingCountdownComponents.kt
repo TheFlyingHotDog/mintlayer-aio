@@ -76,6 +76,9 @@ fun formatEstimatedUnlockDate(
     return "Est. ${SimpleDateFormat("MMM dd, HH:mm", Locale.US).format(Date(targetMs))}"
 }
 
+fun List<WalletUnbondingLockPosition>.filterEligibleUnbondingLocks(): List<WalletUnbondingLockPosition> =
+    filter { it.lockType != MintlayerLockType.POOL_STAKER_LOCK }
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun UnbondingLocksCountdownSection(
@@ -90,7 +93,7 @@ fun UnbondingLocksCountdownSection(
     modifier: Modifier = Modifier
 ) {
     val eligibleLocks = remember(unbondingLocks) {
-        unbondingLocks.filter { it.lockType != MintlayerLockType.POOL_STAKER_LOCK }
+        unbondingLocks.filterEligibleUnbondingLocks()
     }
     if (eligibleLocks.isEmpty()) return
     val effectiveLocks = remember(eligibleLocks, currentChainHeight) {
