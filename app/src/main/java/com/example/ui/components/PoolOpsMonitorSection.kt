@@ -706,27 +706,18 @@ fun PoolOpsMonitorHost(
                     }
                 }
 
-                // Unbonding / Unstaking Delegations from PoolOps
+                // Unbonding / Unstaking Delegations from PoolOps (collapsible; auto-collapses when > 2 items)
                 if (effectiveUnbondingDelegations.isNotEmpty()) {
                     HorizontalDivider(color = BorderSubtle.copy(alpha = 0.7f))
-                    Text(
-                        text = "UNBONDING DELEGATIONS (${effectiveUnbondingDelegations.size})",
-                        color = WhaleGold,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.5.sp
+                    PoolOpsUnbondingDelegationsSection(
+                        unbondingDelegations = effectiveUnbondingDelegations,
+                        hideBalances = hideBalances,
+                        currentChainHeight = liveChainHeight,
+                        observedBlockTimeSec = countdownBlockTimeSec,
+                        nowMs = liveNowMs,
+                        elapsedSinceAnchorSec = unbondingElapsedSec,
+                        anchorMs = unbondingAnchorMs
                     )
-                    effectiveUnbondingDelegations.forEach { delgLock ->
-                        PoolOpsUnbondingDelegationCard(
-                            lock = delgLock,
-                            hideBalances = hideBalances,
-                            currentChainHeight = liveChainHeight,
-                            observedBlockTimeSec = countdownBlockTimeSec,
-                            nowMs = liveNowMs,
-                            elapsedSinceAnchorSec = unbondingElapsedSec,
-                            anchorMs = unbondingAnchorMs
-                        )
-                    }
                 }
 
                 // Recent Live SSE Events

@@ -48,6 +48,7 @@ import com.example.ui.components.ActiveStakingPositionsCard
 import com.example.ui.components.NonCustodialWalletCard
 import com.example.ui.components.PoolOpsPoolUnbondingStrip
 import com.example.ui.components.PoolOpsUnbondingDelegationCard
+import com.example.ui.components.PoolOpsUnbondingDelegationsSection
 import com.example.ui.components.UnbondingLockCountdownRowCard
 import com.example.ui.components.UnbondingLocksCountdownSection
 import com.example.ui.components.WalletStakingStatusTelemetryCard
@@ -3459,7 +3460,33 @@ class UnbondingCountdownTest {
             unbondingCardBounds.bottom <= tokenHoldingBounds.top
         )
 
+        val firstEligibleTxId = unbondingLocks.first().sourceTxId
         composeTestRule.onNodeWithText("UNBONDING / UNSTAKING COUNTDOWNS (13)").performScrollTo().assertIsDisplayed()
+        // Long lists (> 2 locks) start collapsed with a live summary strip so Tokens/Activity stay close
+        composeTestRule.onNodeWithTag("unbonding_locks_collapsed_summary").performScrollTo().assertIsDisplayed()
+        assertEquals(
+            "Long unbonding list (13 locks) must start collapsed so individual cards do not bloat initial scroll",
+            0,
+            composeTestRule.onAllNodesWithTag("unbonding_lock_countdown_badge_${firstEligibleTxId}_0")
+                .fetchSemanticsNodes().size
+        )
+        val collapsedCardHeight = unbondingCardBounds.bottom - unbondingCardBounds.top
+
+        // Tap toggle to expand all 13 countdown cards
+        composeTestRule.onNodeWithTag("unbonding_locks_toggle_btn").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(0, composeTestRule.onAllNodesWithTag("unbonding_locks_collapsed_summary").fetchSemanticsNodes().size)
+        val expandedCardBounds = composeTestRule.onNodeWithTag("wallet_unbonding_countdowns_card").getUnclippedBoundsInRoot()
+        val expandedCardHeight = expandedCardBounds.bottom - expandedCardBounds.top
+        assertTrue(
+            "Expanded 13-lock card height ($expandedCardHeight) must exceed collapsed height ($collapsedCardHeight)",
+            expandedCardHeight > collapsedCardHeight
+        )
+        assertTrue(
+            "SEND ML button must STILL stay ABOVE expanded unbonding countdown card",
+            composeTestRule.onNodeWithTag("wallet_open_send_btn").getUnclippedBoundsInRoot().bottom <= expandedCardBounds.top
+        )
         assertEquals(
             "Stray POOL_STAKER_LOCK must never render a countdown badge in NonCustodialWalletCard",
             0,
@@ -3467,7 +3494,6 @@ class UnbondingCountdownTest {
                 .fetchSemanticsNodes().size
         )
 
-        val firstEligibleTxId = unbondingLocks.first().sourceTxId
         composeTestRule.onNodeWithTag("unbonding_lock_countdown_badge_${firstEligibleTxId}_0").performScrollTo().performClick()
         assertEquals(firstEligibleTxId, inspectedUnbondingTx)
 
@@ -3476,7 +3502,7 @@ class UnbondingCountdownTest {
         assertEquals(1, sendClicks)
         assertEquals(1, receiveClicks)
 
-        // Privacy mode masks unbonding countdown balances too
+        // Privacy mode masks unbonding countdown balances both expanded and collapsed
         composeTestRule.runOnUiThread {
             androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
                 hideBalancesState.value = true
@@ -3484,9 +3510,136 @@ class UnbondingCountdownTest {
         }
         composeTestRule.waitForIdle()
         assertTrue(
-            "hideBalances=true must mask unbonding lock amounts inside NonCustodialWalletCard",
+            "hideBalances=true must mask unbonding lock amounts when expanded",
             composeTestRule.onAllNodesWithText("•••• ML Unbonding", substring = true).fetchSemanticsNodes().isNotEmpty()
         )
+
+        // Collapse again and verify summary masks balances too
+        composeTestRule.onNodeWithTag("unbonding_locks_toggle_btn").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("unbonding_locks_collapsed_summary").performScrollTo().assertIsDisplayed()
+        assertEquals(
+            0,
+            composeTestRule.onAllNodesWithTag("unbonding_lock_countdown_badge_${firstEligibleTxId}_0")
+                .fetchSemanticsNodes().size
+        )
+        assertTrue(
+            "hideBalances=true must mask collapsed summary amount",
+            composeTestRule.onAllNodesWithText("•••• ML • 13 locks", substring = true).fetchSemanticsNodes().isNotEmpty()
+        )
+    }
+
+    @Test
+    fun unbondingLocksCountdownSection_shortListStartsExpandedAndTogglesCleanly() {
+        val lock1 = WalletUnbondingLockPosition(
+            sourceTxId = "b1".repeat(32),
+            outputIndex = 0,
+            destinationAddress = receiveAddr0,
+            amountAtoms = BigInteger("25000000000000"),
+            lockType = MintlayerLockType.FOR_BLOCK_COUNT,
+            lockValue = 7_200L,
+            remainingBlocksEstimate = 1_200L,
+            fundingBlockHeight = 755_000L,
+            originKind = UnbondingLockOriginKind.DELEGATION_UNBOND,
+            originPoolId = poolId1
+        )
+        val lock2 = lock1.copy(
+            sourceTxId = "b2".repeat(32),
+            amountAtoms = BigInteger("75000000000000"),
+            remainingBlocksEstimate = 3_600L
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    UnbondingLocksCountdownSection(
+                        unbondingLocks = listOf(lock1, lock2),
+                        spotPriceUsd = 0.01,
+                        currentChainHeight = 756_200L,
+                        observedBlockTimeSec = 120.0
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Short lists (<= 2 locks) start expanded
+        composeTestRule.onNodeWithTag("unbonding_lock_countdown_badge_${lock1.sourceTxId}_0").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("unbonding_lock_countdown_badge_${lock2.sourceTxId}_0").assertIsDisplayed()
+        assertEquals(0, composeTestRule.onAllNodesWithTag("unbonding_locks_collapsed_summary").fetchSemanticsNodes().size)
+
+        // Tap header toggle to collapse
+        composeTestRule.onNodeWithTag("unbonding_locks_toggle_btn").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("unbonding_locks_collapsed_summary").assertIsDisplayed()
+        assertEquals(0, composeTestRule.onAllNodesWithTag("unbonding_lock_countdown_badge_${lock1.sourceTxId}_0").fetchSemanticsNodes().size)
+        composeTestRule.onNodeWithText("1,000.00 ML • 2 locks", substring = true).assertIsDisplayed()
+
+        // Tapping the collapsed summary strip itself expands the list back
+        composeTestRule.onNodeWithTag("unbonding_locks_collapsed_summary").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("unbonding_lock_countdown_badge_${lock1.sourceTxId}_0").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("unbonding_lock_countdown_badge_${lock2.sourceTxId}_0").assertIsDisplayed()
+    }
+
+    @Test
+    fun poolOpsUnbondingDelegationsSection_autoCollapsesLongListsAndRespectsPrivacy() {
+        val locks = (1..4).map { idx ->
+            PoolOpsUnbondingDelegationSnapshot(
+                id = "po-lock-$idx",
+                kind = "delegation_unstake",
+                status = "UNBONDING_LOCK",
+                poolId = poolId1,
+                poolLabel = "Mainnet Pool #$idx",
+                delegationId = delegationId1,
+                amountMl = idx * 100.0,
+                totalBlocks = 7_200L,
+                blocksRemaining = 1_000L * idx,
+                unlockHeight = 760_000L + 1_000L * idx
+            )
+        }
+        val hideState = mutableStateOf(false)
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    PoolOpsUnbondingDelegationsSection(
+                        unbondingDelegations = locks,
+                        hideBalances = hideState.value,
+                        currentChainHeight = 759_000L,
+                        observedBlockTimeSec = 120.0
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 4 locks (> 2) start collapsed with live summary strip
+        composeTestRule.onNodeWithTag("poolops_unbonding_delegations_collapsed_summary").assertIsDisplayed()
+        composeTestRule.onNodeWithText("1,000.00 ML • 4 locks", substring = true).assertIsDisplayed()
+        assertEquals(0, composeTestRule.onAllNodesWithTag("poolops_delegation_unbonding_countdown_po-lock-1").fetchSemanticsNodes().size)
+
+        // Privacy mode masks collapsed summary amount
+        composeTestRule.runOnUiThread {
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                hideState.value = true
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("•••• ML • 4 locks", substring = true).assertIsDisplayed()
+
+        // Tap toggle to expand all 4 cards
+        composeTestRule.onNodeWithTag("poolops_unbonding_delegations_toggle_btn").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(0, composeTestRule.onAllNodesWithTag("poolops_unbonding_delegations_collapsed_summary").fetchSemanticsNodes().size)
+        composeTestRule.onNodeWithTag("poolops_delegation_unbonding_countdown_po-lock-1").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("poolops_delegation_unbonding_countdown_po-lock-4").performScrollTo().assertIsDisplayed()
+
+        // Tap toggle again to collapse
+        composeTestRule.onNodeWithTag("poolops_unbonding_delegations_toggle_btn").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("poolops_unbonding_delegations_collapsed_summary").assertIsDisplayed()
+        assertEquals(0, composeTestRule.onAllNodesWithTag("poolops_delegation_unbonding_countdown_po-lock-1").fetchSemanticsNodes().size)
     }
 
     @Test

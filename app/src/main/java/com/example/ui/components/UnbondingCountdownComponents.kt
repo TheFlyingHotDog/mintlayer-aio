@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.LockClock
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Icon
@@ -25,6 +28,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,6 +83,155 @@ fun formatEstimatedUnlockDate(
 fun List<WalletUnbondingLockPosition>.filterEligibleUnbondingLocks(): List<WalletUnbondingLockPosition> =
     filter { it.lockType != MintlayerLockType.POOL_STAKER_LOCK }
 
+const val UNBONDING_AUTO_COLLAPSE_THRESHOLD = 2
+
+@Composable
+private fun CollapsibleUnbondingSectionHeader(
+    title: String,
+    isExpanded: Boolean,
+    toggleTestTag: String,
+    onToggle: () -> Unit,
+    titleFontSizeSp: Float = 12f
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 40.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .clickable { onToggle() }
+            .padding(vertical = 2.dp)
+            .testTag(toggleTestTag),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            color = WhaleGold,
+            fontFamily = RobotoMonoFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = titleFontSizeSp.sp,
+            softWrap = true,
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp)
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(WhaleGold.copy(alpha = 0.14f))
+                .border(1.dp, WhaleGold.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                .padding(horizontal = 7.dp, vertical = 4.dp)
+        ) {
+            Text(
+                text = if (isExpanded) "HIDE" else "SHOW",
+                color = WhaleGold,
+                fontFamily = RobotoMonoFontFamily,
+                fontWeight = FontWeight.Black,
+                fontSize = 10.5.sp
+            )
+            Icon(
+                imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = if (isExpanded) "Collapse unbonding countdowns" else "Expand unbonding countdowns",
+                tint = WhaleGold,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CollapsedUnbondingSummaryCard(
+    totalAmountMl: Double,
+    lockCount: Int,
+    allMatured: Boolean,
+    nextStatusLine: String,
+    spotPriceUsd: Double = 0.0,
+    hideBalances: Boolean = false,
+    summaryTestTag: String,
+    onExpand: () -> Unit
+) {
+    val accentColor = if (allMatured) MintlayerGreen else WhaleGold
+    val countLabel = "$lockCount lock${if (lockCount == 1) "" else "s"}"
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(accentColor.copy(alpha = 0.11f))
+            .border(1.dp, accentColor.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+            .clickable { onExpand() }
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .testTag(summaryTestTag),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 6.dp)
+            ) {
+                Icon(
+                    imageVector = if (allMatured) Icons.Default.Verified else Icons.Default.LockClock,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = if (hideBalances) {
+                        "•••• ML • $countLabel"
+                    } else {
+                        "${String.format(Locale.US, "%,.2f", totalAmountMl)} ML • $countLabel"
+                    },
+                    color = TextPrimary,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.5.sp,
+                    softWrap = true
+                )
+            }
+            if (spotPriceUsd > 0.0) {
+                Text(
+                    text = if (hideBalances) {
+                        "$••••"
+                    } else {
+                        "$${String.format(Locale.US, "%,.2f", totalAmountMl * spotPriceUsd)}"
+                    },
+                    color = TextSecondary,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontSize = 11.5.sp
+                )
+            }
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = nextStatusLine,
+                color = accentColor,
+                fontFamily = RobotoMonoFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.sp
+            )
+            Text(
+                text = "Tap to expand",
+                color = TextMuted,
+                fontFamily = RobotoMonoFontFamily,
+                fontSize = 10.5.sp
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun UnbondingLocksCountdownSection(
@@ -90,6 +243,8 @@ fun UnbondingLocksCountdownSection(
     onInspectTxId: ((String) -> Unit)? = null,
     currentChainHeight: Long = 0L,
     observedBlockTimeSec: Double = 120.0,
+    initialExpanded: Boolean? = null,
+    autoCollapseThreshold: Int = UNBONDING_AUTO_COLLAPSE_THRESHOLD,
     modifier: Modifier = Modifier
 ) {
     val eligibleLocks = remember(unbondingLocks) {
@@ -133,6 +288,9 @@ fun UnbondingLocksCountdownSection(
             }
             .thenByDescending { it.amountAtoms }
     )
+    val defaultExpanded = initialExpanded ?: (sortedLocks.size <= autoCollapseThreshold)
+    var userExpandedOverride by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val isExpanded = userExpandedOverride ?: defaultExpanded
 
     Column(
         modifier = modifier
@@ -140,29 +298,73 @@ fun UnbondingLocksCountdownSection(
             .testTag("unbonding_locks_countdown_section"),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Text(
-            text = headerTitle ?: "UNBONDING • LOCK PERIOD (${sortedLocks.size})",
-            color = WhaleGold,
-            fontFamily = RobotoMonoFontFamily,
-            fontWeight = FontWeight.Bold,
-            fontSize = 12.sp
+        CollapsibleUnbondingSectionHeader(
+            title = headerTitle ?: "UNBONDING • LOCK PERIOD (${sortedLocks.size})",
+            isExpanded = isExpanded,
+            toggleTestTag = "unbonding_locks_toggle_btn",
+            onToggle = { userExpandedOverride = !isExpanded }
         )
-        sortedLocks.forEach { lock ->
-            val poolName = lock.originPoolId
-                .takeIf { it.isNotBlank() }
-                ?.let { poolNamesById[it.trim().lowercase(Locale.US)] }
-            UnbondingLockCountdownRowCard(
-                lock = lock,
-                poolName = poolName,
+        if (!isExpanded) {
+            val maturedCount = sortedLocks.count { it.isMatured(liveNowMs) }
+            val nextActive = sortedLocks.firstOrNull { !it.isMatured(liveNowMs) }
+            val totalAmountMl = sortedLocks.sumOf { it.amountMl }
+            val nextStatusLine = when {
+                nextActive == null -> "$maturedCount ready to spend"
+                else -> {
+                    val etaShort = nextActive.formattedEtaShort(
+                        nowMs = liveNowMs,
+                        blockTimeSec = safeBlockSec,
+                        elapsedSinceAnchorSec = elapsedSinceAnchorSec
+                    )
+                    val remSec = nextActive.remainingSecondsEstimate(
+                        nowMs = liveNowMs,
+                        blockTimeSec = safeBlockSec,
+                        elapsedSinceAnchorSec = elapsedSinceAnchorSec
+                    )
+                    val nextLabel = when {
+                        nextActive.isPendingMempool -> "Next: MEMPOOL • $etaShort"
+                        remSec != null && remSec > 0L -> "Next unlock: $etaShort left"
+                        else -> "Next unlock: $etaShort"
+                    }
+                    val blocksSuffix = nextActive.remainingBlocksEstimate
+                        ?.takeIf { !nextActive.isPendingMempool && it > 0L }
+                        ?.let { " (${String.format(Locale.US, "%,d", it)} ${if (it == 1L) "blk" else "blks"})" }
+                        .orEmpty()
+                    if (maturedCount > 0) {
+                        "$maturedCount ready • $nextLabel$blocksSuffix"
+                    } else {
+                        "$nextLabel$blocksSuffix"
+                    }
+                }
+            }
+            CollapsedUnbondingSummaryCard(
+                totalAmountMl = totalAmountMl,
+                lockCount = sortedLocks.size,
+                allMatured = maturedCount == sortedLocks.size,
+                nextStatusLine = nextStatusLine,
                 spotPriceUsd = spotPriceUsd,
                 hideBalances = hideBalances,
-                nowMs = liveNowMs,
-                elapsedSinceAnchorSec = elapsedSinceAnchorSec,
-                onInspectTxId = onInspectTxId,
-                currentChainHeight = currentChainHeight,
-                observedBlockTimeSec = safeBlockSec,
-                anchorMs = anchorMs
+                summaryTestTag = "unbonding_locks_collapsed_summary",
+                onExpand = { userExpandedOverride = true }
             )
+        } else {
+            sortedLocks.forEach { lock ->
+                val poolName = lock.originPoolId
+                    .takeIf { it.isNotBlank() }
+                    ?.let { poolNamesById[it.trim().lowercase(Locale.US)] }
+                UnbondingLockCountdownRowCard(
+                    lock = lock,
+                    poolName = poolName,
+                    spotPriceUsd = spotPriceUsd,
+                    hideBalances = hideBalances,
+                    nowMs = liveNowMs,
+                    elapsedSinceAnchorSec = elapsedSinceAnchorSec,
+                    onInspectTxId = onInspectTxId,
+                    currentChainHeight = currentChainHeight,
+                    observedBlockTimeSec = safeBlockSec,
+                    anchorMs = anchorMs
+                )
+            }
         }
     }
 }
@@ -714,6 +916,127 @@ fun PoolOpsUnbondingDelegationCard(
                     color = TextMuted,
                     fontFamily = RobotoMonoFontFamily,
                     fontSize = 10.5.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun PoolOpsUnbondingDelegationsSection(
+    unbondingDelegations: List<PoolOpsUnbondingDelegationSnapshot>,
+    hideBalances: Boolean = false,
+    currentChainHeight: Long = 0L,
+    observedBlockTimeSec: Double = 120.0,
+    nowMs: Long = System.currentTimeMillis(),
+    elapsedSinceAnchorSec: Long = 0L,
+    anchorMs: Long? = null,
+    initialExpanded: Boolean? = null,
+    autoCollapseThreshold: Int = UNBONDING_AUTO_COLLAPSE_THRESHOLD,
+    modifier: Modifier = Modifier
+) {
+    if (unbondingDelegations.isEmpty()) return
+    val safeBlockSec = if (observedBlockTimeSec.isFinite() && observedBlockTimeSec in 30.0..600.0) {
+        observedBlockTimeSec
+    } else {
+        120.0
+    }
+    val effectiveLocks = remember(unbondingDelegations, currentChainHeight) {
+        if (currentChainHeight > 0L) {
+            unbondingDelegations.map { it.withLiveChainHeight(currentChainHeight) }
+        } else {
+            unbondingDelegations
+        }
+    }
+    val defaultExpanded = initialExpanded ?: (effectiveLocks.size <= autoCollapseThreshold)
+    var userExpandedOverride by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val isExpanded = userExpandedOverride ?: defaultExpanded
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("poolops_unbonding_delegations_section"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        CollapsibleUnbondingSectionHeader(
+            title = "UNBONDING DELEGATIONS (${effectiveLocks.size})",
+            isExpanded = isExpanded,
+            toggleTestTag = "poolops_unbonding_delegations_toggle_btn",
+            onToggle = { userExpandedOverride = !isExpanded },
+            titleFontSizeSp = 11.5f
+        )
+        if (!isExpanded) {
+            val maturedCount = effectiveLocks.count { it.isMatured }
+            val nextActive = effectiveLocks
+                .filter { !it.isMatured }
+                .minWithOrNull(
+                    compareBy<PoolOpsUnbondingDelegationSnapshot> { it.pendingMempool }
+                        .thenBy { lock ->
+                            val remBlocks = lock.blocksRemaining.coerceAtLeast(0L)
+                            when {
+                                lock.pendingMempool -> ((if (remBlocks > 0L) remBlocks else lock.totalBlocks.coerceAtLeast(1L)) * safeBlockSec).toLong()
+                                remBlocks > 0L -> (remBlocks * safeBlockSec).toLong()
+                                lock.etaSeconds > 0L -> lock.etaSeconds
+                                else -> Long.MAX_VALUE
+                            }
+                        }
+                        .thenByDescending { it.amountMl }
+                )
+            val totalAmountMl = effectiveLocks.sumOf { it.amountMl }
+            val nextStatusLine = when {
+                nextActive == null -> "$maturedCount spendable"
+                else -> {
+                    val remBlocks = nextActive.blocksRemaining.coerceAtLeast(0L)
+                    val totalBlocks = nextActive.totalBlocks.coerceAtLeast(1L)
+                    val rawEtaSec = when {
+                        nextActive.pendingMempool -> ((if (remBlocks > 0L) remBlocks else totalBlocks) * safeBlockSec).toLong()
+                        remBlocks > 0L -> (remBlocks * safeBlockSec).toLong()
+                        nextActive.etaSeconds > 0L -> nextActive.etaSeconds
+                        else -> 0L
+                    }
+                    val clampedElapsed = if (nextActive.pendingMempool) {
+                        0L
+                    } else {
+                        elapsedSinceAnchorSec.coerceIn(0L, (safeBlockSec.toLong() - 1L).coerceAtLeast(0L))
+                    }
+                    val etaSec = (rawEtaSec - clampedElapsed).coerceAtLeast(1L)
+                    val etaShort = formatUnbondingEtaDuration(etaSec)
+                    val nextLabel = if (nextActive.pendingMempool) {
+                        "Next: MEMPOOL • $etaShort"
+                    } else {
+                        "Next unlock: $etaShort left"
+                    }
+                    val blocksSuffix = if (!nextActive.pendingMempool && remBlocks > 0L) {
+                        " (${String.format(Locale.US, "%,d", remBlocks)} ${if (remBlocks == 1L) "blk" else "blks"})"
+                    } else {
+                        ""
+                    }
+                    if (maturedCount > 0) {
+                        "$maturedCount ready • $nextLabel$blocksSuffix"
+                    } else {
+                        "$nextLabel$blocksSuffix"
+                    }
+                }
+            }
+            CollapsedUnbondingSummaryCard(
+                totalAmountMl = totalAmountMl,
+                lockCount = effectiveLocks.size,
+                allMatured = maturedCount == effectiveLocks.size,
+                nextStatusLine = nextStatusLine,
+                hideBalances = hideBalances,
+                summaryTestTag = "poolops_unbonding_delegations_collapsed_summary",
+                onExpand = { userExpandedOverride = true }
+            )
+        } else {
+            effectiveLocks.forEach { delgLock ->
+                PoolOpsUnbondingDelegationCard(
+                    lock = delgLock,
+                    hideBalances = hideBalances,
+                    currentChainHeight = currentChainHeight,
+                    observedBlockTimeSec = safeBlockSec,
+                    nowMs = nowMs,
+                    elapsedSinceAnchorSec = elapsedSinceAnchorSec,
+                    anchorMs = anchorMs
                 )
             }
         }
