@@ -5,10 +5,12 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
 import com.example.data.model.AtomicSwapOrder
+import com.example.data.model.Bech32mDisplayMode
 import com.example.data.model.Bech32mValidationStatus
 import com.example.data.model.MintlayerBech32mCodec
 import com.example.data.model.MintlayerNetwork
 import com.example.data.model.Mls01TokenBalance
+import com.example.data.model.formatBech32mIdentifier
 import com.example.data.remote.AddressUtxoReconciliationReport
 import com.example.data.remote.MintlayerApiV2Client
 import com.example.data.remote.MintlayerApiV2Config
@@ -21,12 +23,15 @@ import com.example.data.remote.UtxoReconciliationStatus
 import com.example.data.repository.MintlayerRepository
 import com.example.poolops.PoolOpsCompanionClient
 import com.example.poolops.PoolOpsCoreUpgradeReadiness
+import com.example.wallet.BridgeDirection
 import com.example.wallet.DerivedAccountKeyMaterial
 import com.example.wallet.DerivedHdAddressState
 import com.example.wallet.DexAssetDescriptor
 import com.example.wallet.ExplorerEntityResult
 import com.example.wallet.HdChainType
 import com.example.wallet.HtlcSpendInputSpec
+import com.example.wallet.MintlayerBridgeApiClient
+import com.example.wallet.MintlayerBridgeOrchestrator
 import com.example.wallet.MintlayerCryptoEngine
 import com.example.wallet.MintlayerDexTransactionBuilder
 import com.example.wallet.MintlayerHtlcSwapEngine
@@ -1234,11 +1239,16 @@ class CoreV150CompatibilityAuditTest {
         assertTrue(untilLabel.contains("2026-01-05T04:05:09Z"))
         assertTrue(untilLabel.contains("UTC"))
 
-        // PoolOps canonical Core v1.5.x (v1.5.1 recommended) / block 806,500 readiness + sync.is_initial_block_download
-        // ML-PoolOps enforces stable-only Core >=1.5.0 <1.6.0 (rejects prereleases & >=1.6.0)
+        // PoolOps canonical Core v1.5.0–v1.5.2 audited ceiling / block 806,500 readiness + sync.is_initial_block_download
+        // ML-PoolOps enforces stable-only Core >=1.5.0 <=1.5.2 (rejects prereleases & unaudited >=1.5.3)
         assertEquals(true, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("1.5.0"))
-        assertEquals(true, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("mintlayer-core v1.5.1 (RBB Lab Official)"))
-        assertEquals(false, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("v1.5.1-rc1"))
+        assertEquals(true, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("mintlayer-core v1.5.2 (RBB Lab Official)"))
+        assertEquals(false, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("1.5.3"))
+        assertEquals(
+            PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UNSUPPORTED_NEWER,
+            PoolOpsCoreUpgradeReadiness.classifyCoreCompatibility("1.5.3")
+        )
+        assertEquals(false, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("v1.5.2-rc1"))
         assertEquals(false, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("1.6.0"))
         assertEquals(false, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("1.4.2"))
 
@@ -1257,12 +1267,12 @@ class CoreV150CompatibilityAuditTest {
               },
               "telemetry": {
                 "core_upgrade": {
-                  "target_version": "1.5.1",
-                  "recommended_version": "1.5.1",
+                  "target_version": "1.5.2",
+                  "recommended_version": "1.5.2",
                   "activation_block_height": 806500,
                   "is_core_v150_compatible": false,
                   "upgrade_required": true,
-                  "headline": "Upgrade node to Mintlayer Core v1.5.1 before block 806,500.",
+                  "headline": "Upgrade node to Mintlayer Core v1.5.2 before block 806,500.",
                   "detail": "Mainnet consensus rules activate at block #806,500."
                 }
               }
@@ -1273,8 +1283,8 @@ class CoreV150CompatibilityAuditTest {
         assertNotNull(parsedV14.upgradeReadiness)
         assertTrue(parsedV14.upgradeReadiness!!.upgradeRequired)
         assertFalse(parsedV14.upgradeReadiness!!.isNodeReady)
-        assertEquals("1.5.1", parsedV14.upgradeReadiness!!.targetVersion)
-        assertEquals("1.5.1", parsedV14.upgradeReadiness!!.recommendedVersion)
+        assertEquals("1.5.2", parsedV14.upgradeReadiness!!.targetVersion)
+        assertEquals("1.5.2", parsedV14.upgradeReadiness!!.recommendedVersion)
         assertEquals(806_500L, parsedV14.upgradeReadiness!!.consensusForkHeight)
         assertEquals(6_500L, parsedV14.upgradeReadiness!!.blocksRemaining)
 
@@ -1283,7 +1293,7 @@ class CoreV150CompatibilityAuditTest {
               "schema_version": 1,
               "node_id": "poolops-upgraded",
               "network": "mainnet",
-              "node_version": "1.5.1",
+              "node_version": "1.5.2",
               "status": "HEALTHY",
               "sync": {
                 "is_synced": true,
@@ -1298,8 +1308,28 @@ class CoreV150CompatibilityAuditTest {
         assertNotNull(parsedV15.upgradeReadiness)
         assertTrue(parsedV15.upgradeReadiness!!.isNodeReady)
         assertFalse(parsedV15.upgradeReadiness!!.upgradeRequired)
-        assertEquals("CORE v1.5.1 READY", parsedV15.upgradeReadiness!!.statusLabel)
+        assertEquals("CORE v1.5.2 READY", parsedV15.upgradeReadiness!!.statusLabel)
         assertEquals(0L, parsedV15.upgradeReadiness!!.blocksRemaining)
+
+        val v151HealthJson = """
+            {
+              "schema_version": 1,
+              "node_id": "poolops-151",
+              "network": "mainnet",
+              "node_version": "1.5.1",
+              "status": "HEALTHY",
+              "sync": {
+                "is_synced": true,
+                "is_initial_block_download": false,
+                "best_block_height": 806600,
+                "peer_count": 28
+              }
+            }
+        """.trimIndent()
+        val parsedV151 = PoolOpsCompanionClient.parseHealthJson(v151HealthJson, latencyMs = 15L)
+        assertNotNull(parsedV151.upgradeReadiness)
+        assertTrue(parsedV151.upgradeReadiness!!.isNodeReady)
+        assertEquals("CORE v1.5.1 COMPATIBLE (v1.5.2 AVAILABLE)", parsedV151.upgradeReadiness!!.statusLabel)
     }
 
     @Test
@@ -1717,6 +1747,226 @@ class CoreV150CompatibilityAuditTest {
             val recoveredSummary = repo.getWalletSummary(addr)
             assertTrue("Second lookup must bypass failed non-authoritative cache", hits.get() > hitsAfterFail)
             assertEquals(420.0, recoveredSummary.liquidBalanceMl, 0.001)
+        } finally {
+            scope.cancel()
+            db.close()
+        }
+    }
+
+    // =========================================================================
+    // 11. CORE v1.5.2 SCRIPT-HASH PAYMENT PROTECTION & READ-ONLY PARITY
+    // =========================================================================
+
+    @Test
+    fun coreV152_scriptHashPaymentsBlockedAcrossSendCryptoAndBridge_whileReadOnlyExplorerAllows() = runTest {
+        val validMtc = testBech32m("mtc", 21, 101)
+        val validMptc = testBech32m("mptc", 35, 102)
+        val validMmtc = testBech32m("mmtc", 21, 103)
+        val scriptHashMstc = testBech32m("mstc", 33, 104)
+        val legacyScriptHashMshc = testBech32m("mshc", 33, 105)
+        val tokenId = testBech32m("mmltk", 32, 106)
+
+        assertTrue(MintlayerBech32mCodec.isScriptHashAddress(scriptHashMstc))
+        assertTrue(MintlayerBech32mCodec.isScriptHashAddress(legacyScriptHashMshc))
+        assertFalse(MintlayerBech32mCodec.isScriptHashAddress(validMtc))
+        assertFalse(MintlayerBech32mCodec.isScriptHashAddress(validMptc))
+        assertFalse(MintlayerBech32mCodec.isScriptHashAddress(validMmtc))
+
+        // 1. Read-only validation & Explorer classification STILL accept mstc1, mmtc1, mptc1
+        assertTrue(MintlayerBech32mCodec.validate(scriptHashMstc).isValidMainnet)
+        assertTrue(MintlayerBech32mCodec.validate(validMmtc).isValidMainnet)
+        assertTrue(MintlayerBech32mCodec.validate(validMptc).isValidMainnet)
+        assertTrue(MobileBlockExplorerEngine.classifyQuery(scriptHashMstc).isValid)
+        assertTrue(MobileBlockExplorerEngine.classifyQuery(validMmtc).isValid)
+        assertTrue(MobileBlockExplorerEngine.classifyQuery(validMptc).isValid)
+
+        // 2. NativeMintlayerCryptoEngine.validateOutputsForConsensusV150 rejects ScriptHash outputs
+        assertThrowsIllegalArgument("CoinTransfer to mstc1 must be rejected (Core v1.5.2)") {
+            NativeMintlayerCryptoEngine.validateOutputsForConsensusV150(
+                listOf(TransferOutputSpec.CoinTransfer(scriptHashMstc, BigInteger("100000000000")))
+            )
+        }
+        assertThrowsIllegalArgument("TokenTransfer to mshc1 must be rejected (Core v1.5.2)") {
+            NativeMintlayerCryptoEngine.validateOutputsForConsensusV150(
+                listOf(TransferOutputSpec.TokenTransfer(legacyScriptHashMshc, tokenId, BigInteger.TEN))
+            )
+        }
+        assertThrowsIllegalArgument("LockThenTransferCoins to mstc1 must be rejected (Core v1.5.2)") {
+            NativeMintlayerCryptoEngine.validateOutputsForConsensusV150(
+                listOf(TransferOutputSpec.LockThenTransferCoins(scriptHashMstc, BigInteger("100000000000"), 7200L))
+            )
+        }
+        assertThrowsIllegalArgument("CreateOrder concludeAddress to mstc1 must be rejected (Core v1.5.2)") {
+            NativeMintlayerCryptoEngine.validateOutputsForConsensusV150(
+                listOf(
+                    TransferOutputSpec.CreateOrder(
+                        askAmountAtoms = BigInteger("100000000000"),
+                        askTokenId = null,
+                        giveAmountAtoms = BigInteger("50000000"),
+                        giveTokenId = tokenId,
+                        concludeAddress = scriptHashMstc
+                    )
+                )
+            )
+        }
+        assertThrowsIllegalArgument("HtlcLock spendAddress to mstc1 must be rejected (Core v1.5.2)") {
+            NativeMintlayerCryptoEngine.validateOutputsForConsensusV150(
+                listOf(
+                    TransferOutputSpec.HtlcLock(
+                        amountAtoms = BigInteger("100000000000"),
+                        tokenId = null,
+                        secretHashHex = "ab".repeat(32),
+                        spendAddress = scriptHashMstc,
+                        refundAddress = validMtc,
+                        refundTimelockBlocks = 720L
+                    )
+                )
+            )
+        }
+        assertThrowsIllegalArgument("HtlcLock refundAddress to mshc1 must be rejected (Core v1.5.2)") {
+            NativeMintlayerCryptoEngine.validateOutputsForConsensusV150(
+                listOf(
+                    TransferOutputSpec.HtlcLock(
+                        amountAtoms = BigInteger("100000000000"),
+                        tokenId = null,
+                        secretHashHex = "ab".repeat(32),
+                        spendAddress = validMtc,
+                        refundAddress = legacyScriptHashMshc,
+                        refundTimelockBlocks = 720L
+                    )
+                )
+            )
+        }
+        val validPoolId = testBech32m("mpool", 32, 107)
+        assertThrowsIllegalArgument("CreateDelegation ownerAddress to mstc1 must be rejected (Core v1.5.2)") {
+            NativeMintlayerCryptoEngine.validateOutputsForConsensusV150(
+                listOf(TransferOutputSpec.CreateDelegation(poolId = validPoolId, ownerAddress = scriptHashMstc))
+            )
+        }
+        // Valid spendable destinations pass
+        NativeMintlayerCryptoEngine.validateOutputsForConsensusV150(
+            listOf(
+                TransferOutputSpec.CoinTransfer(validMtc, BigInteger("100000000000")),
+                TransferOutputSpec.CoinTransfer(validMptc, BigInteger("100000000000")),
+                TransferOutputSpec.CoinTransfer(validMmtc, BigInteger("100000000000"))
+            )
+        )
+
+        // 3. MintlayerTransactionBuilder.prepareSendPlan blocks mstc1 / mshc1 and accepts mtc1 / mptc1 / mmtc1
+        val builder = MintlayerTransactionBuilder(cryptoEngine = fakeCryptoEngine(), apiClient = null)
+        val snap = NonCustodialWalletSnapshot(
+            primaryReceiveAddress = validMtc,
+            nextUnusedReceiveAddress = validMtc,
+            nextUnusedReceiveIndex = 1,
+            nextUnusedChangeAddress = validMtc,
+            nextUnusedChangeIndex = 0,
+            chainTipHeight = 810_000L,
+            spendableMlAtoms = BigInteger("500000000000"),
+            stakedMlAtoms = BigInteger.ZERO,
+            unbondingLockedMlAtoms = BigInteger.ZERO,
+            dexLockedMlAtoms = BigInteger.ZERO,
+            derivedAddresses = emptyList(),
+            delegations = emptyList(),
+            dexLockedOrders = emptyList(),
+            tokenHoldings = emptyList(),
+            mergedTransactionIds = emptyList(),
+            spendableUtxos = listOf(
+                SpendableUtxoInputSpec(
+                    sourceIdHex = "aa".repeat(32),
+                    outputIndex = 0,
+                    ownerAddress = validMtc,
+                    chainType = HdChainType.EXTERNAL,
+                    keyIndex = 0,
+                    coinAtoms = BigInteger("500000000000")
+                )
+            )
+        )
+        val mstcSend = builder.prepareSendPlan(
+            snapshot = snap,
+            recipientAddress = scriptHashMstc,
+            assetRequest = SendAssetRequest.NativeMl(BigInteger("100000000000")),
+            feeRateOverrideAtomsPerKb = BigInteger("1000000000")
+        )
+        assertTrue("Sending to mstc1 must fail", mstcSend.isFailure)
+        assertTrue(
+            "Failure must explain Core v1.5.2 ScriptHash restriction: ${mstcSend.exceptionOrNull()?.message}",
+            mstcSend.exceptionOrNull()?.message?.contains("script-hash", ignoreCase = true) == true
+        )
+
+        val mshcSend = builder.prepareSendPlan(
+            snapshot = snap,
+            recipientAddress = legacyScriptHashMshc,
+            assetRequest = SendAssetRequest.NativeMl(BigInteger("100000000000")),
+            feeRateOverrideAtomsPerKb = BigInteger("1000000000")
+        )
+        assertTrue("Sending to mshc1 must fail", mshcSend.isFailure)
+
+        for (spendableDest in listOf(validMtc, validMptc, validMmtc)) {
+            val okSend = builder.prepareSendPlan(
+                snapshot = snap,
+                recipientAddress = spendableDest,
+                assetRequest = SendAssetRequest.NativeMl(BigInteger("100000000000")),
+                feeRateOverrideAtomsPerKb = BigInteger("1000000000")
+            )
+            assertTrue("Sending to spendable $spendableDest must succeed: ${okSend.exceptionOrNull()?.message}", okSend.isSuccess)
+        }
+
+        // Valid non-sendable Mainnet identifiers (mpool1 / mpkc1) must return an unsupported-prefix error,
+        // never MintlayerBech32mCodec's positive "Verified BIP-350 Bech32m Checksum" string
+        val validMpkc = testBech32m("mpkc", 35, 108)
+        for (nonSendable in listOf(validPoolId, validMpkc)) {
+            val res = builder.prepareSendPlan(
+                snapshot = snap,
+                recipientAddress = nonSendable,
+                assetRequest = SendAssetRequest.NativeMl(BigInteger("100000000000")),
+                feeRateOverrideAtomsPerKb = BigInteger("1000000000")
+            )
+            assertTrue("Sending to non-sendable $nonSendable must fail", res.isFailure)
+            val errMsg = res.exceptionOrNull()?.message.orEmpty()
+            assertTrue("Expected unsupported-prefix message, got: $errMsg", errMsg.contains("Unsupported recipient prefix", ignoreCase = true))
+            assertFalse("Must not surface positive Verified checksum diagnostic as error: $errMsg", errMsg.contains("Verified BIP-350", ignoreCase = true))
+        }
+
+        // 4. MintlayerBridgeOrchestrator rejects mstc1 / mshc1 for EVM_TO_MINTLAYER receiver
+        val bridgeOrch = MintlayerBridgeOrchestrator(cryptoEngine = fakeCryptoEngine())
+        val mlAsset = MintlayerBridgeApiClient.DEFAULT_BRIDGE_FEE_SCHEDULES.first { it.assetSymbol == "ML" }
+        for (blockedRecv in listOf(scriptHashMstc, legacyScriptHashMshc)) {
+            val bridgeRes = bridgeOrch.prepareBridgeTransfer(
+                direction = BridgeDirection.EVM_TO_MINTLAYER,
+                asset = mlAsset,
+                amountDecimal = 200.0,
+                receiverAddress = blockedRecv
+            )
+            assertTrue("EVM->ML bridge to $blockedRecv must fail", bridgeRes.isFailure)
+            assertTrue(
+                "Bridge error must mention script-hash restriction: ${bridgeRes.exceptionOrNull()?.message}",
+                bridgeRes.exceptionOrNull()?.message?.contains("script-hash", ignoreCase = true) == true
+            )
+        }
+
+        // 5. Compact Bech32m formatting & linked-address extraction support mstc1 and mmtc1
+        val compactMstc = formatBech32mIdentifier(scriptHashMstc, Bech32mDisplayMode.COMPACT)
+        val compactMmtc = formatBech32mIdentifier(validMmtc, Bech32mDisplayMode.COMPACT)
+        assertTrue("COMPACT mode must compact mstc1 address: $compactMstc", compactMstc.contains("···"))
+        assertTrue("COMPACT mode must compact mmtc1 address: $compactMmtc", compactMmtc.contains("···"))
+
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val repo = MintlayerRepository(
+                trackedWalletDao = db.trackedWalletDao(),
+                scope = scope,
+                autoStartSimulation = false
+            )
+            val extracted = repo.extractLinkedAddressesFromText(
+                "Watch script-hash $scriptHashMstc and multisig $validMmtc plus pool key $validMptc"
+            )
+            assertTrue("extractLinkedAddressesFromText must extract mstc1", extracted.any { it.equals(scriptHashMstc, ignoreCase = true) })
+            assertTrue("extractLinkedAddressesFromText must extract mmtc1", extracted.any { it.equals(validMmtc, ignoreCase = true) })
+            assertTrue("extractLinkedAddressesFromText must extract mptc1", extracted.any { it.equals(validMptc, ignoreCase = true) })
         } finally {
             scope.cancel()
             db.close()

@@ -1812,6 +1812,8 @@ private val KNOWN_BECH32M_HRPS = listOf(
     "tmdlg1",
     "mpkc1",
     "mshc1",
+    "mstc1",
+    "mmtc1",
     "mptc1",
     "tpmt1",
     "tstc1",
@@ -1832,7 +1834,7 @@ private val KNOWN_BECH32M_HRPS = listOf(
 )
 
 private val EMBEDDED_BECH32M_REGEX = Regex(
-    "\\b(?:mvrfpk1|tvrfpk1|mpool1|tpool1|mdelg1|tdelg1|mmltk1|tmltk1|mordr1|tordr1|tmpo1|tmdlg1|mpkc1|mshc1|mptc1|tpmt1|tstc1|tmtc1|mmls1|mvrf1|mdlg1|mtc1|mpo1|mtr1|mor1|tmt1|tml1|bc1q|bc1p|tb1q|ml1)[a-zA-Z0-9]{15,}\\b"
+    "\\b(?:mvrfpk1|tvrfpk1|mpool1|tpool1|mdelg1|tdelg1|mmltk1|tmltk1|mordr1|tordr1|tmpo1|tmdlg1|mpkc1|mshc1|mstc1|mmtc1|mptc1|tpmt1|tstc1|tmtc1|mmls1|mvrf1|mdlg1|mtc1|mpo1|mtr1|mor1|tmt1|tml1|bc1q|bc1p|tb1q|ml1)[a-zA-Z0-9]{15,}\\b"
 )
 
 /**
@@ -2518,7 +2520,7 @@ data class CoreDevelopmentItem(
 )
 
 data class CoreNodeReleaseInfo(
-    val latestReleaseTag: String = "v1.5.1",
+    val latestReleaseTag: String = "v1.5.2",
     val releaseTitle: String,
     val publishedDateLabel: String,
     val latestCommitHash: String,
@@ -2528,10 +2530,10 @@ data class CoreNodeReleaseInfo(
     val officialRoadmapUrl: String = "https://github.com/mintlayer",
     val lastSyncedTimestamp: Long = System.currentTimeMillis(),
     val isLiveSynced: Boolean = true,
-    val currentMilestoneTitle: String = "v1.5.1 RBB Lab Mainnet Consensus & Block #806,500 Upgrade",
+    val currentMilestoneTitle: String = "v1.5.2 RBB Lab Mainnet Consensus & Block #806,500 Upgrade",
     val milestoneProgressPercent: Int = 100,
     val milestoneStageIndex: Int = 3, // 0: CORE DEV, 1: QA AUDIT, 2: TESTNET RC, 3: MAINNET
-    val milestoneStageLabel: String = "STAGE 4/4 • CORE v1.5.1 MAINNET",
+    val milestoneStageLabel: String = "STAGE 4/4 • CORE v1.5.2 MAINNET",
     val mergedPrCount: Int = 24,
     val totalMilestonePrCount: Int = 24,
     val subsystemProgress: List<CoreSubsystemProgress> = emptyList(),

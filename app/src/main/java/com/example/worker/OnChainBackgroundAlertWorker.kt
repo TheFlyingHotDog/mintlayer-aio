@@ -287,7 +287,12 @@ class OnChainBackgroundAlertWorker(
 
         fun isMlWalletAddress(addr: String): Boolean {
             val l = addr.lowercase(java.util.Locale.US)
-            return l.startsWith("mtc1") || l.startsWith("mpkc1") || l.startsWith("mshc1")
+            return l.startsWith("mtc1") ||
+                l.startsWith("mptc1") ||
+                l.startsWith("mmtc1") ||
+                l.startsWith("mstc1") ||
+                l.startsWith("mpkc1") ||
+                l.startsWith("mshc1")
         }
 
         // 1. Explicit targets from enabled custom rules FIRST so saved wallets never starve custom rules!

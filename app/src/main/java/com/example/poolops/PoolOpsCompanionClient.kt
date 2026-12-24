@@ -733,6 +733,9 @@ class PoolOpsCompanionClient(
                     else -> compatStatusRaw.equals(
                         PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UNSUPPORTED_NEWER,
                         ignoreCase = true
+                    ) || compatStatusRaw.equals(
+                        PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_PRERELEASE_BLOCKED,
+                        ignoreCase = true
                     )
                 }
                 val daemonVersionSkew = upgradeObj?.optBoolean("daemon_version_skew", false) ?: false
@@ -777,13 +780,13 @@ class PoolOpsCompanionClient(
                     when {
                         daemonVersionSkewCritical -> "DAEMON VERSION SKEW CRITICAL"
                         resolvedCompatStatus.equals(
-                            PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UNSUPPORTED_NEWER,
-                            ignoreCase = true
-                        ) || requiresPoolOpsUpdate -> "POOLOPS UPDATE REQUIRED"
-                        resolvedCompatStatus.equals(
                             PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_PRERELEASE_BLOCKED,
                             ignoreCase = true
                         ) -> "PRERELEASE CORE BLOCKED"
+                        resolvedCompatStatus.equals(
+                            PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UNSUPPORTED_NEWER,
+                            ignoreCase = true
+                        ) || requiresPoolOpsUpdate -> "POOLOPS UPDATE REQUIRED"
                         resolvedCompatStatus.equals(
                             PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UPGRADE_REQUIRED,
                             ignoreCase = true

@@ -752,7 +752,7 @@ fun AddWalletDialog(
     }
     val isMainnetValid = remember(address, bech32mResult, isTestnet) {
         !isTestnet && bech32mResult.isValidMainnet &&
-            bech32mResult.hrp in setOf("mtc", "mpkc", "mshc", "mptc", "mpool", "mdelg")
+            bech32mResult.hrp in setOf("mtc", "mpkc", "mshc", "mstc", "mmtc", "mptc", "mpool", "mdelg")
     }
 
     AlertDialog(
@@ -829,7 +829,7 @@ fun AddWalletDialog(
                     }
                 } else if (address.isNotBlank() && !isMainnetValid) {
                     val errorLabel = if (bech32mResult.isValidMainnet) {
-                        "Only wallet (mtc1 / mpkc1 / mshc1), pool (mpool1), or delegation (mdelg1) addresses can be saved to Watchlist."
+                        "Only wallet (mtc1 / mptc1 / mmtc1 / mstc1), pool (mpool1), or delegation (mdelg1) addresses can be saved to Watchlist."
                     } else {
                         bech32mResult.diagnosticMessage
                     }

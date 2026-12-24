@@ -1223,8 +1223,10 @@ fun SendAssetBottomSheet(
     }
     val isTokenSelectionMissing = selectedAssetKey != "ML" && selectedToken == null
     val addrValidation = remember(recipientInput) { MintlayerBech32mCodec.validate(recipientInput) }
+    val recipientHrpLower = addrValidation.hrp.lowercase(Locale.US)
+    val isUnsupportedScriptHashRecipient = recipientHrpLower in MintlayerBech32mCodec.SCRIPT_HASH_HRPS
     val isValidSendRecipient = addrValidation.isValidMainnet &&
-        addrValidation.hrp.lowercase(Locale.US) in setOf("mtc", "mshc", "mpkc")
+        recipientHrpLower in MintlayerBech32mCodec.SENDABLE_MAINNET_ADDRESS_HRPS
 
     ModalBottomSheet(
         onDismissRequest = { if (!isWorking) onDismiss() },
@@ -1496,8 +1498,10 @@ fun SendAssetBottomSheet(
                     if (recipientInput.isNotBlank()) {
                         val recipientStatusText = when {
                             isValidSendRecipient -> "✓ Valid Mainnet Bech32m address"
+                            isUnsupportedScriptHashRecipient ->
+                                "Payments to script-hash destinations (${recipientHrpLower}1...) are not supported in Mintlayer Core v1.5.2+ because script-hash outputs cannot currently be spent."
                             addrValidation.isValidMainnet ->
-                                "Unsupported recipient prefix (${addrValidation.hrp}1...). Enter a wallet destination (mtc1..., mshc1..., or mpkc1...)."
+                                "Unsupported recipient prefix (${recipientHrpLower}1...). Enter a spendable wallet destination (mtc1..., mptc1..., or mmtc1...)."
                             else -> addrValidation.diagnosticMessage
                         }
                         Text(
@@ -1571,7 +1575,11 @@ fun SendAssetBottomSheet(
                                 return@Button
                             }
                             if (!isValidSendRecipient) {
-                                errorMsg = "Enter a valid Mainnet wallet address (mtc1..., mshc1..., or mpkc1...)."
+                                errorMsg = if (isUnsupportedScriptHashRecipient) {
+                                    "Payments to script-hash destinations (${recipientHrpLower}1...) are not supported in Mintlayer Core v1.5.2+ because script-hash outputs cannot currently be spent."
+                                } else {
+                                    "Enter a valid spendable Mainnet wallet address (mtc1..., mptc1..., or mmtc1...)."
+                                }
                                 return@Button
                             }
                             val req = if (selectedAssetKey == "ML") {

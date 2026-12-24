@@ -490,7 +490,7 @@ fun PoolOpsMonitorHost(
                     )
                 }
 
-                // Core v1.5.x / block 806,500 upgrade readiness & compatibility banner (never silently hides v1.6.0/prerelease/skew alerts)
+                // Core v1.5.0-v1.5.2 / block 806,500 upgrade readiness & audited-ceiling banner (never silently hides v1.5.3+/v1.6.0/prerelease/skew alerts)
                 val readiness = h?.upgradeReadiness
                 if (readiness != null) {
                     val cleanRecommendedVer = PoolOpsCoreUpgradeReadiness.normalizeTargetVersion(

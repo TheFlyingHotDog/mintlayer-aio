@@ -204,10 +204,14 @@ data class PoolOpsCoreUpgradeReadiness(
     }
 
     companion object {
-        const val CORE_RECOMMENDED_VERSION = "1.5.1"
+        const val CORE_RECOMMENDED_VERSION = "1.5.2"
+        const val CORE_MAX_AUDITED_VERSION = CORE_RECOMMENDED_VERSION
+        const val CORE_MAX_AUDITED_MAJOR = 1
+        const val CORE_MAX_AUDITED_MINOR = 5
+        const val CORE_MAX_AUDITED_PATCH = 2
         const val CORE_V150_TARGET_VERSION = CORE_RECOMMENDED_VERSION
         const val CORE_V150_MAINNET_FORK_HEIGHT = 806_500L
-        const val SUPPORTED_CORE_RANGE = "v1.5.x (>=1.5.0 <1.6.0)"
+        const val SUPPORTED_CORE_RANGE = "v1.5.0-v1.5.2 (>=1.5.0 <=1.5.2)"
         const val COMPAT_STATUS_COMPATIBLE = "compatible"
         const val COMPAT_STATUS_UPGRADE_REQUIRED = "upgrade_required_below_min"
         const val COMPAT_STATUS_UNSUPPORTED_NEWER = "unsupported_newer_core"
@@ -218,8 +222,8 @@ data class PoolOpsCoreUpgradeReadiness(
         )
 
         /**
-         * Normalizes target version labels (e.g. `"v1.5.1"`, `"vv1.5.1"`, `"1.5.1"`) by stripping
-         * leading `v`/`V` prefixes so UI strings never render `"vv1.5.1"`.
+         * Normalizes target version labels (e.g. `"v1.5.2"`, `"vv1.5.2"`, `"1.5.2"`) by stripping
+         * leading `v`/`V` prefixes so UI strings never render `"vv1.5.2"`.
          */
         fun normalizeTargetVersion(raw: String?): String {
             val cleaned = raw?.trim().orEmpty().trimStart('v', 'V').trim()
@@ -242,16 +246,18 @@ data class PoolOpsCoreUpgradeReadiness(
         }
 
         /**
-         * Classifies a Mintlayer Core version string against the ML-PoolOps stable-only
-         * Core v1.5.x compatibility policy (`>=1.5.0 <1.6.0`, no prereleases; v1.5.1 recommended).
+         * Classifies a Mintlayer Core version string against the ML-PoolOps audited stable-only
+         * compatibility policy (`>=1.5.0 <=1.5.2`, no prereleases; blocks unaudited `v1.5.3+`
+         * and `v1.6.0+` until a new ML-PoolOps release audits and approves them).
          */
         fun classifyCoreCompatibility(
             rawVersion: String?,
             minMajor: Int = 1,
             minMinor: Int = 5,
             minPatch: Int = 0,
-            maxExclusiveMajor: Int = minMajor,
-            maxExclusiveMinor: Int = minMinor + 1
+            maxMajor: Int = CORE_MAX_AUDITED_MAJOR,
+            maxMinor: Int = CORE_MAX_AUDITED_MINOR,
+            maxPatch: Int = CORE_MAX_AUDITED_PATCH
         ): String {
             val parsed = parseSemver(rawVersion) ?: return ""
             if (parsed.isPrerelease) return COMPAT_STATUS_PRERELEASE_BLOCKED
@@ -261,18 +267,19 @@ data class PoolOpsCoreUpgradeReadiness(
                 else -> parsed.patch >= minPatch
             }
             if (!meetsMin) return COMPAT_STATUS_UPGRADE_REQUIRED
-            val belowMaxExclusive = when {
-                parsed.major != maxExclusiveMajor -> parsed.major < maxExclusiveMajor
-                else -> parsed.minor < maxExclusiveMinor
+            val withinMaxAudited = when {
+                parsed.major != maxMajor -> parsed.major < maxMajor
+                parsed.minor != maxMinor -> parsed.minor < maxMinor
+                else -> parsed.patch <= maxPatch
             }
-            return if (belowMaxExclusive) COMPAT_STATUS_COMPATIBLE else COMPAT_STATUS_UNSUPPORTED_NEWER
+            return if (withinMaxAudited) COMPAT_STATUS_COMPATIBLE else COMPAT_STATUS_UNSUPPORTED_NEWER
         }
 
         /**
          * Checks whether a Mintlayer Core `node_version` string (e.g.
          * `"mintlayer-core v1.5.1 (RBB Lab Official)"`, `"1.5.0"`, `"v1.5.2"`) satisfies the
-         * ML-PoolOps supported stable Core range `>=1.5.0 <1.6.0` (rejecting prereleases
-         * such as `-rc1` and unsupported newer releases `>=1.6.0`).
+         * ML-PoolOps audited stable Core range `>=1.5.0 <=1.5.2` (rejecting prereleases
+         * such as `-rc1` and unaudited newer releases `>=1.5.3`).
          * Returns `null` when no semver can be parsed.
          */
         fun isVersionAtLeast(
@@ -280,16 +287,18 @@ data class PoolOpsCoreUpgradeReadiness(
             minMajor: Int = 1,
             minMinor: Int = 5,
             minPatch: Int = 0,
-            maxExclusiveMajor: Int = minMajor,
-            maxExclusiveMinor: Int = minMinor + 1
+            maxMajor: Int = CORE_MAX_AUDITED_MAJOR,
+            maxMinor: Int = CORE_MAX_AUDITED_MINOR,
+            maxPatch: Int = CORE_MAX_AUDITED_PATCH
         ): Boolean? {
             val status = classifyCoreCompatibility(
                 rawVersion = rawVersion,
                 minMajor = minMajor,
                 minMinor = minMinor,
                 minPatch = minPatch,
-                maxExclusiveMajor = maxExclusiveMajor,
-                maxExclusiveMinor = maxExclusiveMinor
+                maxMajor = maxMajor,
+                maxMinor = maxMinor,
+                maxPatch = maxPatch
             )
             return if (status.isEmpty()) null else status == COMPAT_STATUS_COMPATIBLE
         }

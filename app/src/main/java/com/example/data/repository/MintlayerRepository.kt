@@ -1381,7 +1381,7 @@ class MintlayerRepository(
     fun extractLinkedAddressesFromText(text: String?): List<String> {
         if (text.isNullOrBlank()) return emptyList()
         val regex = Regex(
-            """(mtc1[a-z0-9]{20,}|mpkc1[a-z0-9]{20,}|mshc1[a-z0-9]{20,}|mptc1[a-z0-9]{20,}|mdelg1[a-z0-9]{20,}|mdlg1[a-z0-9]{20,}|mpool1[a-z0-9]{20,}|mpo1[a-z0-9]{20,}|mmltk1[a-z0-9]{20,}|mordr1[a-z0-9]{20,})""",
+            """(mtc1[a-z0-9]{20,}|mpkc1[a-z0-9]{20,}|mshc1[a-z0-9]{20,}|mstc1[a-z0-9]{20,}|mmtc1[a-z0-9]{20,}|mptc1[a-z0-9]{20,}|mdelg1[a-z0-9]{20,}|mdlg1[a-z0-9]{20,}|mpool1[a-z0-9]{20,}|mpo1[a-z0-9]{20,}|mmltk1[a-z0-9]{20,}|mordr1[a-z0-9]{20,})""",
             RegexOption.IGNORE_CASE
         )
         return regex.findAll(text)
@@ -1500,12 +1500,20 @@ class MintlayerRepository(
                     reason = "100% Protocol-Verified Mintlayer Mainnet MLS-01 Fungible Token contract identifier (mmltk1)."
                 )
             }
-            if (lowerClean.startsWith("mshc1")) {
+            if (lowerClean.startsWith("mshc1") || lowerClean.startsWith("mstc1")) {
                 return WalletClassificationInfo(
                     labelType = WalletLabelType.RETAIL,
                     confidence = 100,
-                    subTag = "Verified Multisig / Script Hash",
-                    reason = "100% Protocol-Verified Mintlayer Mainnet Script Hash / Multisig contract address (mshc1)."
+                    subTag = "Verified Script Hash",
+                    reason = "100% Protocol-Verified Mintlayer Mainnet Script Hash address (mstc1 / mshc1)."
+                )
+            }
+            if (lowerClean.startsWith("mmtc1")) {
+                return WalletClassificationInfo(
+                    labelType = WalletLabelType.RETAIL,
+                    confidence = 100,
+                    subTag = "Verified Classic Multisig",
+                    reason = "100% Protocol-Verified Mintlayer Mainnet Classic Multisig address (mmtc1)."
                 )
             }
             if (lowerClean.startsWith("mvrfpk1") || lowerClean.startsWith("mvrf1")) {
@@ -5931,11 +5939,17 @@ class MintlayerRepository(
                     subTag = autoDetectedOmnibusVaults[normLower] ?: "Omnibus CEX Vault",
                     reason = "Verified multi-recipient batch payout / omnibus exchange custody vault on Mintlayer Mainnet."
                 )
-                normLower.startsWith("mshc1") -> WalletClassificationInfo(
+                normLower.startsWith("mshc1") || normLower.startsWith("mstc1") -> WalletClassificationInfo(
                     labelType = WalletLabelType.EXCHANGE_WALLET,
                     confidence = 95,
-                    subTag = "Multisig / Bridge Vault",
-                    reason = "Mintlayer Mainnet script-hash multisig or cross-chain bridge custody vault (mshc1)."
+                    subTag = "Script Hash / Bridge Vault",
+                    reason = "Mintlayer Mainnet script-hash or cross-chain bridge custody vault (mstc1 / mshc1)."
+                )
+                normLower.startsWith("mmtc1") -> WalletClassificationInfo(
+                    labelType = WalletLabelType.RETAIL,
+                    confidence = 95,
+                    subTag = "Classic Multisig Vault",
+                    reason = "Mintlayer Mainnet Classic Multisig address (mmtc1)."
                 )
                 else -> baseClassification
             }
@@ -6036,7 +6050,7 @@ class MintlayerRepository(
                     counterpartyLabel = WalletLabelType.EXCHANGE_WALLET
                 )
             }
-            if (cleanLower.startsWith("mshc1")) {
+            if (cleanLower.startsWith("mshc1") || cleanLower.startsWith("mstc1")) {
                 return CounterpartyVenueAttribution(
                     exchange = null,
                     dexOrBridgeVenue = DexAndBridgeVenue.ZK_THUNDER_BRIDGE,
@@ -6372,7 +6386,13 @@ class MintlayerRepository(
                     }
                     derivedAddresses.forEach { d ->
                         val addrLower = d.address.lowercase(Locale.US)
-                        if (addrLower.startsWith("mtc1") || addrLower.startsWith("mpkc1") || addrLower.startsWith("mshc1")) {
+                        if (addrLower.startsWith("mtc1") ||
+                            addrLower.startsWith("mptc1") ||
+                            addrLower.startsWith("mmtc1") ||
+                            addrLower.startsWith("mstc1") ||
+                            addrLower.startsWith("mpkc1") ||
+                            addrLower.startsWith("mshc1")
+                        ) {
                             val memberEntity = trackedWalletDao.getWalletDirect(d.address)
                             if (memberEntity != null && abs(memberEntity.cachedBalance - totalControlledMl) > 0.0001) {
                                 trackedWalletDao.updateCachedBalance(
@@ -6659,6 +6679,7 @@ class MintlayerRepository(
             if (MintlayerNetwork.isTestnetAddress(cleanAddr) || !MintlayerNetwork.isMainnetAddress(cleanAddr)) return
             if (hopDepth > 0 && !cleanAddr.equals(normalized, ignoreCase = true) && isKnownCexAddress(cleanAddr)) return
             if (lKey.startsWith("mtc1") || lKey.startsWith("mpkc1") || lKey.startsWith("mshc1") ||
+                lKey.startsWith("mstc1") || lKey.startsWith("mmtc1") ||
                 lKey.startsWith("mptc1") || lKey.startsWith("ml1")
             ) {
                 if (!clusterAddresses.containsKey(lKey)) {

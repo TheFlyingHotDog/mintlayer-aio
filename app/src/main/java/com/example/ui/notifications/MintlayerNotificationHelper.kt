@@ -623,6 +623,9 @@ object MintlayerNotificationHelper {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             val lowerTarget = targetIdentifier.lowercase(java.util.Locale.US)
             if (lowerTarget.startsWith("mtc1") ||
+                lowerTarget.startsWith("mptc1") ||
+                lowerTarget.startsWith("mmtc1") ||
+                lowerTarget.startsWith("mstc1") ||
                 lowerTarget.startsWith("mpkc1") ||
                 lowerTarget.startsWith("mshc1") ||
                 lowerTarget.startsWith("mdelg1") ||

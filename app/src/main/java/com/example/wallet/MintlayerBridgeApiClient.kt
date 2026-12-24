@@ -764,7 +764,15 @@ class MintlayerBridgeOrchestrator(
                 }
                 val depositAddr = officialDeposit
                 val depositValidation = MintlayerBech32mCodec.validate(depositAddr)
-                if (!depositValidation.isValidMainnet || depositValidation.hrp.lowercase(Locale.US) !in setOf("mtc", "mshc", "mpkc")) {
+                val depositHrp = depositValidation.hrp.lowercase(Locale.US)
+                if (depositHrp in MintlayerBech32mCodec.SCRIPT_HASH_HRPS) {
+                    return@withContext Result.failure(
+                        IllegalArgumentException(
+                            "Payments to script-hash destinations (${depositHrp}1...) are not supported in Mintlayer Core v1.5.2+ because script-hash outputs cannot currently be spent."
+                        )
+                    )
+                }
+                if (!depositValidation.isValidMainnet || depositHrp !in MintlayerBech32mCodec.SENDABLE_MAINNET_ADDRESS_HRPS) {
                     return@withContext Result.failure(
                         IllegalArgumentException("Official Mintlayer Bridge deposit address (mtc1...) is missing or invalid. Refresh live bridge fee schedules first.")
                     )
@@ -912,8 +920,16 @@ class MintlayerBridgeOrchestrator(
 
             BridgeDirection.EVM_TO_MINTLAYER -> {
                 val recvValidation = MintlayerBech32mCodec.validate(cleanReceiver)
-                if (!recvValidation.isValidMainnet || recvValidation.hrp.lowercase(Locale.US) !in setOf("mtc", "mshc", "mpkc")) {
-                    return@withContext Result.failure(IllegalArgumentException("Enter a valid Mintlayer Mainnet receiver address (mtc1..., mshc1..., or mpkc1...)."))
+                val recvHrp = recvValidation.hrp.lowercase(Locale.US)
+                if (recvHrp in MintlayerBech32mCodec.SCRIPT_HASH_HRPS) {
+                    return@withContext Result.failure(
+                        IllegalArgumentException(
+                            "Payments to script-hash destinations (${recvHrp}1...) are not supported in Mintlayer Core v1.5.2+ because script-hash outputs cannot currently be spent."
+                        )
+                    )
+                }
+                if (!recvValidation.isValidMainnet || recvHrp !in MintlayerBech32mCodec.SENDABLE_MAINNET_ADDRESS_HRPS) {
+                    return@withContext Result.failure(IllegalArgumentException("Enter a valid spendable Mintlayer Mainnet receiver address (mtc1..., mptc1..., or mmtc1...)."))
                 }
                 val officialEvmDeposit = asset.evmDepositAddress.trim()
                 val rawOverride = depositAddressOverride.trim()

@@ -10,7 +10,7 @@ package com.example.data.model
  * Specification:
  * - BIP-350 Bech32m Polymod Constant: `0x2bc830a3`
  * - Bech32 Character Set: `"qpzry9x8gf2tvdw0s3jn54khce6mua7l"`
- * - Official Mintlayer Mainnet HRPs: `mtc`, `mpkc`, `mshc`, `mptc`, `mpool`, `mdelg`, `mmltk`, `mordr`, `mvrfpk`
+ * - Official Mintlayer Mainnet HRPs: `mtc`, `mptc`, `mstc`, `mmtc`, `mpool`, `mdelg`, `mmltk`, `mordr`, `mvrfpk` (plus legacy aliases `mpkc`, `mshc`)
  * - Official Mintlayer Testnet HRPs: `tmt`, `tpmt`, `tstc`, `tmtc`, `tpool`, `tdelg`, `tmltk`, `tordr`, `tvrfpk`
  *   (plus legacy/alternate testnet prefixes rejected as `TESTNET_REJECTED`)
  */
@@ -88,6 +88,27 @@ object MintlayerBech32mCodec {
         "mptc" to setOf(34, 35),
         "mpkc" to setOf(34, 35)
     )
+
+    /**
+     * Mintlayer Core v1.5.2 (`wallet/src/send_request/mod.rs::check_payment_outputs`) refuses
+     * ordinary wallet payments (`Transfer` / `LockThenTransfer`) to `Destination::ScriptHash`
+     * (`mstc1...`, plus legacy alias `mshc1...`) because script-hash outputs cannot currently be spent.
+     * Read-only Explorer & Watchlist inspection remains allowed.
+     */
+    val SCRIPT_HASH_HRPS: Set<String> = setOf("mstc", "mshc")
+
+    /**
+     * Spendable Mintlayer Mainnet destination HRPs accepted for ordinary outgoing payments:
+     * `mtc` (`PublicKeyHash`), `mptc` (`PublicKey`), and `mmtc` (`ClassicMultisig`).
+     */
+    val SENDABLE_MAINNET_ADDRESS_HRPS: Set<String> = setOf("mtc", "mptc", "mmtc")
+
+    fun isScriptHashAddress(address: String?): Boolean {
+        val clean = address?.trim().orEmpty()
+        val sep = clean.lastIndexOf('1')
+        if (sep <= 0) return false
+        return clean.substring(0, sep).lowercase(java.util.Locale.US) in SCRIPT_HASH_HRPS
+    }
 
     val TESTNET_HRPS: Set<String> = setOf(
         // Official Mintlayer Core (Babbage / Lovelace) Testnet HRPs

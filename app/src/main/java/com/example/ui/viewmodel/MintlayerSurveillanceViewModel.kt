@@ -8930,17 +8930,25 @@ class MintlayerSurveillanceViewModel internal constructor(
 
         fun buildInitialCoreNodeReleaseInfo(): CoreNodeReleaseInfo {
             return CoreNodeReleaseInfo(
-                latestReleaseTag = "v1.5.1",
-                releaseTitle = "Mintlayer Core v1.5.1 — Block #806,500 Consensus, Refreshed Babbage Testnet & Scanner Catch-Up RPC",
-                publishedDateLabel = "2026-12-11",
-                latestCommitHash = "3c80200",
-                latestCommitMessage = "v1.5.1: refreshed Babbage testnet genesis (acf37a3f...) & optional node-daemon --rpc-local-scanner-catch-up profile",
-                releaseNotesSummary = "Mintlayer Core v1.5.1 (recommended stable on top of v1.5.0 Block #806,500 consensus & API v2 schema v31): refreshes Babbage testnet genesis (acf37a3f..., timestamp 1796939400) and adds optional authenticated loopback --rpc-local-scanner-catch-up RPC profile (1024 burst / 512 req/s).",
-                githubReleaseUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.1",
+                latestReleaseTag = "v1.5.2",
+                releaseTitle = "Mintlayer Core v1.5.2 — Paginated Staking RPC, Configurable Rate Limits & Wallet Security Fixes",
+                publishedDateLabel = "2026-12-23",
+                latestCommitHash = "e1a8a2b",
+                latestCommitMessage = "v1.5.2: paginated staking history RPC, configurable node/explorer request budgets, ScriptHash payment & CLI history hardening",
+                releaseNotesSummary = "Mintlayer Core v1.5.2 (recommended stable on top of v1.5.0 Block #806,500 consensus & API v2 schema v31): adds staking_list_created_block_ids_paginated, configurable [rpc.http_rate_limit]/[rpc.method_rate_limit] budgets, blocks payments to unspendable ScriptHash destinations, scrubs secrets from wallet-cli history, and reconnects Explorer node-backed REST calls after outages.",
+                githubReleaseUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.2",
                 officialRoadmapUrl = "https://github.com/mintlayer",
                 lastSyncedTimestamp = System.currentTimeMillis(),
                 isLiveSynced = true,
                 recentCommits = listOf(
+                    CoreGitCommitItem(
+                        sha = "e1a8a2b",
+                        message = "release v1.5.2: paginated staking RPC, configurable RPC/Explorer budgets, ScriptHash/multisig wallet fixes & Explorer node reconnect",
+                        authorName = "RBB Lab Core",
+                        dateLabel = "2026-12-23",
+                        subsystemTag = "CORE / RPC",
+                        commitUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.2"
+                    ),
                     CoreGitCommitItem(
                         sha = "3c80200",
                         message = "chore(release): prepare v1.5.1 with refreshed Babbage genesis and faster local scanner RPC catch-up",
@@ -9000,12 +9008,25 @@ class MintlayerSurveillanceViewModel internal constructor(
                 ),
                 releaseHistory = listOf(
                     CoreReleaseHistoryItem(
+                        tag = "v1.5.2",
+                        title = "Mintlayer Core v1.5.2 — Paginated Staking RPC, Configurable Rate Limits & Wallet Security Fixes",
+                        dateLabel = "2026-12-23",
+                        isLatest = true,
+                        changelogPoints = listOf(
+                            "Recommended Stable Release: Mainnet consensus (Block #806,500), chainstate storage, and API Server v2 DB schema remain unchanged from v1.5.0/v1.5.1 (no migration or rescan required).",
+                            "Paginated Staking Block History & Configurable RPC Budgets: Adds staking_list_created_block_ids_paginated (1–1000/page) and TOML [rpc.http_rate_limit] / [rpc.method_rate_limit] budgets (authenticated loopback required when raised).",
+                            "Wallet Security Hardening: Refuses ordinary payments to unspendable ScriptHash destinations (mstc1...), rejects duplicate signers in new Classic Multisig registrations, and omits secrets/raw txs from wallet-cli history.",
+                            "Explorer API v2 Resilience: Adds optional --security-config origin/rate-limit file and automatically reconnects node-backed REST calls after node restarts (verifying genesis ID without replaying tx broadcasts)."
+                        ),
+                        releaseUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.2"
+                    ),
+                    CoreReleaseHistoryItem(
                         tag = "v1.5.1",
                         title = "Mintlayer Core v1.5.1 — Refreshed Babbage Testnet & Local Scanner Catch-Up RPC Profile",
                         dateLabel = "2026-12-11",
-                        isLatest = true,
+                        isLatest = false,
                         changelogPoints = listOf(
-                            "Recommended Stable Release: Mainnet consensus (Block #806,500), Mainnet chainstate storage (v11), and API Server v2 schema (v31) remain unchanged from v1.5.0.",
+                            "Previous v1.5.x Maintenance Release: Mainnet consensus (Block #806,500), Mainnet chainstate storage (v11), and API Server v2 schema (v31) remained unchanged from v1.5.0.",
                             "Refreshed Babbage Testnet Genesis: New genesis timestamp 1796939400 (2026-12-10T21:50:00Z) and genesis ID acf37a3f... (requires fresh Babbage datadir/wallet/explorer DB).",
                             "Optional Scanner Catch-Up RPC Profile: Adds node-daemon --rpc-local-scanner-catch-up true ([rpc] local_scanner_catch_up) raising JSON-RPC method bucket to 1024 burst / 512 req/s on authenticated loopback.",
                             "Carries All v1.5.0 Mainnet Rules: Block #806,500 consensus tightening, ZeroTokenTransferForbidden, coupled daemon upgrades, and API v2 capped listings."
@@ -9092,16 +9113,16 @@ class MintlayerSurveillanceViewModel internal constructor(
                 activeDevelopments = listOf(
                     CoreDevelopmentItem(
                         id = "dev_core_v150_mainnet",
-                        prNumber = "CORE v1.5.1",
-                        title = "Mintlayer Core v1.5.1 Consensus (Block #806,500), Refreshed Babbage Testnet & Scanner RPC Profile",
+                        prNumber = "CORE v1.5.2",
+                        title = "Mintlayer Core v1.5.2 Consensus (Block #806,500), Paginated Staking RPC & Wallet/Explorer Hardening",
                         statusTag = "LIVE / RELEASED",
                         subsystemTag = "CONSENSUS",
                         authorHandle = "@mintlayer",
-                        updatedLabel = "2026-12-11",
-                        summary = "Recommended stable Core v1.5.1: refreshes Babbage testnet genesis (acf37a3f...), adds --rpc-local-scanner-catch-up profile, and carries Block #806,500 consensus & API v2 schema v31.",
-                        url = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.1",
+                        updatedLabel = "2026-12-23",
+                        summary = "Recommended stable Core v1.5.2: adds staking_list_created_block_ids_paginated, configurable [rpc.http_rate_limit]/[rpc.method_rate_limit] budgets, ScriptHash payment & CLI history hardening, and Explorer node auto-reconnect.",
+                        url = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.2",
                         progressPercent = 100,
-                        pipelineStageLabel = "STAGE 4/4 • CORE v1.5.1 MAINNET"
+                        pipelineStageLabel = "STAGE 4/4 • CORE v1.5.2 MAINNET"
                     ),
                     CoreDevelopmentItem(
                         id = "dev_mobile_sdk_uniffi",
@@ -9143,19 +9164,19 @@ class MintlayerSurveillanceViewModel internal constructor(
                         pipelineStageLabel = "STAGE 3/4 • RBB LAB RC & QA"
                     )
                 ),
-                currentMilestoneTitle = "v1.5.1 Mainnet Consensus (Block #806,500), Refreshed Babbage Testnet & API v2 Schema v31",
+                currentMilestoneTitle = "v1.5.2 Mainnet Consensus (Block #806,500), Paginated Staking RPC & API v2 Hardening",
                 milestoneProgressPercent = 100,
                 milestoneStageIndex = 3,
-                milestoneStageLabel = "STAGE 4/4 • CORE v1.5.1 MAINNET",
+                milestoneStageLabel = "STAGE 4/4 • CORE v1.5.2 MAINNET",
                 mergedPrCount = 24,
                 totalMilestonePrCount = 24,
                 subsystemProgress = listOf(
                     CoreSubsystemProgress(
                         id = "sub_consensus_pos",
-                        name = "Rust Core v1.5.1 Consensus (Block #806,500) & Refreshed Babbage Testnet",
+                        name = "Rust Core v1.5.2 Consensus (Block #806,500), Paginated Staking RPC & Rate Limits",
                         subsystemTag = "CONSENSUS",
                         progressPercent = 100,
-                        statusSummary = "v1.5.1 Live • Block #806,500 rules, refreshed Babbage genesis & --rpc-local-scanner-catch-up active"
+                        statusSummary = "v1.5.2 Live • Block #806,500 rules, paginated staking history, ScriptHash guard & TOML rate limits active"
                     ),
                     CoreSubsystemProgress(
                         id = "sub_explorer_sdks_mws",
@@ -9250,19 +9271,19 @@ class MintlayerSurveillanceViewModel internal constructor(
                 ),
                 RoadmapMilestone(
                     id = "milestone_core_v1_5_0",
-                    phaseTag = "DELIVERABLE #5 • CORE v1.5.1 MAINNET",
-                    title = "Core v1.5.1: Block #806,500 Consensus Fork, Babbage Testnet & API v2 Schema v31",
-                    subtitle = "PoS Kernel/Proof Verification • Refreshed Babbage Genesis • Scanner Catch-Up RPC Profile",
+                    phaseTag = "DELIVERABLE #5 • CORE v1.5.2 MAINNET",
+                    title = "Core v1.5.2: Block #806,500 Consensus Fork, Paginated Staking RPC & API v2 Hardening",
+                    subtitle = "PoS Kernel/Proof Verification • Paginated Staking History • Wallet & Explorer Security",
                     status = RoadmapMilestoneStatus.COMPLETED,
                     progressPercent = 100,
                     keyDeliverables = listOf(
                         "Mainnet consensus activation at Block #806,500 closing mismatched PoS kernel/proof pool ID edge cases, forbidding zero-amount token transfers, and validating token metadata URIs.",
-                        "Launched Babbage testnet replacing Lovelace (refreshed in v1.5.1 with genesis acf37a3f...) and added optional authenticated loopback --rpc-local-scanner-catch-up profile on node-daemon.",
-                        "Upgraded API Server v2 schema v28 -> v31 with 1,000-row {items, truncated} capped listings, HTTP 503 CatchupInProgress, and HTTP 429 Retry-After headers."
+                        "Shipped Core v1.5.2 with staking_list_created_block_ids_paginated, configurable [rpc.http_rate_limit]/[rpc.method_rate_limit] budgets, ScriptHash payment & multisig-duplicate rejection, and wallet-cli secret history scrubbing.",
+                        "Upgraded API Server v2 with 1,000-row {items, truncated} capped listings, HTTP 503 CatchupInProgress, HTTP 429 Retry-After, optional --security-config, and automatic node reconnect without tx broadcast replay."
                     ),
-                    sourceUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.1",
-                    releaseTag = "v1.5.1",
-                    lastUpdatedLabel = "GITHUB LIVE (v1.5.1)"
+                    sourceUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.2",
+                    releaseTag = "v1.5.2",
+                    lastUpdatedLabel = "GITHUB LIVE (v1.5.2)"
                 ),
                 RoadmapMilestone(
                     id = "milestone_mcp_ai_agents_2026",
@@ -9298,7 +9319,7 @@ class MintlayerSurveillanceViewModel internal constructor(
                 ),
                 RoadmapMilestone(
                     id = "milestone_atlas_mws_2026",
-                    phaseTag = "ACTIVE RBB LAB TRACK • POST-v1.5.1",
+                    phaseTag = "ACTIVE RBB LAB TRACK • POST-v1.5.2",
                     title = "Mintlayer Atlas, Web Services (MWS) & ZK Thunder L3 Mainnet",
                     subtitle = "Enterprise RWA Lifecycle Infrastructure & Layer-3 Rollup Mainnet",
                     status = RoadmapMilestoneStatus.IN_PROGRESS,

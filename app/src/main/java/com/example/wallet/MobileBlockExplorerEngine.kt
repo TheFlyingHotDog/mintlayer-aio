@@ -626,7 +626,12 @@ class MobileBlockExplorerEngine(
             }
             val lower = clean.lowercase(Locale.US)
             val bechKind = when {
-                lower.startsWith("mtc1") || lower.startsWith("mshc1") || lower.startsWith("mpkc1") -> ExplorerQueryKind.ADDRESS
+                lower.startsWith("mtc1") ||
+                    lower.startsWith("mptc1") ||
+                    lower.startsWith("mmtc1") ||
+                    lower.startsWith("mstc1") ||
+                    lower.startsWith("mshc1") ||
+                    lower.startsWith("mpkc1") -> ExplorerQueryKind.ADDRESS
                 lower.startsWith("mpool1") -> ExplorerQueryKind.STAKING_POOL
                 lower.startsWith("mdelg1") -> ExplorerQueryKind.DELEGATION
                 lower.startsWith("mmltk1") -> ExplorerQueryKind.TOKEN

@@ -1818,9 +1818,11 @@ object NativeMintlayerCryptoEngine : MintlayerCryptoEngine {
     }
 
     /**
-     * Enforces Mintlayer Core v1.5.0 consensus tightening (Mainnet activation height `806,500`,
-     * specifically `ZeroTokenTransferForbidden`) and positive output amount invariants prior to
-     * SCALE encoding or transaction signing across Send, DEX, Staking, HTLC, and Bridge flows.
+     * Enforces Mintlayer Core v1.5.x consensus & wallet payment safeguards prior to SCALE encoding
+     * or transaction signing across Send, DEX, Staking, HTLC, and Bridge flows:
+     *  - Core v1.5.0 (Mainnet Block #806,500): `ZeroTokenTransferForbidden` & positive output amounts.
+     *  - Core v1.5.2 (`WalletError::ScriptHashPaymentUnsupported`): refuses ordinary `Transfer` /
+     *    `LockThenTransfer` payments to unspendable `Destination::ScriptHash` (`mstc1...` / `mshc1...`).
      */
     internal fun validateOutputsForConsensusV150(outputs: List<TransferOutputSpec>) {
         for (spec in outputs) {
@@ -1832,10 +1834,16 @@ object NativeMintlayerCryptoEngine : MintlayerCryptoEngine {
                     require(spec.amountAtoms > BigInteger.ZERO) {
                         "Zero-amount token transfer is forbidden under Mintlayer Core v1.5+ consensus (ZeroTokenTransferForbidden)."
                     }
+                    require(!com.example.data.model.MintlayerBech32mCodec.isScriptHashAddress(spec.destinationAddress)) {
+                        "Wallet payments to script-hash destinations (mstc1.../mshc1...) are not supported in Mintlayer Core v1.5.2+ because script-hash outputs cannot currently be spent."
+                    }
                 }
                 is TransferOutputSpec.CoinTransfer -> {
                     require(spec.amountAtoms > BigInteger.ZERO) {
                         "CoinTransfer output amount must be strictly positive."
+                    }
+                    require(!com.example.data.model.MintlayerBech32mCodec.isScriptHashAddress(spec.destinationAddress)) {
+                        "Wallet payments to script-hash destinations (mstc1.../mshc1...) are not supported in Mintlayer Core v1.5.2+ because script-hash outputs cannot currently be spent."
                     }
                 }
                 is TransferOutputSpec.DelegateStaking -> {
@@ -1847,6 +1855,9 @@ object NativeMintlayerCryptoEngine : MintlayerCryptoEngine {
                     require(spec.amountAtoms > BigInteger.ZERO) {
                         "LockThenTransfer output amount must be strictly positive."
                     }
+                    require(!com.example.data.model.MintlayerBech32mCodec.isScriptHashAddress(spec.destinationAddress)) {
+                        "Wallet payments to script-hash destinations (mstc1.../mshc1...) are not supported in Mintlayer Core v1.5.2+ because script-hash outputs cannot currently be spent."
+                    }
                 }
                 is TransferOutputSpec.CreateOrder -> {
                     require(spec.giveAmountAtoms > BigInteger.ZERO) {
@@ -1855,13 +1866,26 @@ object NativeMintlayerCryptoEngine : MintlayerCryptoEngine {
                     require(spec.askAmountAtoms > BigInteger.ZERO) {
                         "CreateOrder ask amount must be strictly positive (ZeroTokenTransferForbidden)."
                     }
+                    require(!com.example.data.model.MintlayerBech32mCodec.isScriptHashAddress(spec.concludeAddress)) {
+                        "CreateOrder conclude destination cannot be an unspendable script-hash address (mstc1.../mshc1...)."
+                    }
                 }
                 is TransferOutputSpec.HtlcLock -> {
                     require(spec.amountAtoms > BigInteger.ZERO) {
                         "HTLC lock output amount must be strictly positive (ZeroTokenTransferForbidden)."
                     }
+                    require(
+                        !com.example.data.model.MintlayerBech32mCodec.isScriptHashAddress(spec.spendAddress) &&
+                            !com.example.data.model.MintlayerBech32mCodec.isScriptHashAddress(spec.refundAddress)
+                    ) {
+                        "HTLC spend/refund destinations cannot be unspendable script-hash addresses (mstc1.../mshc1...)."
+                    }
                 }
-                is TransferOutputSpec.CreateDelegation -> Unit
+                is TransferOutputSpec.CreateDelegation -> {
+                    require(!com.example.data.model.MintlayerBech32mCodec.isScriptHashAddress(spec.ownerAddress)) {
+                        "CreateDelegation owner destination cannot be an unspendable script-hash address (mstc1.../mshc1...)."
+                    }
+                }
             }
         }
     }

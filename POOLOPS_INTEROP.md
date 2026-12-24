@@ -1,6 +1,6 @@
 # Mintlayer AIO ↔ ML-PoolOps Interoperability Contract (`v1`)
 
-> **Purpose**: Define the versioned interoperability contract between **`ML-PoolOps`** (v1.6.2+ Windows desktop node & staking-pool operations console) and **`Mintlayer AIO`** (`com.aistudio.mlsurveillance.qwnxkr`, v2.1.12+ Android mobile app) so operators can monitor their Mintlayer Core nodes, staking pools, delegations, Core 1.5.x (v1.5.1 recommended) upgrade readiness, and cold-decommission workflows while away from home — while keeping Mintlayer AIO 100% self-sufficient for standalone users who do not run `ML-PoolOps`.
+> **Purpose**: Define the versioned interoperability contract between **`ML-PoolOps`** (v1.7.2+ Windows desktop node & staking-pool operations console) and **`Mintlayer AIO`** (`com.aistudio.mlsurveillance.qwnxkr`, v2.1.20+ Android mobile app) so operators can monitor their Mintlayer Core nodes, staking pools, delegations, Core 1.5.x (v1.5.2 recommended) upgrade readiness, and cold-decommission workflows while away from home — while keeping Mintlayer AIO 100% self-sufficient for standalone users who do not run `ML-PoolOps`.
 
 ---
 
@@ -9,7 +9,7 @@
 | Principle | Detail |
 | :--- | :--- |
 | **Standalone-First** | Mintlayer AIO provides full Mintlayer Mainnet wallet custody, DEX/HTLC swaps, staking pool browsing, delegator inspection, and public `/api/v2/pool` watchdog alerts **without** requiring `ML-PoolOps`. |
-| **Optional Companion Pairing** | Pairing with `ML-PoolOps` adds private operator-grade telemetry unavailable from public explorers: local `node-daemon` / `wallet-rpc-daemon` sync & version health, Core `>=1.5.0 <1.6.0` compatibility & daemon skew status, fleet yield, harvest queue, PC Safety resource headroom, and live SSE operational alerts. |
+| **Optional Companion Pairing** | Pairing with `ML-PoolOps` adds private operator-grade telemetry unavailable from public explorers: local `node-daemon` / `wallet-rpc-daemon` sync & version health, Core `>=1.5.0 <=1.5.2` audited-ceiling compatibility & daemon skew status (from ML-PoolOps's Release Monitor & 1-Click Core Updater), fleet yield, harvest queue, PC Safety resource headroom, and live SSE operational alerts. |
 | **Read-Only Telemetry Scope** | All mobile pairing tokens are minted with `scope: "read:telemetry"` (stored SHA-256-hashed per device on `ML-PoolOps`, DPAPI-sealed locally). No private keys, seed phrases, wallet unlock commands, or signing RPCs are ever exposed over the companion API. Mutating `POST /api/poolops/v1/watchlist/import` is permanently locked to HTTP `403`. |
 | **Strict HTTPS-Only Transport** | All non-loopback companion connections **must** use **HTTPS** (never cleartext `http://` on LAN, CGNAT, or public FQDNs). The dedicated companion listener on TCP port `3001` (with fallback port range `3001-3029`, excluding Core ports `3030/3031/3034`) enforces **TLS 1.3** with a locally generated ECDSA P-256 X.509 v3 certificate (Android 10+/API 29+ supports native TLS 1.3). Operators using `tailscale serve` (`https://<host>.ts.net` on `443`) or an opt-in **Custom HTTPS Tunnel / Reverse Proxy** (`ML-PoolOps v1.6.2+`, e.g. Cloudflare Tunnel, Caddy, Nginx) connect over CA-signed public HTTPS verified via Android system trust roots. Browser cross-origin requests (`Origin` / `Sec-Fetch-Site`) are rejected with HTTP `403`. |
 | **Contract Versioning** | All companion routes live under `/api/poolops/v1` and return JSON payloads containing `"schema_version": 1`. |
@@ -99,8 +99,8 @@ Polled every 15–30s (and surfaced in the mobile API Heartbeat Dashboard, Pool 
   "timestamp_ms": 1796200000000,
   "node_id": "home-staker-01",
   "network": "mainnet",
-  "node_version": "mintlayer-core v1.5.1 (RBB Lab Official)",
-  "poolops_version": "v1.5.1",
+  "node_version": "mintlayer-core v1.5.2 (RBB Lab Official)",
+  "poolops_version": "v1.7.2",
   "sync": {
     "is_synced": true,
     "sync_progress_pct": 100.0,
@@ -183,23 +183,23 @@ Polled every 15–30s (and surfaced in the mobile API Heartbeat Dashboard, Pool 
     },
     "anomalies": [],
     "core_upgrade": {
-      "installed_version": "v1.5.1",
-      "node_daemon_version": "1.5.1",
-      "wallet_daemon_version": "1.5.1",
-      "target_version": "v1.5.1",
-      "recommended_version": "v1.5.1",
+      "installed_version": "v1.5.2",
+      "node_daemon_version": "1.5.2",
+      "wallet_daemon_version": "1.5.2",
+      "target_version": "v1.5.2",
+      "recommended_version": "v1.5.2",
       "activation_block_height": 806500,
       "blocks_remaining": 14320,
       "upgrade_required": false,
       "is_core_v150_compatible": true,
-      "supported_core_range": "v1.5.x (>=1.5.0 <1.6.0)",
+      "supported_core_range": "v1.5.0-v1.5.2 (>=1.5.0 <=1.5.2)",
       "compatibility_status": "compatible",
       "requires_poolops_update": false,
       "daemon_version_skew": false,
       "daemon_version_skew_critical": false,
-      "status": "CORE v1.5.1 READY",
-      "headline": "Mintlayer Core v1.5.1 ready for Block #806,500 consensus activation.",
-      "detail": "Running recommended stable Mintlayer Core v1.5.1.",
+      "status": "CORE v1.5.2 READY",
+      "headline": "Mintlayer Core v1.5.2 ready for Block #806,500 consensus activation.",
+      "detail": "Running recommended stable Mintlayer Core v1.5.2.",
       "warning": ""
     }
   },
@@ -383,10 +383,10 @@ When Mintlayer AIO is paired with `ML-PoolOps` AND running its standalone Mintla
 
 ---
 
-## 6. Implementation Status (`ML-PoolOps` v1.6.8+ & `Mintlayer AIO` v2.1.19+)
+## 6. Implementation Status (`ML-PoolOps` v1.7.2+ & `Mintlayer AIO` v2.1.20+)
 
 - **Shipped in `ML-PoolOps` (`src/server/companionInterop.ts`, `build/installer.nsh`)**:
   - Dedicated TLS 1.3 companion HTTPS listener (`TCP 3001-3029` fallback range), optional CA-signed Custom HTTPS Tunnel support, UDP LAN discovery responder (`UDP 41235`), scoped NSIS firewall rules (`TCP 3031`, `TCP 3001-3029`, `UDP 41235` on `private,domain`).
-  - Short-lived `mlpo_pair_` bootstrap / 6-digit code exchange (`POST /pair/exchange`), SHA-256-hashed per-device `read:telemetry` tokens, `403` read-only lock on `POST /watchlist/import`, `GET /health` with full `telemetry.core_upgrade` Core `>=1.5.0 <1.6.0` readiness & skew fields, `GET /pools`, `GET /events/stream`, `GET /watchlist`, and nonce-verified `POST /cold-decommission/broadcast`.
+  - Short-lived `mlpo_pair_` bootstrap / 6-digit code exchange (`POST /pair/exchange`), SHA-256-hashed per-device `read:telemetry` tokens, `403` read-only lock on `POST /watchlist/import`, `GET /health` with full `telemetry.core_upgrade` Core `>=1.5.0 <=1.5.2` audited-ceiling readiness (`requires_poolops_update` on unaudited `v1.5.3+` / `v1.6.0+`) & skew fields, `GET /pools`, `GET /events/stream`, `GET /watchlist`, and nonce-verified `POST /cold-decommission/broadcast`.
 - **Shipped in `Mintlayer AIO` (`app/src/main/java/com/example/poolops/*`, `PoolOpsMonitorSection.kt`, `OnChainBackgroundAlertWorker.kt`)**:
   - `PoolOpsCompanionClient` (strict HTTPS-only OkHttp REST + bounded SSE client, leaf DER SHA-256 pinning, `Last-Event-ID` sanitization), `PoolOpsLanDiscovery` (UDP `41235` + ZXing QR parsing), `PoolOpsVaultStore` (Android Keystore-encrypted token storage), `ApiEndpointId.ML_POOLOPS_NODE` heartbeat tile, full Core 1.5 compatibility & daemon-skew parsing, home-screen Fleet & Safety widget, and on-device Cold Decommission signing & broadcast.

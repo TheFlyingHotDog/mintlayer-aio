@@ -69,15 +69,24 @@ class MintlayerTransactionBuilder(
     ): Result<PreparedSendTransactionPlan> = withContext(Dispatchers.IO) {
         val cleanRecipient = recipientAddress.trim()
         val validation = MintlayerBech32mCodec.validate(cleanRecipient)
-        val validMainnetAddrHrp = validation.hrp.lowercase() in setOf("mtc", "mshc", "mpkc")
-        if (!validation.isValidMainnet || !validMainnetAddrHrp) {
+        val recipientHrp = validation.hrp.lowercase(java.util.Locale.US)
+        if (recipientHrp in MintlayerBech32mCodec.SCRIPT_HASH_HRPS) {
             return@withContext Result.failure(
                 IllegalArgumentException(
-                    validation.diagnosticMessage.ifBlank {
-                        "Recipient must be a valid Mintlayer Mainnet address (mtc1..., mshc1..., or mpkc1...)."
-                    }
+                    "Payments to script-hash destinations (${recipientHrp}1...) are not supported in Mintlayer Core v1.5.2+ because script-hash outputs cannot currently be spent."
                 )
             )
+        }
+        val validMainnetAddrHrp = recipientHrp in MintlayerBech32mCodec.SENDABLE_MAINNET_ADDRESS_HRPS
+        if (!validation.isValidMainnet || !validMainnetAddrHrp) {
+            val message = if (validation.isValidMainnet) {
+                "Unsupported recipient prefix (${recipientHrp}1...). Recipient must be a valid spendable Mintlayer Mainnet address (mtc1..., mptc1..., or mmtc1...)."
+            } else {
+                validation.diagnosticMessage.ifBlank {
+                    "Recipient must be a valid spendable Mintlayer Mainnet address (mtc1..., mptc1..., or mmtc1...)."
+                }
+            }
+            return@withContext Result.failure(IllegalArgumentException(message))
         }
 
         val feeRateAtomsPerKb = feeRateOverrideAtomsPerKb
