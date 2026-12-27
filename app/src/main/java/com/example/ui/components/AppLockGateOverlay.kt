@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.AppThemeCardShape
 import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
@@ -51,6 +52,7 @@ import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.appThemeTactileSurface
 
 /**
  * Full-screen Biometric / Device PIN App Lock overlay for Mintlayer AIO.
@@ -94,11 +96,12 @@ fun AppLockGateOverlay(
     ) {
         Surface(
             color = SurfaceDark,
-            shape = RoundedCornerShape(16.dp),
+            shape = AppThemeCardShape,
             border = BorderStroke(1.dp, MintlayerGreen.copy(alpha = 0.55f)),
             modifier = Modifier
                 .widthIn(max = 440.dp)
                 .fillMaxWidth()
+                .appThemeTactileSurface(shape = AppThemeCardShape, accentColor = MintlayerGreen)
                 .testTag("app_lock_gate_card")
         ) {
             Column(
@@ -106,22 +109,15 @@ fun AppLockGateOverlay(
                     .verticalScroll(rememberScrollState())
                     .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(64.dp)
-                        .clip(CircleShape)
-                        .background(MintlayerGreen.copy(alpha = 0.16f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Lock,
-                        contentDescription = "App Locked",
-                        tint = MintlayerGreen,
-                        modifier = Modifier.size(32.dp)
-                    )
-                }
+                Mintlayer3dIconBadge(
+                    kind = Mintlayer3dIconKind.WALLET_HARDWARE_KEYSTORE,
+                    badgeSize = 68.dp,
+                    iconSize = 36.dp,
+                    accentColor = MintlayerGreen,
+                    contentDescriptionText = "App Locked"
+                )
                 Text(
                     text = "MINTLAYER AIO LOCKED",
                     color = TextPrimary,

@@ -65,20 +65,25 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.ExchangeFlow
 import com.example.ui.dialogs.ExplorerEntityDetailSheet
 import com.example.ui.dialogs.TransactionDetailBottomSheet
+import com.example.ui.theme.AppThemeCardShape
 import com.example.ui.theme.AppThemeFlushCardShape
+import com.example.ui.theme.AppThemeSubCardCornerRadius
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.OnAccentPrimary
+import com.example.ui.theme.OnAccentWarning
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.SurfaceRecessed
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WhaleGold
+import com.example.ui.theme.appTheme3dSunkenWell
 import com.example.ui.theme.appThemeTactileSurface
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
 import com.example.wallet.ExplorerBlockSummary
@@ -155,45 +160,46 @@ fun MobileBlockExplorerPanel(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .padding(vertical = 4.dp)
             .testTag("mobile_block_explorer_panel"),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(spacing.cardVerticalGap)
     ) {
         // =========================================================================
         // 1. UNIVERSAL BECH32M & HASH SEARCH BAR
         // =========================================================================
         Surface(
             color = SurfaceDark,
-            shape = AppThemeFlushCardShape,
-            border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f)),
+            shape = AppThemeCardShape,
+            border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.48f)),
             modifier = Modifier
                 .fillMaxWidth()
-                .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+                .appThemeTactileSurface(shape = AppThemeCardShape, accentColor = NeonCyan)
         ) {
-            Column(modifier = Modifier.padding(spacing.cardInternalPadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        Icon(Icons.Default.Explore, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(20.dp))
-                        Text(
-                            text = "BLOCK EXPLORER",
-                            color = TextPrimary,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Black,
-                            fontSize = 15.sp
-                        )
-                    }
-                    IconButton(onClick = onRefreshExplorer, enabled = !isLoadingPulse, modifier = Modifier.size(36.dp).testTag("explorer_refresh_btn")) {
-                        if (isLoadingPulse) {
-                            CircularProgressIndicator(color = NeonCyan, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                        } else {
-                            Icon(Icons.Default.Refresh, contentDescription = "Refresh Explorer", tint = NeonCyan, modifier = Modifier.size(18.dp))
+            Column(
+                modifier = Modifier.padding(spacing.cardInternalPadding),
+                verticalArrangement = Arrangement.spacedBy(spacing.sectionSpacing)
+            ) {
+                Tactile3dSectionHeader(
+                    title = "BLOCK EXPLORER",
+                    subtitle = "Lookup blocks, txs, mtc1, mpool1, mdelg1, mmltk1 & mordr1",
+                    iconKind = Mintlayer3dIconKind.RADAR_EXPLORER,
+                    accentColor = NeonCyan,
+                    trailing = {
+                        Tactile3dIconButton(
+                            onClick = onRefreshExplorer,
+                            enabled = !isLoadingPulse,
+                            accentColor = NeonCyan,
+                            minSize = 40.dp,
+                            modifier = Modifier.testTag("explorer_refresh_btn")
+                        ) {
+                            if (isLoadingPulse) {
+                                CircularProgressIndicator(color = NeonCyan, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                            } else {
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh Explorer", tint = NeonCyan, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
-                }
+                )
 
                 OutlinedTextField(
                     value = searchInput,
@@ -251,9 +257,10 @@ fun MobileBlockExplorerPanel(
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = if (searchInput.isBlank() || classification.isValid) NeonCyan else FieryRed,
                         unfocusedBorderColor = BorderSubtle,
-                        focusedContainerColor = ObsidianBackground,
-                        unfocusedContainerColor = ObsidianBackground
+                        focusedContainerColor = SurfaceRecessed,
+                        unfocusedContainerColor = SurfaceRecessed
                     ),
+                    shape = RoundedCornerShape(AppThemeSubCardCornerRadius),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("explorer_universal_search_input")
@@ -290,19 +297,19 @@ fun MobileBlockExplorerPanel(
                         )
                     }
 
-                    Button(
+                    Tactile3dButton(
                         enabled = classification.isValid && !isSearchingEntity,
                         onClick = { onSubmitLookup(searchInput) },
-                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = OnAccentPrimary),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 42.dp)
-                            .testTag("explorer_lookup_btn")
+                        containerColor = NeonCyan,
+                        contentColor = OnAccentPrimary,
+                        minHeight = 42.dp,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier.testTag("explorer_lookup_btn")
                     ) {
                         if (isSearchingEntity) {
-                            CircularProgressIndicator(color = ObsidianBackground, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                            CircularProgressIndicator(color = OnAccentPrimary, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                         } else {
                             Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
                             Text("INSPECT", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 12.sp)
                         }
                     }
@@ -319,22 +326,27 @@ fun MobileBlockExplorerPanel(
         // =========================================================================
         Surface(
             color = SurfaceDark,
-            shape = AppThemeFlushCardShape,
-            border = BorderStroke(1.dp, MintlayerGreen.copy(alpha = 0.5f)),
+            shape = AppThemeCardShape,
+            border = BorderStroke(1.dp, MintlayerGreen.copy(alpha = 0.45f)),
             modifier = Modifier
                 .fillMaxWidth()
-                .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+                .appThemeTactileSurface(shape = AppThemeCardShape, accentColor = MintlayerGreen)
                 .testTag("explorer_chain_pulse_card")
         ) {
-            Column(modifier = Modifier.padding(spacing.cardInternalPadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("NETWORK & SUPPLY PULSE", color = MintlayerGreen, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 13.sp)
-                    ProtocolStatusPill(kind = if (mempoolTxs.isNotEmpty()) ProtocolStatusPillKind.MEMPOOL else ProtocolStatusPillKind.CONFIRMED)
-                }
+            Column(
+                modifier = Modifier.padding(spacing.cardInternalPadding),
+                verticalArrangement = Arrangement.spacedBy(spacing.sectionSpacing)
+            ) {
+                Tactile3dSectionHeader(
+                    title = "NETWORK & SUPPLY PULSE",
+                    subtitle = "Mainnet API v2 live tip, mempool & staked supply",
+                    iconKind = Mintlayer3dIconKind.HOLOGRAPHIC_CHARTS,
+                    accentColor = MintlayerGreen,
+                    titleColor = MintlayerGreen,
+                    trailing = {
+                        ProtocolStatusPill(kind = if (mempoolTxs.isNotEmpty()) ProtocolStatusPillKind.MEMPOOL else ProtocolStatusPillKind.CONFIRMED)
+                    }
+                )
 
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
@@ -411,39 +423,48 @@ fun MobileBlockExplorerPanel(
         // =========================================================================
         Surface(
             color = SurfaceDark,
-            shape = AppThemeFlushCardShape,
+            shape = AppThemeCardShape,
             border = BorderStroke(1.dp, BorderSubtle),
             modifier = Modifier
                 .fillMaxWidth()
-                .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+                .appThemeTactileSurface(shape = AppThemeCardShape)
         ) {
-            Column(modifier = Modifier.padding(spacing.cardInternalPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(spacing.cardInternalPadding),
+                verticalArrangement = Arrangement.spacedBy(spacing.sectionSpacing)
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .appTheme3dSunkenWell(
+                            containerColor = SurfaceRecessed,
+                            accentColor = NeonCyan,
+                            cornerRadius = 12.dp
+                        )
+                        .padding(6.dp)
+                ) {
                     listOf(
-                        Triple(0, "RECENT BLOCKS (${recentBlocks.size})", NeonCyan),
-                        Triple(1, "LIVE MEMPOOL (${mempoolTxs.size})", WhaleGold)
-                    ).forEach { (idx, label, accent) ->
+                        Triple(0, "RECENT BLOCKS (${recentBlocks.size})", NeonCyan to OnAccentPrimary),
+                        Triple(1, "LIVE MEMPOOL (${mempoolTxs.size})", WhaleGold to OnAccentWarning)
+                    ).forEach { (idx, label, colors) ->
+                        val (accent, onAccent) = colors
                         val active = feedMode == idx
-                        Surface(
-                            color = if (active) accent.copy(alpha = 0.22f) else SurfaceElevated,
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, if (active) accent else BorderSubtle),
+                        Tactile3dPill(
+                            label = label,
+                            selected = active,
+                            onClick = { feedMode = idx },
+                            accentColor = accent,
+                            selectedContentColor = onAccent,
+                            unselectedContainerColor = SurfaceDark,
+                            cornerRadius = 9.dp,
+                            minHeight = 44.dp,
+                            fontSize = 12.sp,
                             modifier = Modifier
                                 .weight(1f)
-                                .defaultMinSize(minHeight = 44.dp)
-                                .clickable { feedMode = idx }
                                 .testTag(if (idx == 0) "explorer_mode_blocks" else "explorer_mode_mempool")
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(6.dp)) {
-                                Text(
-                                    text = label,
-                                    color = if (active) accent else TextSecondary,
-                                    fontFamily = RobotoMonoFontFamily,
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 12.sp
-                                )
-                            }
-                        }
+                        )
                     }
                 }
 
@@ -575,13 +596,17 @@ private fun PulseTile(
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(ObsidianBackground)
-            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(AppThemeSubCardCornerRadius))
+            .appTheme3dSunkenWell(
+                containerColor = SurfaceRecessed,
+                accentColor = accent,
+                cornerRadius = AppThemeSubCardCornerRadius
+            )
+            .padding(horizontal = 11.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Text(label, color = TextMuted, fontFamily = RobotoMonoFontFamily, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-        Text(value, color = accent, fontFamily = RobotoMonoFontFamily, fontSize = 13.sp, fontWeight = FontWeight.Black)
+        Text(label, color = TextMuted, fontFamily = RobotoMonoFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        TabularKpiText(text = value, color = accent, fontSize = 13.5.sp)
     }
 }
 

@@ -1141,23 +1141,23 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                 R.id.widget_title,
                 TypedValue.COMPLEX_UNIT_SP,
                 when {
-                    isCompact -> 11.5f
-                    isWide -> 14f
-                    else -> 13f
+                    isCompact -> 13f
+                    isWide -> 16f
+                    else -> 15f
                 }
             )
             views.setTextViewText(R.id.widget_preset_badge, cfg.preset.badgeLabel)
             when (cfg.preset) {
                 WidgetPreset.BASIC -> {
-                    views.setTextColor(R.id.widget_preset_badge, Color.parseColor("#38BDF8"))
+                    views.setTextColor(R.id.widget_preset_badge, Color.parseColor("#5CE1FF"))
                     views.setInt(R.id.widget_preset_badge, "setBackgroundResource", R.drawable.widget_pill_cyan)
                 }
                 WidgetPreset.POOLOPS -> {
-                    views.setTextColor(R.id.widget_preset_badge, Color.parseColor("#34D399"))
+                    views.setTextColor(R.id.widget_preset_badge, Color.parseColor("#45F0A1"))
                     views.setInt(R.id.widget_preset_badge, "setBackgroundResource", R.drawable.widget_pill_emerald)
                 }
                 WidgetPreset.CUSTOM -> {
-                    views.setTextColor(R.id.widget_preset_badge, Color.parseColor("#D8B4FE"))
+                    views.setTextColor(R.id.widget_preset_badge, Color.parseColor("#E9D5FF"))
                     views.setInt(R.id.widget_preset_badge, "setBackgroundResource", R.drawable.widget_pill_violet)
                 }
             }
@@ -1169,7 +1169,7 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
             views.setTextViewTextSize(
                 R.id.widget_preset_badge,
                 TypedValue.COMPLEX_UNIT_SP,
-                if (isWide) 10.5f else 9.5f
+                if (isWide) 11.5f else 10.5f
             )
 
             // Attach vertically scrollable ListView cards (API 31+ atomic RemoteCollectionItems;

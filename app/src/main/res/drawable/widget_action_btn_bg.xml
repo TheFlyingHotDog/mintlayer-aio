@@ -1,9 +1,44 @@
 <?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="rectangle">
-    <solid android:color="#15263E" />
-    <corners android:radius="15dp" />
-    <stroke
-        android:width="1dp"
-        android:color="#2D4A70" />
-</shape>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Grounded 3D button ledge -->
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#040B16" />
+            <corners android:radius="14dp" />
+            <stroke
+                android:width="0.75dp"
+                android:color="#193452" />
+        </shape>
+    </item>
+
+    <!-- Elevated tactile gloss button face -->
+    <item android:bottom="2dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:endColor="#0F1F36"
+                android:startColor="#1A3250"
+                android:type="linear" />
+            <corners android:radius="14dp" />
+            <stroke
+                android:width="1dp"
+                android:color="#335C87" />
+        </shape>
+    </item>
+
+    <!-- Subtle top specular rim highlight -->
+    <item
+        android:bottom="14dp"
+        android:left="2dp"
+        android:right="2dp"
+        android:top="1dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:endColor="#00FFFFFF"
+                android:startColor="#24FFFFFF"
+                android:type="linear" />
+            <corners android:radius="12dp" />
+        </shape>
+    </item>
+</layer-list>

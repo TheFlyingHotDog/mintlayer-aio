@@ -100,7 +100,9 @@ import com.example.poolops.PoolOpsPairingUriParser
 import com.example.poolops.PoolOpsPoolSnapshot
 import com.example.poolops.PoolOpsSseEvent
 import com.example.poolops.PoolOpsTransportGuard
+import com.example.ui.theme.AppThemeCardShape
 import com.example.ui.theme.AppThemeFlushCardShape
+import com.example.ui.theme.AppThemeSubCardCornerRadius
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
@@ -113,10 +115,12 @@ import com.example.ui.theme.PurpleAccent
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.SurfaceRecessed
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WhaleGold
+import com.example.ui.theme.appTheme3dSunkenWell
 import com.example.ui.theme.appThemeTactileSurface
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
 import com.example.wallet.BiometricAuthHelper
@@ -163,75 +167,47 @@ fun PoolOpsMonitorHost(
 
     Surface(
         color = SurfaceDark,
-        shape = AppThemeFlushCardShape,
+        shape = AppThemeCardShape,
         border = BorderStroke(
             1.dp,
-            if (config != null) statusAccentColor(health?.status ?: PoolOpsNodeStatus.OFFLINE).copy(alpha = 0.6f)
+            if (config != null) statusAccentColor(health?.status ?: PoolOpsNodeStatus.OFFLINE).copy(alpha = 0.55f)
             else BorderSubtle
         ),
         modifier = modifier
             .fillMaxWidth()
-            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+            .appThemeTactileSurface(
+                shape = AppThemeCardShape,
+                accentColor = if (config != null) statusAccentColor(health?.status ?: PoolOpsNodeStatus.OFFLINE) else NeonCyan
+            )
             .testTag("poolops_monitor_card")
     ) {
         Column(
             modifier = Modifier.padding(spacing.cardInternalPadding),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(spacing.sectionSpacing)
         ) {
             if (config == null) {
                 // Compact Optional Unpaired Card (keeps standalone experience completely uncluttered)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f).padding(end = 8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Dns,
-                            contentDescription = null,
-                            tint = NeonCyan,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "ML POOLOPS NODE MONITOR",
-                                color = TextPrimary,
-                                fontFamily = RobotoMonoFontFamily,
-                                fontWeight = FontWeight.Black,
-                                fontSize = 13.5.sp,
-                                softWrap = true
-                            )
-                            Text(
-                                text = "Optional read-only companion for staking pool & node operators",
-                                color = TextSecondary,
-                                fontSize = 12.sp,
-                                softWrap = true
-                            )
-                        }
-                    }
-                }
+                Tactile3dSectionHeader(
+                    title = "ML POOLOPS NODE MONITOR",
+                    subtitle = "Optional read-only companion for staking pool & node operators",
+                    iconKind = Mintlayer3dIconKind.POOLOPS_FLEET_YIELD,
+                    accentColor = NeonCyan
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Button(
+                    Tactile3dButton(
                         onClick = { showPairingDialog = true },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = NeonCyan,
-                            contentColor = OnAccentPrimary
-                        ),
+                        containerColor = NeonCyan,
+                        contentColor = OnAccentPrimary,
+                        minHeight = 44.dp,
                         modifier = Modifier
                             .weight(1f)
-                            .defaultMinSize(minHeight = 42.dp)
                             .testTag("poolops_open_pair_btn")
                     ) {
                         Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
                         Text(
                             text = "PAIR POOLOPS NODE",
                             fontFamily = RobotoMonoFontFamily,
@@ -239,15 +215,13 @@ fun PoolOpsMonitorHost(
                             fontSize = 11.5.sp
                         )
                     }
-                    OutlinedButton(
+                    Tactile3dOutlinedButton(
                         onClick = { showImportJsonDialog = true },
-                        border = BorderStroke(1.dp, BorderSubtle),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 42.dp)
-                            .testTag("poolops_offline_import_btn")
+                        accentColor = WhaleGold,
+                        minHeight = 44.dp,
+                        modifier = Modifier.testTag("poolops_offline_import_btn")
                     ) {
                         Icon(Icons.Default.UploadFile, contentDescription = null, tint = WhaleGold, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
                         Text(
                             text = "JSON",
                             color = WhaleGold,
@@ -268,17 +242,19 @@ fun PoolOpsMonitorHost(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(9.dp)
-                                    .clip(CircleShape)
-                                    .background(statusAccent)
-                            )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    ) {
+                        Mintlayer3dIconBadge(
+                            kind = Mintlayer3dIconKind.POOLOPS_FLEET_YIELD,
+                            badgeSize = 36.dp,
+                            iconSize = 20.dp,
+                            accentColor = statusAccent,
+                            statusDotColor = statusAccent
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
                                 text = activeCfg.label.uppercase(Locale.US),
                                 color = TextPrimary,
@@ -287,46 +263,43 @@ fun PoolOpsMonitorHost(
                                 fontSize = 14.sp,
                                 softWrap = true
                             )
-                        }
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(statusAccent.copy(alpha = 0.18f))
-                                    .border(1.dp, statusAccent.copy(alpha = 0.65f), RoundedCornerShape(5.dp))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(statusAccent.copy(alpha = 0.18f))
+                                        .border(1.dp, statusAccent.copy(alpha = 0.65f), RoundedCornerShape(5.dp))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = nodeStatus.badgeLabel,
+                                        color = statusAccent,
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 11.5.sp
+                                    )
+                                }
                                 Text(
-                                    text = nodeStatus.badgeLabel,
-                                    color = statusAccent,
+                                    text = "ML PoolOps v1 • ${activeCfg.nodeId}",
+                                    color = TextMuted,
                                     fontFamily = RobotoMonoFontFamily,
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 11.5.sp
+                                    fontSize = 11.sp,
+                                    softWrap = true
                                 )
                             }
-                            Text(
-                                text = "ML PoolOps v1 • ${activeCfg.nodeId}",
-                                color = TextMuted,
-                                fontFamily = RobotoMonoFontFamily,
-                                fontSize = 11.sp,
-                                softWrap = true
-                            )
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(SurfaceElevated)
-                                .border(1.dp, NeonCyan.copy(alpha = 0.6f), RoundedCornerShape(7.dp))
-                                .clickable(enabled = !isSyncing) { viewModel.refreshPoolOpsNow() }
-                                .testTag("poolops_refresh_btn")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Tactile3dIconButton(
+                            onClick = { viewModel.refreshPoolOpsNow() },
+                            enabled = !isSyncing,
+                            accentColor = NeonCyan,
+                            minSize = 44.dp,
+                            modifier = Modifier.testTag("poolops_refresh_btn")
                         ) {
                             if (isSyncing) {
                                 CircularProgressIndicator(color = NeonCyan, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
@@ -334,18 +307,14 @@ fun PoolOpsMonitorHost(
                                 Icon(Icons.Default.Refresh, contentDescription = "Refresh PoolOps", tint = NeonCyan, modifier = Modifier.size(18.dp))
                             }
                         }
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(SurfaceElevated)
-                                .border(1.dp, FieryRed.copy(alpha = 0.55f), RoundedCornerShape(7.dp))
-                                .clickable {
-                                    disconnectAuthError = null
-                                    showDisconnectConfirm = true
-                                }
-                                .testTag("poolops_unpair_btn")
+                        Tactile3dIconButton(
+                            onClick = {
+                                disconnectAuthError = null
+                                showDisconnectConfirm = true
+                            },
+                            accentColor = FieryRed,
+                            minSize = 44.dp,
+                            modifier = Modifier.testTag("poolops_unpair_btn")
                         ) {
                             Icon(Icons.Default.LinkOff, contentDescription = "Disconnect PoolOps", tint = FieryRed, modifier = Modifier.size(18.dp))
                         }
@@ -2157,33 +2126,44 @@ internal fun PoolOpsFleetLuckBanner(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(ObsidianBackground)
-            .border(1.dp, luckAccent.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
-            .padding(horizontal = 9.dp, vertical = 7.dp)
+            .clip(RoundedCornerShape(AppThemeSubCardCornerRadius))
+            .appTheme3dSunkenWell(
+                containerColor = SurfaceRecessed,
+                accentColor = luckAccent,
+                cornerRadius = AppThemeSubCardCornerRadius
+            )
+            .padding(horizontal = 11.dp, vertical = 9.dp)
             .testTag("poolops_fleet_luck_banner"),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            if (luck != null) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(luckAccent.copy(alpha = 0.16f))
-                        .border(1.dp, luckAccent.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = "7D LUCK ${luck.first}%",
-                        color = luckAccent,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 10.5.sp
-                    )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Mintlayer3dIcon(
+                    kind = Mintlayer3dIconKind.POOLOPS_FLEET_YIELD,
+                    size = 16.dp,
+                    accentColor = luckAccent
+                )
+                if (luck != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(luckAccent.copy(alpha = 0.16f))
+                            .border(1.dp, luckAccent.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        TabularKpiText(
+                            text = "7D LUCK ${luck.first}%",
+                            color = luckAccent,
+                            fontSize = 10.5.sp
+                        )
+                    }
                 }
             }
             Text(
@@ -2244,25 +2224,38 @@ internal fun PoolOpsAutopilotHarvestStrip(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(ObsidianBackground)
-            .border(1.dp, accent.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
-            .padding(horizontal = 9.dp, vertical = 7.dp)
+            .clip(RoundedCornerShape(AppThemeSubCardCornerRadius))
+            .appTheme3dSunkenWell(
+                containerColor = SurfaceRecessed,
+                accentColor = accent,
+                cornerRadius = AppThemeSubCardCornerRadius
+            )
+            .padding(horizontal = 11.dp, vertical = 9.dp)
             .testTag("poolops_autopilot_harvest_strip"),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Text(
-                text = "AUTOPILOT HARVEST",
-                color = accent,
-                fontFamily = RobotoMonoFontFamily,
-                fontWeight = FontWeight.Black,
-                fontSize = 10.5.sp
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Mintlayer3dIcon(
+                    kind = Mintlayer3dIconKind.POOLOPS_HARVEST_QUEUE,
+                    size = 16.dp,
+                    accentColor = accent
+                )
+                Text(
+                    text = "AUTOPILOT HARVEST",
+                    color = accent,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 11.sp
+                )
+            }
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(4.dp))
@@ -2506,27 +2499,27 @@ private fun PoolOpsMetricTile(
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(ObsidianBackground)
-            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
-            .padding(9.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+            .clip(RoundedCornerShape(AppThemeSubCardCornerRadius))
+            .appTheme3dSunkenWell(
+                containerColor = SurfaceRecessed,
+                accentColor = accent,
+                cornerRadius = AppThemeSubCardCornerRadius
+            )
+            .padding(11.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         Text(
             text = label,
             color = TextMuted,
             fontFamily = RobotoMonoFontFamily,
             fontWeight = FontWeight.Bold,
-            fontSize = 11.5.sp,
+            fontSize = 11.sp,
             softWrap = true
         )
-        Text(
+        TabularKpiText(
             text = value,
             color = accent,
-            fontFamily = RobotoMonoFontFamily,
-            fontWeight = FontWeight.Black,
-            fontSize = 12.5.sp,
-            softWrap = true
+            fontSize = 13.sp
         )
         Text(
             text = subtext,

@@ -13,7 +13,7 @@
         android:paddingStart="12dp"
         android:paddingTop="9dp"
         android:paddingEnd="11dp"
-        android:paddingBottom="9dp">
+        android:paddingBottom="11dp">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -31,8 +31,8 @@
                 android:letterSpacing="0.05"
                 android:maxLines="1"
                 android:text="NETWORK PULSE"
-                android:textColor="#7DD3FC"
-                android:textSize="10sp"
+                android:textColor="#BAE6FD"
+                android:textSize="11.5sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -49,8 +49,8 @@
                 android:paddingEnd="7dp"
                 android:paddingBottom="3dp"
                 android:text="AWAITING TIP"
-                android:textColor="#38BDF8"
-                android:textSize="10sp"
+                android:textColor="#5CE1FF"
+                android:textSize="11.5sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
@@ -81,8 +81,8 @@
                     android:includeFontPadding="false"
                     android:maxLines="1"
                     android:text="#--"
-                    android:textColor="#F8FAFC"
-                    android:textSize="14.5sp"
+                    android:textColor="#FFFFFF"
+                    android:textSize="16.5sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -94,8 +94,8 @@
                     android:letterSpacing="0.04"
                     android:maxLines="1"
                     android:text="BLOCK HEIGHT"
-                    android:textColor="#94A3B8"
-                    android:textSize="9.5sp"
+                    android:textColor="#CBD5E1"
+                    android:textSize="11sp"
                     android:textStyle="bold" />
             </LinearLayout>
 
@@ -119,8 +119,8 @@
                     android:includeFontPadding="false"
                     android:maxLines="1"
                     android:text="~120s"
-                    android:textColor="#38BDF8"
-                    android:textSize="14.5sp"
+                    android:textColor="#5CE1FF"
+                    android:textSize="16.5sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -133,8 +133,8 @@
                     android:letterSpacing="0.04"
                     android:maxLines="1"
                     android:text="AVG BLOCK"
-                    android:textColor="#94A3B8"
-                    android:textSize="9.5sp"
+                    android:textColor="#CBD5E1"
+                    android:textSize="11sp"
                     android:textStyle="bold" />
             </LinearLayout>
         </LinearLayout>

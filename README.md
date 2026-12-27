@@ -11,7 +11,7 @@
 Ready-to-install signed APKs are published on the [**Releases**](https://github.com/TheFlyingHotDog/mintlayer-aio/releases) page — never trust APKs forwarded without matching checksums.
 
 1. Open the latest release under [**Releases**](https://github.com/TheFlyingHotDog/mintlayer-aio/releases).
-2. Download the `.apk` file matching your device ABI (e.g. `Mintlayer-AIO-v2.1.21-arm64-v8a-Mainnet.apk` for modern 64-bit Android devices, or `armeabi-v7a` for legacy 32-bit devices) and `SHA256SUMS.txt`.
+2. Download the `.apk` file matching your device ABI (e.g. `Mintlayer-AIO-v2.2.0-arm64-v8a-Mainnet.apk` for modern 64-bit Android devices, or `armeabi-v7a` for legacy 32-bit devices) and `SHA256SUMS.txt`.
 3. Verify the SHA-256 checksum matches `SHA256SUMS.txt` before installing on Android (Android 11 / API 30+ required; 16 KB page-size compliant for Android 15/16).
 4. **In-App Self-Updater (v2.1.21+):** Once installed, future stable GitHub Releases appear in an inline update card and in **Settings → App Updates**, letting you either **Install** directly inside the app (with automatic SHA-256, anti-downgrade, and signing-certificate verification) or open **GitHub Releases**.
 
@@ -23,7 +23,8 @@ Ready-to-install signed APKs are published on the [**Releases**](https://github.
 - **Dual-Chain Self-Custody:** Single BIP-39 recovery phrase secured by Android Keystore + `BiometricPrompt`, deriving Mintlayer (`mtc1...`) alongside Bitcoin Native SegWit (`BIP-84`, `bc1q...`) and Nested SegWit (`BIP-49`, `3...`).
 - **Multi-Account Vault & Saved Address Folders:** Manage multiple encrypted accounts, watch-only addresses, and organized address folders.
 - **Unified Activity & CSV Export:** Chronological Mintlayer + Bitcoin transaction feed with `MEMPOOL → CONFIRMED` status updates, detailed input/output inspection, portfolio summaries, and RFC-4180 CSV export.
-- **Privacy Controls & Home-Screen Widget:** One-tap Hide Balances (`•••••`), Biometric/PIN App Lock, and a responsive Android Home-Screen Live Pulse widget.
+- **Privacy Controls & 3D Home-Screen Widgets:** One-tap Hide Balances (`•••••`), Biometric/PIN App Lock, and high-legibility 3D Android Home-Screen Widgets (**Mintlayer AIO** & **ML-PoolOps Fleet**) with a theme-reactive live customizer.
+- **3D Tactile Interface & Curated Top-10 Aesthetic Studio:** Sculpted elevated 3D cards, recessed stat wells, press-down pill navigation & action buttons, custom layered 3D section icons, official Mintlayer (`ML`) coin emblem, tabular numerals (`tnum`), and 10 curated high-contrast themes (OLED Chrome, Liquid Glass, Glossy Enamel, 3D Jewel, System Auto, and Chromostereopsis 3D Depth) with safe silent migration.
 
 ### Trade (`Trade` Tab)
 - **Native Mintlayer Limit Orders (`mordr1...`):** Browse live on-chain order books, create/fill/conclude limit orders, and view spendable vs. order-locked balances.

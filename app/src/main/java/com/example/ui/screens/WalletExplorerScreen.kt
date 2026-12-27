@@ -58,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -72,11 +73,16 @@ import com.example.data.model.WalletLabelType
 import com.example.data.model.WalletSummary
 import com.example.data.model.formatEmbeddedBech32mInText
 import com.example.ui.components.LocalBech32mDisplayMode
+import com.example.ui.components.Mintlayer3dIconKind
+import com.example.ui.components.Recessed3dWell
 import com.example.ui.components.SimpleConfirmDialog
+import com.example.ui.components.Tactile3dPill
+import com.example.ui.components.Tactile3dSectionHeader
 import com.example.ui.components.TapToCopyIdentifier
 import com.example.ui.components.currentCardSpacing
 import com.example.ui.components.rememberLiveTickerNowMs
 import com.example.ui.theme.AppThemeBorderWidth
+import com.example.ui.theme.AppThemeCardShape
 import com.example.ui.theme.AppThemeFlushCardShape
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
@@ -85,9 +91,11 @@ import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.OnAccentPrimary
 import com.example.ui.theme.OnAccentSecondary
+import com.example.ui.theme.OnAccentWarning
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.SurfaceRecessed
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
@@ -158,7 +166,7 @@ fun WalletExplorerScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(ObsidianBackground)
+            .background(Color.Transparent)
             .testTag("wallet_explorer_screen")
     ) {
         Column(
@@ -173,99 +181,87 @@ fun WalletExplorerScreen(
                 contentPadding = PaddingValues(
                     start = spacing.listContentPadding,
                     end = spacing.listContentPadding,
-                    top = spacing.listContentPadding,
-                    bottom = 64.dp
+                    top = 2.dp,
+                    bottom = 28.dp
                 ),
                 verticalArrangement = Arrangement.spacedBy(spacing.cardVerticalGap)
             ) {
-                // Clean Flat Address Book & Watched Pools (Zero Duplicate Wallet Card, Zero Folders)
+                // Sculpted 3D Address Book & Watched Pools Header
                 item {
-                    Column(
+                    Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(SurfaceElevated)
+                            .appThemeTactileSurface(shape = AppThemeCardShape, accentColor = WhaleGold),
+                        shape = AppThemeCardShape,
+                        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+                        border = CardDefaults.outlinedCardBorder().copy(
+                            width = AppThemeBorderWidth,
+                            brush = SolidColor(WhaleGold.copy(alpha = 0.45f))
+                        )
                     ) {
-                        @OptIn(ExperimentalLayoutApi::class)
-                        FlowRow(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                .padding(spacing.cardInternalPadding),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(end = 6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Star,
-                                    contentDescription = null,
-                                    tint = WhaleGold,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "ADDRESS BOOK (${filteredSavedWallets.size})",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = TextPrimary,
-                                    fontFamily = RobotoMonoFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    softWrap = true
-                                )
-                            }
-
-                            Text(
-                                text = "+ Save Address",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MintlayerGreen,
-                                fontFamily = RobotoMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .clickable { showAddDialog = true }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp)
-                                    .testTag("address_book_inline_add_btn")
-                            )
-                        }
-
-                        if (poolCount > 0 && walletCount > 0) {
-                            HorizontalDivider(color = BorderSubtle, thickness = 0.5.dp)
-                            @OptIn(ExperimentalLayoutApi::class)
-                            FlowRow(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(SurfaceDark)
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                listOf(
-                                    Triple(AddressBookTypeFilter.ALL, "All (${trackedWallets.size})", NeonCyan),
-                                    Triple(AddressBookTypeFilter.WALLETS, "Wallets ($walletCount)", MintlayerGreen),
-                                    Triple(AddressBookTypeFilter.POOLS, "Pools ($poolCount)", WhaleGold)
-                                ).forEach { (filterOption, label, accent) ->
-                                    val isSel = typeFilter == filterOption
-                                    Box(
-                                        contentAlignment = Alignment.Center,
+                            Tactile3dSectionHeader(
+                                title = "ADDRESS BOOK (${filteredSavedWallets.size})",
+                                subtitle = "Saved mtc1 wallets & watched mpool1 staking pools",
+                                iconKind = Mintlayer3dIconKind.ADDRESS_BOOK,
+                                accentColor = WhaleGold,
+                                trailing = {
+                                    Text(
+                                        text = "+ Save",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MintlayerGreen,
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontWeight = FontWeight.Black,
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(if (isSel) accent.copy(alpha = 0.22f) else SurfaceElevated)
-                                            .border(1.dp, if (isSel) accent else BorderSubtle, RoundedCornerShape(8.dp))
-                                            .clickable { typeFilter = filterOption }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                                            .testTag("address_book_filter_${filterOption.name}")
+                                            .clickable { showAddDialog = true }
+                                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                                            .testTag("address_book_inline_add_btn")
+                                    )
+                                }
+                            )
+
+                            if (poolCount > 0 && walletCount > 0) {
+                                Recessed3dWell(
+                                    containerColor = SurfaceRecessed,
+                                    accentColor = NeonCyan,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    @OptIn(ExperimentalLayoutApi::class)
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Text(
-                                            text = label,
-                                            color = if (isSel) accent else TextSecondary,
-                                            fontFamily = RobotoMonoFontFamily,
-                                            fontWeight = if (isSel) FontWeight.Black else FontWeight.SemiBold,
-                                            fontSize = 11.5.sp
-                                        )
+                                        listOf(
+                                            Triple(AddressBookTypeFilter.ALL, "All (${trackedWallets.size})", NeonCyan to OnAccentPrimary),
+                                            Triple(AddressBookTypeFilter.WALLETS, "Wallets ($walletCount)", MintlayerGreen to OnAccentSecondary),
+                                            Triple(AddressBookTypeFilter.POOLS, "Pools ($poolCount)", WhaleGold to OnAccentWarning)
+                                        ).forEach { (filterOption, label, colors) ->
+                                            val (accent, onAccent) = colors
+                                            val isSel = typeFilter == filterOption
+                                            Tactile3dPill(
+                                                label = label,
+                                                selected = isSel,
+                                                onClick = { typeFilter = filterOption },
+                                                accentColor = accent,
+                                                selectedContentColor = onAccent,
+                                                unselectedContainerColor = SurfaceDark,
+                                                cornerRadius = 8.dp,
+                                                minHeight = 38.dp,
+                                                fontSize = 12.sp,
+                                                modifier = Modifier.testTag("address_book_filter_${filterOption.name}")
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
-                        HorizontalDivider(color = BorderSubtle, thickness = 0.5.dp)
                     }
                 }
 

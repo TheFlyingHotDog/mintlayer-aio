@@ -45,6 +45,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.StakeAnalyticsSummary
+import com.example.ui.theme.AppThemeCardShape
+import com.example.ui.theme.AppThemeFlushCardShape
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
@@ -86,33 +88,33 @@ fun SupplyAndNakamotoDecentralizationCard(
 
     Surface(
         color = SurfaceDark,
-        shape = AppThemeFlushCardShape,
+        shape = AppThemeCardShape,
         border = BorderStroke(1.dp, MintlayerGreen.copy(alpha = 0.45f)),
         modifier = modifier
             .fillMaxWidth()
-            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+            .appThemeTactileSurface(shape = AppThemeCardShape, accentColor = MintlayerGreen)
             .testTag("stake_analytics_supply_nakamoto_card")
     ) {
         Column(
             modifier = Modifier.padding(spacing.cardInternalPadding),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(spacing.sectionSpacing)
         ) {
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.padding(end = 6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Hub,
-                        contentDescription = null,
-                        tint = MintlayerGreen,
-                        modifier = Modifier.size(20.dp)
+                    Mintlayer3dIconBadge(
+                        kind = Mintlayer3dIconKind.STAKING_POOLS,
+                        badgeSize = 36.dp,
+                        iconSize = 20.dp,
+                        accentColor = MintlayerGreen
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
                     Column {
                         Text(
                             text = "STAKED VS LIQUID SUPPLY & DECENTRALIZATION",
@@ -127,7 +129,7 @@ fun SupplyAndNakamotoDecentralizationCard(
                             text = "Mainnet PoS supply lockup, Maturity Lock cooldown & Nakamoto consensus resilience",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
-                            fontSize = 14.sp,
+                            fontSize = 13.5.sp,
                             softWrap = true
                         )
                     }

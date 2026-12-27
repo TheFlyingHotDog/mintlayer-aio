@@ -44,7 +44,9 @@ import androidx.compose.ui.unit.sp
 import com.example.data.local.BackgroundAlertConfig
 import com.example.data.local.BackgroundAlertRecord
 import com.example.data.local.OnChainAlertCategory
+import com.example.ui.theme.AppThemeCardShape
 import com.example.ui.theme.AppThemeFlushCardShape
+import com.example.ui.theme.AppThemeSubCardCornerRadius
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
@@ -53,10 +55,12 @@ import com.example.ui.theme.OnAccentSecondary
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.SurfaceRecessed
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WhaleGold
+import com.example.ui.theme.appTheme3dSunkenWell
 import com.example.ui.theme.appThemeTactileSurface
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -85,12 +89,12 @@ fun BackgroundAlertDeliverySettingsCard(
 
     Surface(
         color = SurfaceDark,
-        shape = AppThemeFlushCardShape,
-        border = BorderStroke(1.dp, MintlayerGreen.copy(alpha = 0.55f)),
+        shape = AppThemeCardShape,
+        border = BorderStroke(1.dp, MintlayerGreen.copy(alpha = 0.48f)),
         modifier = modifier
             .fillMaxWidth()
-            .padding(bottom = 10.dp)
-            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+            .padding(bottom = 12.dp)
+            .appThemeTactileSurface(shape = AppThemeCardShape, accentColor = MintlayerGreen)
             .testTag("bg_alert_delivery_settings_card")
     ) {
         Column(
@@ -105,14 +109,15 @@ fun BackgroundAlertDeliverySettingsCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f).padding(end = 8.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.NotificationsActive,
-                        contentDescription = null,
-                        tint = MintlayerGreen,
-                        modifier = Modifier.size(20.dp)
+                    Mintlayer3dIconBadge(
+                        kind = Mintlayer3dIconKind.ALERTS_BELL,
+                        badgeSize = 36.dp,
+                        iconSize = 20.dp,
+                        accentColor = MintlayerGreen,
+                        statusDotColor = if (config.backgroundSyncEnabled) MintlayerGreen else null
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
@@ -144,14 +149,17 @@ fun BackgroundAlertDeliverySettingsCard(
                 )
             }
 
-            // Plain-English Purpose Summary
+            // Plain-English Purpose Summary Recessed Well
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(ObsidianBackground)
-                    .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
-                    .padding(10.dp),
+                    .clip(RoundedCornerShape(AppThemeSubCardCornerRadius))
+                    .appTheme3dSunkenWell(
+                        containerColor = SurfaceRecessed,
+                        accentColor = NeonCyan,
+                        cornerRadius = AppThemeSubCardCornerRadius
+                    )
+                    .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Text(

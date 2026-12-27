@@ -349,20 +349,20 @@ internal object MintlayerWidgetCardBuilder {
             R.id.widget_ml_price,
             TypedValue.COMPLEX_UNIT_SP,
             when {
-                isCompact -> 19.5f
-                isWide -> 26.5f
-                else -> 24f
+                isCompact -> 22f
+                isWide -> 29f
+                else -> 27f
             }
         )
         views.setTextViewTextSize(
             R.id.widget_ml_change,
             TypedValue.COMPLEX_UNIT_SP,
-            if (isCompact) 10f else 11.5f
+            if (isCompact) 11.5f else 13f
         )
         views.setTextViewTextSize(
             R.id.widget_btc_pair,
             TypedValue.COMPLEX_UNIT_SP,
-            if (isCompact) 10.5f else 11.5f
+            if (isCompact) 11.5f else 13f
         )
     }
 
@@ -508,10 +508,10 @@ internal object MintlayerWidgetCardBuilder {
             views.setViewVisibility(R.id.widget_node_core_pill, View.GONE)
         }
 
-        views.setTextViewTextSize(R.id.widget_node_pill_primary, TypedValue.COMPLEX_UNIT_SP, if (isCompact) 8.5f else 10f)
-        views.setTextViewTextSize(R.id.widget_node_pill_secondary, TypedValue.COMPLEX_UNIT_SP, if (isCompact) 8.5f else 10f)
-        views.setTextViewTextSize(R.id.widget_sync_pct_text, TypedValue.COMPLEX_UNIT_SP, if (isCompact) 11f else if (isWide) 12.5f else 12f)
-        views.setTextViewTextSize(R.id.widget_node_meta, TypedValue.COMPLEX_UNIT_SP, if (isCompact) 10f else 11f)
+        views.setTextViewTextSize(R.id.widget_node_pill_primary, TypedValue.COMPLEX_UNIT_SP, if (isCompact) 10f else 11.5f)
+        views.setTextViewTextSize(R.id.widget_node_pill_secondary, TypedValue.COMPLEX_UNIT_SP, if (isCompact) 10f else 11.5f)
+        views.setTextViewTextSize(R.id.widget_sync_pct_text, TypedValue.COMPLEX_UNIT_SP, if (isCompact) 12.5f else if (isWide) 14.5f else 14f)
+        views.setTextViewTextSize(R.id.widget_node_meta, TypedValue.COMPLEX_UNIT_SP, if (isCompact) 11.5f else 12.5f)
     }
 
     internal fun formatWalletUnbondingRowText(
@@ -552,14 +552,14 @@ internal object MintlayerWidgetCardBuilder {
         views.setTextViewText(R.id.widget_wallet_rewards_val, rewStr)
 
         val (stakeBadge, stakeColor, stakePillBg) = when {
-            maskSensitive -> Triple("PRIVATE", Color.parseColor("#94A3B8"), R.drawable.widget_pill_slate)
+            maskSensitive -> Triple("PRIVATE", Color.parseColor("#CBD5E1"), R.drawable.widget_pill_slate)
             isPaired && snap.stakingActive -> Triple(
                 if (isCompact) "● STAKING" else "● STAKING ACTIVE",
-                Color.parseColor("#34D399"),
+                Color.parseColor("#45F0A1"),
                 R.drawable.widget_pill_emerald
             )
-            snap.walletStakedMl > 0.0 -> Triple("● DELEGATED", Color.parseColor("#38BDF8"), R.drawable.widget_pill_cyan)
-            else -> Triple("STANDBY", Color.parseColor("#CBD5E1"), R.drawable.widget_pill_slate)
+            snap.walletStakedMl > 0.0 -> Triple("● DELEGATED", Color.parseColor("#5CE1FF"), R.drawable.widget_pill_cyan)
+            else -> Triple("STANDBY", Color.parseColor("#E2E8F0"), R.drawable.widget_pill_slate)
         }
         views.setTextViewText(R.id.widget_wallet_status_pill, stakeBadge)
         views.setTextColor(R.id.widget_wallet_status_pill, stakeColor)
@@ -582,7 +582,7 @@ internal object MintlayerWidgetCardBuilder {
         }
 
         if (!isCompact) {
-            val valSp = if (isWide) 14.5f else 13f
+            val valSp = if (isWide) 16.5f else 15f
             views.setTextViewTextSize(R.id.widget_wallet_liquid_val, TypedValue.COMPLEX_UNIT_SP, valSp)
             views.setTextViewTextSize(R.id.widget_wallet_staked_val, TypedValue.COMPLEX_UNIT_SP, valSp)
             views.setTextViewTextSize(R.id.widget_wallet_rewards_val, TypedValue.COMPLEX_UNIT_SP, valSp)
@@ -620,7 +620,7 @@ internal object MintlayerWidgetCardBuilder {
             views.setInt(R.id.widget_pulse_age_pill, "setBackgroundResource", R.drawable.widget_pill_slate)
         }
         if (!isCompact) {
-            val valSp = if (isWide) 15.5f else 14f
+            val valSp = if (isWide) 17.5f else 16f
             views.setTextViewTextSize(R.id.widget_pulse_height_val, TypedValue.COMPLEX_UNIT_SP, valSp)
             views.setTextViewTextSize(R.id.widget_pulse_blocktime_val, TypedValue.COMPLEX_UNIT_SP, valSp)
         }
@@ -707,7 +707,7 @@ internal object MintlayerWidgetCardBuilder {
             views.setTextViewText(R.id.widget_fleet_stake_val, "-- ML")
             views.setTextViewText(R.id.widget_fleet_daily_val, "-- ML")
             views.setTextViewText(R.id.widget_fleet_monthly_pill, "UNPAIRED")
-            views.setTextColor(R.id.widget_fleet_monthly_pill, Color.parseColor("#94A3B8"))
+            views.setTextColor(R.id.widget_fleet_monthly_pill, Color.parseColor("#CBD5E1"))
             views.setInt(R.id.widget_fleet_monthly_pill, "setBackgroundResource", R.drawable.widget_pill_slate)
             views.setTextViewText(R.id.widget_fleet_blocks_24h, "24H --")
             views.setTextViewText(R.id.widget_fleet_blocks_7d, "7D --")
@@ -716,7 +716,7 @@ internal object MintlayerWidgetCardBuilder {
             views.setViewVisibility(R.id.widget_fleet_unbonding_row, View.GONE)
         }
         if (!isCompact) {
-            val valSp = if (isWide) 15f else 13.5f
+            val valSp = if (isWide) 17f else 15.5f
             views.setTextViewTextSize(R.id.widget_fleet_pools_val, TypedValue.COMPLEX_UNIT_SP, valSp)
             views.setTextViewTextSize(R.id.widget_fleet_stake_val, TypedValue.COMPLEX_UNIT_SP, valSp)
             views.setTextViewTextSize(R.id.widget_fleet_daily_val, TypedValue.COMPLEX_UNIT_SP, valSp)
@@ -787,12 +787,12 @@ internal object MintlayerWidgetCardBuilder {
             views.setTextViewText(R.id.widget_harvest_batch_val, "0 / ${snap.harvestMaxPerTick}")
             views.setTextViewText(R.id.widget_harvest_total_val, "-- ML")
             views.setTextViewText(R.id.widget_harvest_last_pill, "STANDBY")
-            views.setTextColor(R.id.widget_harvest_last_pill, Color.parseColor("#94A3B8"))
+            views.setTextColor(R.id.widget_harvest_last_pill, Color.parseColor("#CBD5E1"))
             views.setInt(R.id.widget_harvest_last_pill, "setBackgroundResource", R.drawable.widget_pill_slate)
             views.setViewVisibility(R.id.widget_harvest_autopilot_meta, View.GONE)
         }
         if (!isCompact) {
-            val valSp = if (isWide) 15f else 13.5f
+            val valSp = if (isWide) 17f else 15.5f
             views.setTextViewTextSize(R.id.widget_harvest_queue_val, TypedValue.COMPLEX_UNIT_SP, valSp)
             views.setTextViewTextSize(R.id.widget_harvest_batch_val, TypedValue.COMPLEX_UNIT_SP, valSp)
             views.setTextViewTextSize(R.id.widget_harvest_total_val, TypedValue.COMPLEX_UNIT_SP, valSp)
@@ -841,15 +841,15 @@ internal object MintlayerWidgetCardBuilder {
         } else {
             views.setTextViewText(R.id.widget_rpc_ms_val, "--ms")
             views.setTextViewText(R.id.widget_rpc_cache_val, "--")
-            views.setTextColor(R.id.widget_rpc_cache_val, Color.parseColor("#94A3B8"))
+            views.setTextColor(R.id.widget_rpc_cache_val, Color.parseColor("#CBD5E1"))
             views.setTextViewText(R.id.widget_rpc_err_val, "0 / 0")
-            views.setTextColor(R.id.widget_rpc_err_val, Color.parseColor("#94A3B8"))
+            views.setTextColor(R.id.widget_rpc_err_val, Color.parseColor("#CBD5E1"))
             views.setTextViewText(R.id.widget_rpc_avg_pill, "UNPAIRED")
-            views.setTextColor(R.id.widget_rpc_avg_pill, Color.parseColor("#94A3B8"))
+            views.setTextColor(R.id.widget_rpc_avg_pill, Color.parseColor("#CBD5E1"))
             views.setInt(R.id.widget_rpc_avg_pill, "setBackgroundResource", R.drawable.widget_pill_slate)
         }
         if (!isCompact) {
-            val valSp = if (isWide) 15f else 13.5f
+            val valSp = if (isWide) 17f else 15.5f
             views.setTextViewTextSize(R.id.widget_rpc_ms_val, TypedValue.COMPLEX_UNIT_SP, valSp)
             views.setTextViewTextSize(R.id.widget_rpc_cache_val, TypedValue.COMPLEX_UNIT_SP, valSp)
             views.setTextViewTextSize(R.id.widget_rpc_err_val, TypedValue.COMPLEX_UNIT_SP, valSp)
@@ -967,13 +967,14 @@ internal object MintlayerWidgetCardBuilder {
             views.setViewVisibility(R.id.widget_ram_progress_crit, View.GONE)
             views.setProgressBar(R.id.widget_ram_progress, 100, 0, false)
             views.setTextViewText(R.id.widget_safety_ram_badge, "RAM --% / 90%")
-            views.setTextColor(R.id.widget_safety_ram_badge, Color.parseColor("#94A3B8"))
+            views.setTextColor(R.id.widget_safety_ram_badge, Color.parseColor("#CBD5E1"))
             views.setTextViewText(R.id.widget_safety_ssd_badge, "SSD -- GB")
-            views.setTextColor(R.id.widget_safety_ssd_badge, Color.parseColor("#94A3B8"))
+            views.setTextColor(R.id.widget_safety_ssd_badge, Color.parseColor("#CBD5E1"))
         }
-        if (!isCompact && isWide) {
-            views.setTextViewTextSize(R.id.widget_safety_ram_badge, TypedValue.COMPLEX_UNIT_SP, 11f)
-            views.setTextViewTextSize(R.id.widget_safety_ssd_badge, TypedValue.COMPLEX_UNIT_SP, 11f)
+        if (!isCompact) {
+            val badgeSp = if (isWide) 12.5f else 11.5f
+            views.setTextViewTextSize(R.id.widget_safety_ram_badge, TypedValue.COMPLEX_UNIT_SP, badgeSp)
+            views.setTextViewTextSize(R.id.widget_safety_ssd_badge, TypedValue.COMPLEX_UNIT_SP, badgeSp)
         }
     }
 
@@ -1053,12 +1054,12 @@ internal object MintlayerWidgetCardBuilder {
         views.setTextViewTextSize(
             R.id.widget_alerts_line1,
             TypedValue.COMPLEX_UNIT_SP,
-            if (isCompact) 11.5f else if (isWide) 13f else 12.5f
+            if (isCompact) 13f else if (isWide) 14.5f else 14f
         )
         views.setTextViewTextSize(
             R.id.widget_alerts_line2,
             TypedValue.COMPLEX_UNIT_SP,
-            if (isCompact) 10f else 11f
+            if (isCompact) 11.5f else 12.5f
         )
     }
 
@@ -1083,18 +1084,18 @@ internal object MintlayerWidgetCardBuilder {
             "Mintlayer Mainnet  •  Tap to open"
         }
         val footerColor = when {
-            snap.poolOpsStatus.equals("HEALTHY", ignoreCase = true) -> Color.parseColor("#34D399")
+            snap.poolOpsStatus.equals("HEALTHY", ignoreCase = true) -> Color.parseColor("#45F0A1")
             snap.poolOpsStatus.contains("PAUSED", ignoreCase = true) ||
-                snap.poolOpsStatus.equals("OFFLINE", ignoreCase = true) -> Color.parseColor("#FF6B6B")
-            isPaired -> Color.parseColor("#FBBF24")
-            else -> Color.parseColor("#94A3B8")
+                snap.poolOpsStatus.equals("OFFLINE", ignoreCase = true) -> Color.parseColor("#FF7A7A")
+            isPaired -> Color.parseColor("#FCD34D")
+            else -> Color.parseColor("#CBD5E1")
         }
         views.setTextViewText(R.id.widget_poolops_status, footerText)
         views.setTextColor(R.id.widget_poolops_status, footerColor)
         views.setTextViewTextSize(
             R.id.widget_poolops_status,
             TypedValue.COMPLEX_UNIT_SP,
-            if (isCompact) 9.5f else 10.5f
+            if (isCompact) 11f else 12f
         )
     }
 }

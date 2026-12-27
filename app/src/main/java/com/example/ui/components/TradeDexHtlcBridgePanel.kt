@@ -65,7 +65,8 @@ import com.example.ui.dialogs.ActiveTradeSheetRequest
 import com.example.ui.dialogs.BitcoinHtlcBottomSheet
 import com.example.ui.dialogs.TradeActionBottomSheet
 import com.example.ui.dialogs.TransactionDetailBottomSheet
-import com.example.ui.theme.AppThemeFlushCardShape
+import com.example.ui.theme.AppThemeCardShape
+import com.example.ui.theme.AppThemeSubCardCornerRadius
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
@@ -77,10 +78,12 @@ import com.example.ui.theme.OnAccentWarning
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.SurfaceRecessed
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WhaleGold
+import com.example.ui.theme.appTheme3dSunkenWell
 import com.example.ui.theme.appThemeTactileSurface
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
 import com.example.wallet.BridgeAssetFeeSchedule
@@ -168,73 +171,60 @@ fun TradeDexHtlcBridgeCard(
 
     Surface(
         color = SurfaceDark,
-        shape = AppThemeFlushCardShape,
-        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f)),
+        shape = AppThemeCardShape,
+        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.48f)),
         modifier = modifier
             .fillMaxWidth()
-            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+            .appThemeTactileSurface(shape = AppThemeCardShape, accentColor = NeonCyan)
             .testTag("trade_dex_htlc_bridge_card")
     ) {
         Column(
             modifier = Modifier.padding(spacing.cardInternalPadding),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(spacing.sectionSpacing)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = MintlayerGreen, modifier = Modifier.size(20.dp))
-                    Column {
-                        Text(
-                            text = "TRADE, SWAP & BRIDGE",
-                            color = TextPrimary,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Black,
-                            fontSize = 14.sp
-                        )
-                        Text(
-                            text = "Limit orders • Direct BTC ↔ ML swaps • Ethereum bridge",
-                            color = TextSecondary,
-                            fontSize = 12.sp
-                        )
-                    }
-                }
-            }
+            Tactile3dSectionHeader(
+                title = "TRADE, SWAP & BRIDGE",
+                subtitle = "Native DEX mordr1 • BTC ↔ ML HTLC • EVM Bridge",
+                iconKind = Mintlayer3dIconKind.DEX_SWAP_BRIDGE,
+                accentColor = MintlayerGreen
+            )
 
-            // 3 Mode Selector Pills
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            // Recessed 3D Mode Selector Dock
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .appTheme3dSunkenWell(
+                        containerColor = SurfaceRecessed,
+                        accentColor = NeonCyan,
+                        cornerRadius = 12.dp
+                    )
+                    .padding(6.dp)
+            ) {
                 val tabs = listOf(
-                    Triple(0, "ORDERS", MintlayerGreen),
-                    Triple(1, "BTC ↔ ML SWAP", WhaleGold),
-                    Triple(2, "EVM BRIDGE", NeonCyan)
+                    Triple(0, "ORDERS", Triple(MintlayerGreen, OnAccentSecondary, Mintlayer3dIconKind.DEX_NATIVE_ORDERBOOK)),
+                    Triple(1, "BTC ↔ ML", Triple(WhaleGold, OnAccentWarning, Mintlayer3dIconKind.BTC_HTLC_SWAP)),
+                    Triple(2, "BRIDGE", Triple(NeonCyan, OnAccentPrimary, Mintlayer3dIconKind.CROSS_CHAIN_BRIDGE))
                 )
-                tabs.forEach { (idx, label, accent) ->
+                tabs.forEach { (idx, label, styleTriple) ->
+                    val (accent, onAccent, iconKind) = styleTriple
                     val active = selectedTab == idx
-                    Surface(
-                        color = if (active) accent.copy(alpha = 0.22f) else SurfaceElevated,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, if (active) accent else BorderSubtle),
+                    Tactile3dPill(
+                        label = label,
+                        selected = active,
+                        onClick = { selectTab(idx) },
+                        accentColor = accent,
+                        selectedContentColor = onAccent,
+                        unselectedContainerColor = SurfaceDark,
+                        cornerRadius = 9.dp,
+                        minHeight = 44.dp,
+                        fontSize = 12.sp,
+                        leadingIcon = iconKind,
                         modifier = Modifier
                             .weight(1f)
-                            .defaultMinSize(minHeight = 44.dp)
-                            .clickable { selectTab(idx) }
                             .testTag("trade_desk_tab_$idx")
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)) {
-                            Text(
-                                text = label,
-                                color = if (active) accent else TextSecondary,
-                                fontFamily = RobotoMonoFontFamily,
-                                fontWeight = FontWeight.Black,
-                                fontSize = 12.sp,
-                                lineHeight = 15.sp,
-                                softWrap = true,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                            )
-                        }
-                    }
+                    )
                 }
             }
 
@@ -245,7 +235,7 @@ fun TradeDexHtlcBridgeCard(
                 0 -> {
                     if (snapshot != null) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("trade_dex_balance_partition_row")
@@ -253,52 +243,55 @@ fun TradeDexHtlcBridgeCard(
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(ObsidianBackground)
-                                    .border(1.dp, MintlayerGreen.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                                    .clip(RoundedCornerShape(AppThemeSubCardCornerRadius))
+                                    .appTheme3dSunkenWell(
+                                        containerColor = SurfaceRecessed,
+                                        accentColor = MintlayerGreen,
+                                        cornerRadius = AppThemeSubCardCornerRadius
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Text("SPENDABLE ML", color = TextMuted, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.5.sp, softWrap = true)
-                                Text(
+                                Text("SPENDABLE ML", color = TextMuted, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, softWrap = true)
+                                TabularKpiText(
                                     text = if (hideBalances) "•••• ML" else "${String.format(Locale.US, "%,.4f", snapshot.spendableMl)} ML",
                                     color = MintlayerGreen,
-                                    fontFamily = RobotoMonoFontFamily,
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 13.sp,
+                                    fontSize = 13.5.sp,
                                     modifier = Modifier.testTag("trade_dex_spendable_ml")
                                 )
                             }
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(ObsidianBackground)
-                                    .border(1.dp, WhaleGold.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                                    .clip(RoundedCornerShape(AppThemeSubCardCornerRadius))
+                                    .appTheme3dSunkenWell(
+                                        containerColor = SurfaceRecessed,
+                                        accentColor = WhaleGold,
+                                        cornerRadius = AppThemeSubCardCornerRadius
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Text("LOCKED IN ORDERS", color = TextMuted, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.5.sp, softWrap = true)
-                                Text(
+                                Text("LOCKED IN ORDERS", color = TextMuted, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, softWrap = true)
+                                TabularKpiText(
                                     text = if (hideBalances) "•••• ML" else "${String.format(Locale.US, "%,.4f", snapshot.dexLockedMl)} ML",
                                     color = WhaleGold,
-                                    fontFamily = RobotoMonoFontFamily,
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 13.sp,
+                                    fontSize = 13.5.sp,
                                     modifier = Modifier.testTag("trade_dex_locked_ml")
                                 )
                             }
                         }
                     }
 
-                    Button(
+                    Tactile3dButton(
                         onClick = onCreateDexOrder,
-                        colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentSecondary),
+                        containerColor = MintlayerGreen,
+                        contentColor = OnAccentSecondary,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
                             .testTag("dex_create_order_btn")
                     ) {
-                        Icon(Icons.Default.AddCircleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
+                        Mintlayer3dIcon(kind = Mintlayer3dIconKind.DEX_NATIVE_ORDERBOOK, size = 18.dp, accentColor = OnAccentSecondary)
                         Text("CREATE LIMIT ORDER", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 13.sp)
                     }
 

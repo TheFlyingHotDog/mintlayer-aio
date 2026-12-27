@@ -54,7 +54,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.StakingPoolLeaderboardEntry
 import com.example.data.model.formatBech32mIdentifier
+import com.example.ui.theme.AppThemeCardShape
 import com.example.ui.theme.AppThemeFlushCardShape
+import com.example.ui.theme.AppThemeSubCardCornerRadius
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
@@ -64,10 +66,12 @@ import com.example.ui.theme.OnAccentSecondary
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.SurfaceRecessed
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WhaleGold
+import com.example.ui.theme.appTheme3dSunkenWell
 import com.example.ui.theme.appThemeTactileSurface
 import com.example.wallet.NonCustodialVaultProfile
 import com.example.wallet.NonCustodialWalletSnapshot
@@ -136,48 +140,35 @@ fun ActiveStakingPositionsCard(
 
     Surface(
         color = SurfaceDark,
-        shape = AppThemeFlushCardShape,
-        border = BorderStroke(1.dp, MintlayerGreen.copy(alpha = 0.55f)),
+        shape = AppThemeCardShape,
+        border = BorderStroke(1.dp, MintlayerGreen.copy(alpha = 0.48f)),
         modifier = modifier
             .fillMaxWidth()
-            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+            .appThemeTactileSurface(shape = AppThemeCardShape, accentColor = MintlayerGreen)
             .testTag("active_staking_positions_card")
     ) {
         Column(
             modifier = Modifier.padding(spacing.cardInternalPadding),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(spacing.sectionSpacing)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Default.Savings, contentDescription = null, tint = MintlayerGreen, modifier = Modifier.size(20.dp))
-                Column {
-                    Text(
-                        text = "MY STAKING POSITIONS",
-                        color = TextPrimary,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 15.sp
-                    )
-                    Text(
-                        text = "Create delegations, add stake, and track rewards & lock periods",
-                        color = TextSecondary,
-                        fontSize = 13.sp
-                    )
-                }
-            }
+            Tactile3dSectionHeader(
+                title = "MY STAKING POSITIONS",
+                subtitle = "Create delegations, add stake & track rewards",
+                iconKind = Mintlayer3dIconKind.STAKING_DELEGATIONS,
+                accentColor = MintlayerGreen
+            )
 
             if (profile == null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(ObsidianBackground)
-                        .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
-                        .padding(11.dp)
+                Recessed3dWell(
+                    containerColor = SurfaceRecessed,
+                    accentColor = MintlayerGreen,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = "Create or import a wallet in the Wallet tab to delegate ML, add stake, or withdraw rewards from any pool below.",
                         color = TextSecondary,
-                        fontSize = 13.sp
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp
                     )
                 }
             } else {
@@ -221,46 +212,45 @@ fun ActiveStakingPositionsCard(
                     }
                 }
 
-                // KPI Summary Strip
+                // Recessed 3D KPI Summary Strip
                 FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(ObsidianBackground)
-                        .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
-                        .padding(10.dp),
+                        .clip(RoundedCornerShape(AppThemeSubCardCornerRadius))
+                        .appTheme3dSunkenWell(
+                            containerColor = SurfaceRecessed,
+                            accentColor = MintlayerGreen,
+                            cornerRadius = AppThemeSubCardCornerRadius
+                        )
+                        .padding(12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("TOTAL STAKED", color = TextMuted, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                        Text(
+                        TabularKpiText(
                             text = if (hideBalances) "•••• ML" else "${String.format(Locale.US, "%,.2f", totalStakedMl)} ML",
                             color = MintlayerGreen,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Black,
-                            fontSize = 15.sp,
+                            fontSize = 16.sp,
                             modifier = Modifier.testTag("staking_dashboard_total_staked")
                         )
                     }
-                    Column {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("EST. ANNUAL REWARDS", color = TextMuted, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                        Text(
+                        TabularKpiText(
                             text = if (hideBalances) "+•••• ML/yr" else "+${String.format(Locale.US, "%,.1f", estAnnualRewardsMl)} ML/yr",
                             color = NeonCyan,
-                            fontFamily = RobotoMonoFontFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
+                            fontSize = 14.5.sp
                         )
                     }
-                    Column {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("UNBONDING LOCKED", color = TextMuted, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                        Text(
+                        TabularKpiText(
                             text = if (hideBalances) "•••• ML" else "${String.format(Locale.US, "%,.2f", totalUnbondingMl)} ML",
                             color = if (totalUnbondingMl > 0.0) WhaleGold else TextSecondary,
-                            fontFamily = RobotoMonoFontFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
+                            fontSize = 14.5.sp
                         )
                     }
                 }

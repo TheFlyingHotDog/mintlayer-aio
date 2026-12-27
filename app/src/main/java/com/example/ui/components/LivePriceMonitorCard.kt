@@ -52,7 +52,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.MarketOverview
 import com.example.data.model.NotificationPreferences
-import com.example.ui.theme.AppThemeFlushCardShape
+import com.example.ui.theme.AppThemeCardShape
+import com.example.ui.theme.AppThemeSubCardCornerRadius
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
@@ -62,10 +63,14 @@ import com.example.ui.theme.OnAccentWarning
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.SurfaceRecessed
+import com.example.ui.theme.TABULAR_NUMERALS_FEATURE_SETTINGS
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WhaleGold
+import com.example.ui.theme.appTheme3dGlossPill
+import com.example.ui.theme.appTheme3dSunkenWell
 import com.example.ui.theme.appThemeTactileSurface
 import java.util.Locale
 
@@ -93,129 +98,102 @@ fun LivePriceMonitorCard(
 
     Surface(
         color = SurfaceDark,
-        shape = AppThemeFlushCardShape,
-        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f)),
+        shape = AppThemeCardShape,
+        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.48f)),
         modifier = modifier
             .fillMaxWidth()
-            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+            .appThemeTactileSurface(shape = AppThemeCardShape, accentColor = NeonCyan)
             .testTag("live_price_monitor_card")
     ) {
         Column(
             modifier = Modifier.padding(spacing.cardInternalPadding),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(spacing.sectionSpacing)
         ) {
             // Header: Live Price Monitor + Set Price Alert + Refresh
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(MintlayerGreen)
-                    )
-                    Text(
-                        text = "LIVE PRICE MONITOR",
-                        color = NeonCyan,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 13.sp,
-                        softWrap = true
-                    )
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val alertActive = notificationPrefs.priceAlertEnabled
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 36.dp)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(if (alertActive) WhaleGold.copy(alpha = 0.2f) else SurfaceElevated)
-                            .border(1.dp, if (alertActive) WhaleGold else BorderSubtle, RoundedCornerShape(7.dp))
-                            .clickable { showPriceAlertDialog = true }
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
-                            .testTag("price_monitor_alert_btn")
-                    ) {
-                        Icon(
-                            imageVector = if (alertActive) Icons.Default.NotificationsActive else Icons.Default.NotificationsNone,
-                            contentDescription = "Set Price Alert",
-                            tint = if (alertActive) WhaleGold else TextSecondary,
-                            modifier = Modifier.size(15.dp)
+            Tactile3dSectionHeader(
+                title = "LIVE PRICE MONITOR",
+                subtitle = "Real-time ML/USD, BTC parity & 24h range",
+                iconKind = Mintlayer3dIconKind.HOLOGRAPHIC_CHARTS,
+                accentColor = NeonCyan,
+                titleColor = NeonCyan,
+                statusDotColor = MintlayerGreen,
+                trailing = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val alertActive = notificationPrefs.priceAlertEnabled
+                        Tactile3dPill(
+                            label = if (alertActive) "ALERT ON" else "SET ALERT",
+                            selected = alertActive,
+                            onClick = { showPriceAlertDialog = true },
+                            accentColor = WhaleGold,
+                            selectedContentColor = OnAccentWarning,
+                            unselectedContainerColor = SurfaceElevated,
+                            cornerRadius = 8.dp,
+                            minHeight = 38.dp,
+                            fontSize = 11.5.sp,
+                            leadingIcon = Mintlayer3dIconKind.ALERTS_BELL,
+                            modifier = Modifier.testTag("price_monitor_alert_btn")
                         )
-                        Text(
-                            text = if (alertActive) "ALERT ON" else "SET ALERT",
-                            color = if (alertActive) WhaleGold else TextSecondary,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.5.sp
-                        )
-                    }
-
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(SurfaceElevated)
-                            .border(1.dp, NeonCyan.copy(alpha = 0.55f), RoundedCornerShape(7.dp))
-                            .clickable { onRefreshNow() }
-                            .testTag("price_monitor_refresh_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Refresh live prices",
-                            tint = NeonCyan,
-                            modifier = Modifier.size(17.dp)
-                        )
+                        Tactile3dIconButton(
+                            onClick = onRefreshNow,
+                            accentColor = NeonCyan,
+                            minSize = 38.dp,
+                            modifier = Modifier.testTag("price_monitor_refresh_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Refresh live prices",
+                                tint = NeonCyan,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                     }
                 }
-            }
+            )
 
-            // Hero ML / USD Price Row
+            // Hero ML / USD Recessed Price Well
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(ObsidianBackground)
-                    .border(1.dp, mlAccent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .clip(RoundedCornerShape(AppThemeSubCardCornerRadius))
+                    .appTheme3dSunkenWell(
+                        containerColor = SurfaceRecessed,
+                        accentColor = mlAccent,
+                        cornerRadius = AppThemeSubCardCornerRadius
+                    )
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "MINTLAYER (ML / USD)",
-                        color = TextSecondary,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp
-                    )
-                    Text(
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CoinOrTokenIcon(symbol = "ML", size = 18.dp)
+                        Text(
+                            text = "MINTLAYER (ML / USD)",
+                            color = TextMuted,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp
+                        )
+                    }
+                    TabularKpiText(
                         text = if (mlPrice > 0.0) {
                             "$${String.format(Locale.US, "%.5f", mlPrice)}"
                         } else {
                             "Syncing…"
                         },
                         color = TextPrimary,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 24.sp
+                        fontSize = 25.sp
                     )
                     if (market.marketCapUsd > 0.0) {
                         Text(
                             text = "Market Cap: $${formatCompactUsd(market.marketCapUsd)}",
                             color = TextMuted,
                             fontFamily = RobotoMonoFontFamily,
-                            fontSize = 11.sp
+                            fontSize = 11.5.sp,
+                            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = TABULAR_NUMERALS_FEATURE_SETTINGS)
                         )
                     }
                 }
@@ -224,9 +202,13 @@ fun LivePriceMonitorCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(mlAccent.copy(alpha = 0.18f))
-                        .border(1.dp, mlAccent.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(9.dp))
+                        .appTheme3dGlossPill(
+                            containerColor = mlAccent.copy(alpha = 0.20f),
+                            accentColor = mlAccent,
+                            cornerRadius = 9.dp,
+                            isSelected = false
+                        )
                         .padding(horizontal = 10.dp, vertical = 7.dp)
                 ) {
                     Icon(
@@ -235,12 +217,10 @@ fun LivePriceMonitorCard(
                         tint = mlAccent,
                         modifier = Modifier.size(16.dp)
                     )
-                    Text(
+                    TabularKpiText(
                         text = String.format(Locale.US, "%+.2f%%", mlChange),
                         color = mlAccent,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 13.sp
+                        fontSize = 13.5.sp
                     )
                 }
             }
@@ -341,11 +321,14 @@ private fun PriceStatTile(
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(ObsidianBackground)
-            .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(AppThemeSubCardCornerRadius))
+            .appTheme3dSunkenWell(
+                containerColor = SurfaceRecessed,
+                accentColor = accent,
+                cornerRadius = AppThemeSubCardCornerRadius
+            )
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(9.dp),
+            .padding(11.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         Text(
@@ -353,23 +336,21 @@ private fun PriceStatTile(
             color = TextMuted,
             fontFamily = RobotoMonoFontFamily,
             fontWeight = FontWeight.Bold,
-            fontSize = 11.5.sp,
+            fontSize = 11.sp,
             softWrap = true
         )
-        Text(
+        TabularKpiText(
             text = value,
             color = accent,
-            fontFamily = RobotoMonoFontFamily,
-            fontWeight = FontWeight.Black,
-            fontSize = 12.5.sp,
-            softWrap = true
+            fontSize = 13.sp
         )
         Text(
             text = subtext,
             color = TextSecondary,
             fontFamily = RobotoMonoFontFamily,
             fontSize = 11.5.sp,
-            softWrap = true
+            softWrap = true,
+            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = TABULAR_NUMERALS_FEATURE_SETTINGS)
         )
     }
 }

@@ -26,8 +26,8 @@
         android:orientation="horizontal">
 
         <FrameLayout
-            android:layout_width="28dp"
-            android:layout_height="28dp"
+            android:layout_width="30dp"
+            android:layout_height="30dp"
             android:background="@drawable/widget_emblem_pill_bg"
             android:padding="2dp">
 
@@ -35,8 +35,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:contentDescription="@null"
-                android:scaleType="centerCrop"
-                android:src="@drawable/ic_mintlayer_aio_fg" />
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_mintlayer_aio_badge" />
         </FrameLayout>
 
         <TextView
@@ -48,8 +48,8 @@
             android:fontFamily="sans-serif"
             android:maxLines="1"
             android:text="ML-PoolOps Fleet"
-            android:textColor="#F8FAFC"
-            android:textSize="13sp"
+            android:textColor="#FFFFFF"
+            android:textSize="15sp"
             android:textStyle="bold" />
 
         <TextView
@@ -61,8 +61,8 @@
             android:paddingEnd="7dp"
             android:paddingBottom="3dp"
             android:text="POOLOPS"
-            android:textColor="#34D399"
-            android:textSize="9.5sp"
+            android:textColor="#45F0A1"
+            android:textSize="11sp"
             android:textStyle="bold" />
     </LinearLayout>
 
@@ -78,8 +78,8 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:text="NODE &amp; FLEET YIELD"
-            android:textColor="#6EE7B7"
-            android:textSize="10sp"
+            android:textColor="#86EFAC"
+            android:textSize="11.5sp"
             android:textStyle="bold" />
 
         <TextView
@@ -88,7 +88,7 @@
             android:layout_marginTop="4dp"
             android:text="● NODE UP  •  100% Synced  •  Scrollable"
             android:textColor="#E2E8F0"
-            android:textSize="11.5sp" />
+            android:textSize="13sp" />
     </LinearLayout>
 
     <LinearLayout
@@ -103,8 +103,8 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:text="● All Systems Nominal"
-            android:textColor="#34D399"
-            android:textSize="12sp"
+            android:textColor="#45F0A1"
+            android:textSize="13.5sp"
             android:textStyle="bold" />
 
         <TextView
@@ -112,8 +112,8 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
             android:text="Harvest Queue • RPC • PC Safety • Alerts"
-            android:textColor="#CBD5E1"
-            android:textSize="10.5sp" />
+            android:textColor="#E2E8F0"
+            android:textSize="12sp" />
     </LinearLayout>
 
 </LinearLayout>

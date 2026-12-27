@@ -100,10 +100,14 @@ import com.example.ui.components.DEFAULT_SENSITIVE_CLIPBOARD_AUTO_CLEAR_MS
 import com.example.ui.components.DestructiveTypedConfirmDialog
 import com.example.ui.components.HoldToConfirmButton
 import com.example.ui.components.InAppAuthPromptGuard
+import com.example.ui.components.Mintlayer3dIconBadge
+import com.example.ui.components.Mintlayer3dIconKind
 import com.example.ui.components.PoolOpsMonitorHost
 import com.example.ui.components.SecretInputSecurityScope
 import com.example.ui.components.SecretScreenLifecycleEffect
 import com.example.ui.components.SimpleConfirmDialog
+import com.example.ui.components.Tactile3dIconButton
+import com.example.ui.components.Tactile3dSectionHeader
 import com.example.ui.components.UnbondingLocksCountdownSection
 import com.example.ui.components.filterEligibleUnbondingLocks
 import com.example.ui.components.copyPlainTextToClipboardSafe
@@ -113,7 +117,9 @@ import com.example.ui.components.rememberDebouncedAction
 import com.example.ui.components.rememberTapDebounceGate
 import com.example.ui.components.rememberTransitionArmGuard
 import com.example.ui.components.safeReadClipboardText
+import com.example.ui.theme.AppThemeCardShape
 import com.example.ui.theme.AppThemeFlushCardShape
+import com.example.ui.theme.AppThemeSubCardCornerRadius
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
@@ -125,10 +131,12 @@ import com.example.ui.theme.OnAccentWarning
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.SurfaceRecessed
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WhaleGold
+import com.example.ui.theme.appTheme3dSunkenWell
 import com.example.ui.theme.appThemeTactileSurface
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
 import com.example.util.QrBitmapUtil
@@ -178,9 +186,14 @@ fun PoolOperatorHubScreen(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .background(ObsidianBackground)
+            .background(Color.Transparent)
             .testTag("pool_operator_hub_screen"),
-        contentPadding = PaddingValues(spacing.listContentPadding),
+        contentPadding = PaddingValues(
+            start = spacing.listContentPadding,
+            end = spacing.listContentPadding,
+            top = 2.dp,
+            bottom = 28.dp
+        ),
         verticalArrangement = Arrangement.spacedBy(spacing.cardVerticalGap)
     ) {
         item(key = "pool_operator_ml_poolops_notice") {
@@ -578,49 +591,29 @@ private fun PoolOperatorCompanionNoticeCard() {
     val spacing = currentCardSpacing()
     Surface(
         color = SurfaceDark,
-        shape = AppThemeFlushCardShape,
-        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f)),
+        shape = AppThemeCardShape,
+        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.48f)),
         modifier = Modifier
             .fillMaxWidth()
-            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+            .appThemeTactileSurface(shape = AppThemeCardShape, accentColor = NeonCyan)
             .testTag("pool_operator_companion_notice_card")
     ) {
         Column(
             modifier = Modifier.padding(spacing.cardInternalPadding),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(spacing.sectionSpacing)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Info,
-                    contentDescription = null,
-                    tint = NeonCyan,
-                    modifier = Modifier.size(19.dp)
-                )
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "DEDICATED ML-POOLOPS OPERATOR SUITE",
-                        color = NeonCyan,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 13.sp
-                    )
-                    Text(
-                        text = "FOR ML-POOLOPS DESKTOP OPERATORS",
-                        color = WhaleGold,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 10.5.sp
-                    )
-                }
-            }
+            Tactile3dSectionHeader(
+                title = "DEDICATED ML-POOLOPS OPERATOR SUITE",
+                subtitle = "FOR ML-POOLOPS DESKTOP OPERATORS",
+                iconKind = Mintlayer3dIconKind.POOLOPS_PC_SAFETY,
+                accentColor = NeonCyan,
+                titleColor = NeonCyan
+            )
             Text(
                 text = "This section is for pool operators managing Mintlayer staking pools with the ML-PoolOps PC companion. Harvested rewards sweep directly into your Main Wallet (zero double-sweep fees), while your 40,000+ ML pool pledges stay protected by an isolated Cold Decommission Vault that signs decommission requests right here. Standard delegators can stake directly from Delegate & Pools without ML-PoolOps.",
                 color = TextSecondary,
-                fontSize = 12.sp,
-                lineHeight = 17.sp
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp
             )
         }
     }
@@ -635,52 +628,35 @@ private fun PoolOperatorSeparationOverviewCard(
     val spacing = currentCardSpacing()
     Surface(
         color = SurfaceDark,
-        shape = AppThemeFlushCardShape,
+        shape = AppThemeCardShape,
         border = BorderStroke(1.dp, WhaleGold.copy(alpha = 0.45f)),
         modifier = Modifier
             .fillMaxWidth()
-            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+            .appThemeTactileSurface(shape = AppThemeCardShape, accentColor = WhaleGold)
             .testTag("pool_operator_separation_card")
     ) {
         Column(
             modifier = Modifier.padding(spacing.cardInternalPadding),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(spacing.sectionSpacing)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Shield,
-                    contentDescription = null,
-                    tint = WhaleGold,
-                    modifier = Modifier.size(20.dp)
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "CLEAN 2-TIER MOBILE + PC CUSTODY",
-                        color = TextPrimary,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 13.5.sp
-                    )
-                    Text(
-                        text = "PC wallet-rpc-daemon signs blocks; rewards land directly in your Main Wallet; Cold Decommission Vault stays strictly isolated.",
-                        color = TextSecondary,
-                        fontSize = 11.5.sp,
-                        lineHeight = 16.sp
-                    )
-                }
-            }
+            Tactile3dSectionHeader(
+                title = "CLEAN 2-TIER MOBILE + PC CUSTODY",
+                subtitle = "PC signs blocks • Rewards land in Main Wallet • Cold Vault isolated",
+                iconKind = Mintlayer3dIconKind.WALLET_HARDWARE_KEYSTORE,
+                accentColor = WhaleGold
+            )
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(ObsidianBackground)
-                    .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .clip(RoundedCornerShape(AppThemeSubCardCornerRadius))
+                    .appTheme3dSunkenWell(
+                        containerColor = SurfaceRecessed,
+                        accentColor = WhaleGold,
+                        cornerRadius = AppThemeSubCardCornerRadius
+                    )
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 RoleSummaryRow(
                     step = "1",
@@ -785,41 +761,39 @@ internal fun StreamlinedPoolPayoutsMainWalletCard(
 
     Surface(
         color = SurfaceDark,
-        shape = AppThemeFlushCardShape,
+        shape = AppThemeCardShape,
         border = BorderStroke(
             1.dp,
-            if (selected != null) NeonCyan.copy(alpha = 0.55f) else BorderSubtle
+            if (selected != null) NeonCyan.copy(alpha = 0.52f) else BorderSubtle
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+            .appThemeTactileSurface(shape = AppThemeCardShape, accentColor = NeonCyan)
             .testTag("pool_operator_payouts_card")
     ) {
         Column(
             modifier = Modifier.padding(spacing.cardInternalPadding),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(spacing.sectionSpacing)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(
+                Row(
                     modifier = Modifier
                         .weight(1f)
                         .padding(end = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AccountBalanceWallet,
-                            contentDescription = null,
-                            tint = NeonCyan,
-                            modifier = Modifier.size(18.dp)
-                        )
+                    Mintlayer3dIconBadge(
+                        kind = Mintlayer3dIconKind.WALLET_VAULT,
+                        badgeSize = 36.dp,
+                        iconSize = 20.dp,
+                        accentColor = NeonCyan
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
                             text = "POOL PAYOUTS (MAIN WALLET)",
                             color = TextPrimary,
@@ -828,38 +802,35 @@ internal fun StreamlinedPoolPayoutsMainWalletCard(
                             fontSize = 13.5.sp,
                             softWrap = true
                         )
-                    }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(MintlayerGreen.copy(alpha = 0.16f))
-                                .border(1.dp, MintlayerGreen.copy(alpha = 0.6f), RoundedCornerShape(5.dp))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text(
-                                text = "DIRECT PAYOUTS • ZERO EXTRA SWEEP FEE",
-                                color = MintlayerGreen,
-                                fontFamily = RobotoMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 10.sp
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(MintlayerGreen.copy(alpha = 0.16f))
+                                    .border(1.dp, MintlayerGreen.copy(alpha = 0.6f), RoundedCornerShape(5.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "DIRECT PAYOUTS • ZERO EXTRA SWEEP FEE",
+                                    color = MintlayerGreen,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp
+                                )
+                            }
                         }
                     }
                 }
 
                 if (selected != null) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(SurfaceElevated)
-                            .border(1.dp, NeonCyan.copy(alpha = 0.55f), RoundedCornerShape(7.dp))
-                            .clickable(enabled = !state.isSyncing) { onRefresh() }
+                    Tactile3dIconButton(
+                        onClick = onRefresh,
+                        enabled = !state.isSyncing,
+                        accentColor = NeonCyan,
+                        minSize = 40.dp
                     ) {
                         if (state.isSyncing) {
                             CircularProgressIndicator(
@@ -1251,45 +1222,43 @@ internal fun PoolOperatorRoleWalletCard(
 
     Surface(
         color = SurfaceDark,
-        shape = AppThemeFlushCardShape,
+        shape = AppThemeCardShape,
         border = BorderStroke(
             1.dp,
-            if (profile != null) accentColor.copy(alpha = 0.55f) else BorderSubtle
+            if (profile != null) accentColor.copy(alpha = 0.52f) else BorderSubtle
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+            .appThemeTactileSurface(shape = AppThemeCardShape, accentColor = accentColor)
             .testTag(cardTestTag)
     ) {
         Column(
             modifier = Modifier.padding(spacing.cardInternalPadding),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(spacing.sectionSpacing)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(
+                Row(
                     modifier = Modifier
                         .weight(1f)
                         .padding(end = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (state.role == PoolOperatorWalletRole.COLD_DECOMMISSION) {
-                                Icons.Default.Lock
-                            } else {
-                                Icons.Default.AccountBalanceWallet
-                            },
-                            contentDescription = null,
-                            tint = accentColor,
-                            modifier = Modifier.size(18.dp)
-                        )
+                    Mintlayer3dIconBadge(
+                        kind = if (state.role == PoolOperatorWalletRole.COLD_DECOMMISSION) {
+                            Mintlayer3dIconKind.WALLET_HARDWARE_KEYSTORE
+                        } else {
+                            Mintlayer3dIconKind.WALLET_VAULT
+                        },
+                        badgeSize = 36.dp,
+                        iconSize = 20.dp,
+                        accentColor = accentColor
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
                             text = state.role.title.uppercase(Locale.US),
                             color = TextPrimary,
@@ -1298,11 +1267,10 @@ internal fun PoolOperatorRoleWalletCard(
                             fontSize = 13.5.sp,
                             softWrap = true
                         )
-                    }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(5.dp))
@@ -1352,6 +1320,7 @@ internal fun PoolOperatorRoleWalletCard(
                                     )
                                 }
                             }
+                        }
                         }
                     }
                 }

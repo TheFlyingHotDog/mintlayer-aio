@@ -40,6 +40,10 @@ import com.example.data.model.FilteredWalletDelegationProjection
 import com.example.data.model.NetworkStakingStatusStats
 import com.example.data.model.WalletDelegationInfo
 import com.example.data.model.WalletStakingStatusStats
+import com.example.ui.theme.AppThemeCardShape
+import com.example.ui.theme.AppThemeChipCornerRadius
+import com.example.ui.theme.AppThemeFlushCardShape
+import com.example.ui.theme.AppThemeSubCardCornerRadius
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
@@ -48,11 +52,14 @@ import com.example.ui.theme.PurpleAccent
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.SurfaceRecessed
+import com.example.ui.theme.TABULAR_NUMERALS_FEATURE_SETTINGS
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.AppThemeFlushCardShape
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WhaleGold
+import com.example.ui.theme.appTheme3dGlossPill
+import com.example.ui.theme.appTheme3dSunkenWell
 import com.example.ui.theme.appThemeTactileSurface
 import java.util.Locale
 
@@ -62,70 +69,64 @@ fun NetworkStakingStatusStrip(
     stats: NetworkStakingStatusStats,
     modifier: Modifier = Modifier
 ) {
+    val spacing = currentCardSpacing()
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .appThemeTactileSurface(shape = AppThemeCardShape, accentColor = MintlayerGreen)
+            .clip(AppThemeCardShape)
             .background(SurfaceDark)
-            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
-            .border(1.dp, MintlayerGreen.copy(alpha = 0.45f), AppThemeFlushCardShape)
-            .padding(10.dp)
+            .border(1.dp, MintlayerGreen.copy(alpha = 0.45f), AppThemeCardShape)
+            .padding(spacing.cardInternalPadding)
             .testTag("network_staking_status_strip"),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(end = 6.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Verified,
-                    contentDescription = null,
-                    tint = MintlayerGreen,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "MAINNET POS NETWORK STAKING",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MintlayerGreen,
-                    fontFamily = RobotoMonoFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    softWrap = true
-                )
-            }
+        Tactile3dSectionHeader(
+            title = "MAINNET POS NETWORK STAKING",
+            subtitle = "Block #${String.format(Locale.US, "%,d", stats.latestBlockHeight)} • Min Pledge ${String.format(Locale.US, "%,.0f", stats.minPoolPledgeMl)} ML",
+            iconKind = Mintlayer3dIconKind.STAKING_POOLS,
+            accentColor = MintlayerGreen,
+            titleColor = MintlayerGreen
+        )
 
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(NeonCyan.copy(alpha = 0.16f))
-                    .border(1.dp, NeonCyan.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
-                    .padding(horizontal = 7.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = "${stats.activeStakingPoolsCount} ACTIVE POOLS • ${String.format(Locale.US, "%.1f%%", stats.networkAvgEffectiveApyPercent)} AVG APY",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = NeonCyan,
-                    fontFamily = RobotoMonoFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    softWrap = true
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(AppThemeChipCornerRadius))
+                .appTheme3dGlossPill(
+                    containerColor = NeonCyan.copy(alpha = 0.16f),
+                    accentColor = NeonCyan,
+                    cornerRadius = AppThemeChipCornerRadius,
+                    isSelected = false
                 )
-            }
+                .padding(horizontal = 9.dp, vertical = 4.dp)
+        ) {
+            TabularKpiText(
+                text = "${stats.activeStakingPoolsCount} ACTIVE POOLS • ${String.format(Locale.US, "%.1f%%", stats.networkAvgEffectiveApyPercent)} AVG APY",
+                color = NeonCyan,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.5.sp
+            )
         }
 
-        // Network Staked Share Bar
+        // Recessed Network Staked Share Well
         val stakedFraction = (stats.stakedShareOfCirculatingPercent / 100.0).toFloat().coerceIn(0.04f, 1f)
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(AppThemeSubCardCornerRadius))
+                .appTheme3dSunkenWell(
+                    containerColor = SurfaceRecessed,
+                    accentColor = MintlayerGreen,
+                    cornerRadius = AppThemeSubCardCornerRadius
+                )
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(8.dp)
-                    .clip(RoundedCornerShape(4.dp))
+                    .height(9.dp)
+                    .clip(RoundedCornerShape(5.dp))
                     .background(SurfaceElevated)
             ) {
                 Box(
@@ -147,48 +148,27 @@ fun NetworkStakingStatusStrip(
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(
-                    text = "Staked Supply: ${String.format(Locale.US, "%,.0f", stats.stakedSupplyMl)} ML (≈ $${String.format(Locale.US, "%,.0f", stats.stakedSupplyUsd)})",
-                    style = MaterialTheme.typography.labelSmall,
+                TabularKpiText(
+                    text = "Staked: ${String.format(Locale.US, "%,.0f", stats.stakedSupplyMl)} ML (≈ $${String.format(Locale.US, "%,.0f", stats.stakedSupplyUsd)})",
                     color = TextPrimary,
-                    fontFamily = RobotoMonoFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    softWrap = true
+                    fontSize = 13.5.sp
                 )
-                Text(
-                    text = "${String.format(Locale.US, "%.1f%%", stats.stakedShareOfCirculatingPercent)} of Circulating",
-                    style = MaterialTheme.typography.labelSmall,
+                TabularKpiText(
+                    text = "${String.format(Locale.US, "%.1f%%", stats.stakedShareOfCirculatingPercent)} Circulating",
                     color = MintlayerGreen,
-                    fontFamily = RobotoMonoFontFamily,
                     fontWeight = FontWeight.ExtraBold,
-                    fontSize = 14.sp,
-                    softWrap = true
+                    fontSize = 13.5.sp
                 )
             }
-        }
-
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
             Text(
-                text = "Min Pool Pledge: ${String.format(Locale.US, "%,.0f", stats.minPoolPledgeMl)} ML",
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary,
-                fontFamily = RobotoMonoFontFamily,
-                fontSize = 14.sp,
-                softWrap = true
-            )
-            Text(
-                text = "Total Supply Staked: ${String.format(Locale.US, "%.1f%%", stats.stakedShareOfTotalSupplyPercent)} • Block #${String.format(Locale.US, "%,d", stats.latestBlockHeight)}",
-                style = MaterialTheme.typography.labelSmall,
+                text = "Total Supply Staked: ${String.format(Locale.US, "%.1f%%", stats.stakedShareOfTotalSupplyPercent)}",
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = TABULAR_NUMERALS_FEATURE_SETTINGS),
                 color = TextMuted,
                 fontFamily = RobotoMonoFontFamily,
-                fontSize = 14.sp,
+                fontSize = 12.sp,
                 softWrap = true
             )
         }

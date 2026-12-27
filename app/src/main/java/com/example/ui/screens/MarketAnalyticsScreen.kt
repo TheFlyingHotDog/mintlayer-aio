@@ -29,6 +29,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -37,6 +38,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.components.ActiveStakingPositionsHost
+import com.example.ui.components.Mintlayer3dIconBadge
+import com.example.ui.components.Mintlayer3dIconKind
 import com.example.ui.components.NetworkStakingStatusStrip
 import com.example.ui.components.PoolConcentrationAndApyChartCard
 import com.example.ui.components.PoolOpsMonitorHost
@@ -44,6 +47,7 @@ import com.example.ui.components.StakingPoolLeaderboardAndCalculatorCard
 import com.example.ui.components.StakingPoolStatusExplorerCard
 import com.example.ui.components.SupplyAndNakamotoDecentralizationCard
 import com.example.ui.components.currentCardSpacing
+import com.example.ui.theme.AppThemeCardShape
 import com.example.ui.theme.AppThemeFlushCardShape
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.MintlayerGreen
@@ -73,9 +77,14 @@ fun MarketAnalyticsScreen(
         state = listState,
         modifier = modifier
             .fillMaxSize()
-            .background(ObsidianBackground)
+            .background(Color.Transparent)
             .testTag("market_analytics_screen"),
-        contentPadding = PaddingValues(spacing.listContentPadding),
+        contentPadding = PaddingValues(
+            start = spacing.listContentPadding,
+            end = spacing.listContentPadding,
+            top = 2.dp,
+            bottom = 28.dp
+        ),
         verticalArrangement = Arrangement.spacedBy(spacing.cardVerticalGap)
     ) {
         item(key = "analytics_staking_status_strip") {
@@ -101,13 +110,13 @@ fun MarketAnalyticsScreen(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+                    .appThemeTactileSurface(shape = AppThemeCardShape, accentColor = MintlayerGreen)
                     .clickable { showRewardsCalculator = !showRewardsCalculator }
                     .testTag("delegate_rewards_calculator_toggle"),
-                shape = AppThemeFlushCardShape,
+                shape = AppThemeCardShape,
                 colors = CardDefaults.cardColors(containerColor = SurfaceDark),
                 border = CardDefaults.outlinedCardBorder().copy(
-                    brush = SolidColor(BorderSubtle)
+                    brush = SolidColor(MintlayerGreen.copy(alpha = 0.42f))
                 )
             ) {
                 Row(
@@ -117,22 +126,31 @@ fun MarketAnalyticsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier.weight(1f).padding(end = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = "STAKING REWARDS CALCULATOR",
-                            color = MintlayerGreen,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
+                        Mintlayer3dIconBadge(
+                            kind = Mintlayer3dIconKind.POOLOPS_FLEET_YIELD,
+                            badgeSize = 34.dp,
+                            iconSize = 18.dp,
+                            accentColor = MintlayerGreen
                         )
-                        Text(
-                            text = "Estimate daily, monthly & annual ML rewards",
-                            color = TextSecondary,
-                            fontSize = 12.sp
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "STAKING REWARDS CALCULATOR",
+                                color = MintlayerGreen,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp
+                            )
+                            Text(
+                                text = "Estimate daily, monthly & annual ML rewards",
+                                color = TextSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -180,13 +198,13 @@ fun MarketAnalyticsScreen(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+                    .appThemeTactileSurface(shape = AppThemeCardShape, accentColor = NeonCyan)
                     .clickable { showNetworkAnalytics = !showNetworkAnalytics }
                     .testTag("delegate_advanced_analytics_toggle"),
-                shape = AppThemeFlushCardShape,
+                shape = AppThemeCardShape,
                 colors = CardDefaults.cardColors(containerColor = SurfaceDark),
                 border = CardDefaults.outlinedCardBorder().copy(
-                    brush = SolidColor(BorderSubtle)
+                    brush = SolidColor(NeonCyan.copy(alpha = 0.42f))
                 )
             ) {
                 Row(
@@ -196,22 +214,31 @@ fun MarketAnalyticsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier.weight(1f).padding(end = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = "NETWORK STAKING ANALYTICS",
-                            color = NeonCyan,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
+                        Mintlayer3dIconBadge(
+                            kind = Mintlayer3dIconKind.HOLOGRAPHIC_CHARTS,
+                            badgeSize = 34.dp,
+                            iconSize = 18.dp,
+                            accentColor = NeonCyan
                         )
-                        Text(
-                            text = "Supply & pool decentralization charts",
-                            color = TextSecondary,
-                            fontSize = 12.sp
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "NETWORK STAKING ANALYTICS",
+                                color = NeonCyan,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp
+                            )
+                            Text(
+                                text = "Supply & pool decentralization charts",
+                                color = TextSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,

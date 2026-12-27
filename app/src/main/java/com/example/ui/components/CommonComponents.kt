@@ -120,22 +120,22 @@ fun currentCardSpacing(): CardSpacingSpec {
         if (isCompactWidth) {
             CardSpacingSpec(
                 mode = CardDisplayMode.RELAXED,
-                listContentPadding = 0.dp,
-                cardVerticalGap = 0.dp,
-                cardInternalPadding = 10.dp,
-                sectionSpacing = 6.dp,
-                subCardPadding = 8.dp,
-                itemRowVerticalPadding = 5.dp
+                listContentPadding = 10.dp,
+                cardVerticalGap = 12.dp,
+                cardInternalPadding = 14.dp,
+                sectionSpacing = 10.dp,
+                subCardPadding = 10.dp,
+                itemRowVerticalPadding = 7.dp
             )
         } else {
             CardSpacingSpec(
                 mode = CardDisplayMode.RELAXED,
-                listContentPadding = 0.dp,
-                cardVerticalGap = 0.dp,
-                cardInternalPadding = 12.dp,
-                sectionSpacing = 7.dp,
-                subCardPadding = 9.dp,
-                itemRowVerticalPadding = 6.dp
+                listContentPadding = 12.dp,
+                cardVerticalGap = 14.dp,
+                cardInternalPadding = 16.dp,
+                sectionSpacing = 12.dp,
+                subCardPadding = 12.dp,
+                itemRowVerticalPadding = 8.dp
             )
         }
     }
@@ -394,7 +394,7 @@ fun TapToCopyIdentifier(
         isChromo -> TextPrimary
         else -> color
     }
-    val shape = RoundedCornerShape(6.dp)
+    val shape = RoundedCornerShape(8.dp)
     val baseModifier = if (fillWidth) modifier.fillMaxWidth() else modifier
     val bgModifier = when {
         justCopied -> baseModifier
@@ -406,7 +406,7 @@ fun TapToCopyIdentifier(
             .appTheme3dSunkenWell(
                 containerColor = pillBackgroundColor,
                 accentColor = if (isChromo) BorderSubtle else (pillBorderColor ?: color),
-                cornerRadius = 6.dp
+                cornerRadius = 8.dp
             )
         else -> baseModifier.clip(shape)
     }

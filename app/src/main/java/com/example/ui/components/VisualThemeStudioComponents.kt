@@ -1,9 +1,9 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,12 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -39,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -47,8 +44,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.platform.testTag
@@ -56,6 +51,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -63,18 +59,19 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.AppVisualTheme
 import com.example.data.model.VisualThemeStyleGroup
 import com.example.ui.theme.ActiveVisualThemeState
-import com.example.ui.theme.AppThemeBorderWidth
+import com.example.ui.theme.AppThemeCardShape
 import com.example.ui.theme.AppThemeChipCornerRadius
-import com.example.ui.theme.AppThemeFlushCardShape
 import com.example.ui.theme.AppThemeSubCardCornerRadius
-import com.example.ui.theme.AppThemeSubCardShape
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.OnAccentPrimary
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.SurfaceRecessed
+import com.example.ui.theme.TABULAR_NUMERALS_FEATURE_SETTINGS
 import com.example.ui.theme.TactileFinishMode
+import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.appTheme3dGlossPill
@@ -86,22 +83,23 @@ import com.example.ui.theme.palette
 import com.example.ui.theme.primaryFontFamily
 import com.example.ui.theme.tactileSpec
 import com.example.ui.theme.telemetryFontFamily
+import java.util.Locale
 
 private enum class ThemeStudioFilter(val labelPrefix: String) {
     ALL("All"),
-    SYSTEM("System"),
-    GLOSSY_ENAMEL("Glossy"),
-    LIQUID_GLASS("Glass"),
-    JEWEL_PRISM("Jewel"),
     OLED_CHROME("Chrome"),
+    LIQUID_GLASS("Glass"),
+    GLOSSY_ENAMEL("Glossy"),
+    JEWEL_PRISM("Jewel"),
     CHROMOSTEREOPSIS("3D Depth (Chromo)"),
+    SYSTEM("System"),
     DARK("Dark"),
     LIGHT("Light")
 }
 
 /**
- * Dedicated full-screen 3D Glossy, Liquid Glass & Chromostereopsis UI Aesthetic Studio workspace
- * (50 themes opened from the Top Bar Palette icon).
+ * Curated Top-10 3D Aesthetic Studio workspace showcasing rich, tactile 3D live preview cards
+ * with real beveled ledges, specular rims, recessed wells, and accent pills.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -113,6 +111,7 @@ fun ThemeStudioScreen(
     var selectedFilter by rememberSaveable { mutableStateOf(ThemeStudioFilter.ALL) }
     val allThemes = AppVisualTheme.entries
     val isSystemDark = ActiveVisualThemeState.isSystemDark
+    val spacing = currentCardSpacing()
 
     val systemCount = remember(allThemes) { allThemes.count { it.styleGroup == VisualThemeStyleGroup.SYSTEM } }
     val glossyCount = remember(allThemes) { allThemes.count { it.styleGroup == VisualThemeStyleGroup.GLOSSY_ENAMEL } }
@@ -151,8 +150,13 @@ fun ThemeStudioScreen(
         modifier = modifier
             .fillMaxSize()
             .testTag("theme_studio_screen"),
-        contentPadding = PaddingValues(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(0.dp)
+        contentPadding = PaddingValues(
+            start = spacing.listContentPadding,
+            end = spacing.listContentPadding,
+            top = spacing.listContentPadding,
+            bottom = 36.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(spacing.cardVerticalGap)
     ) {
         item(key = "active_theme_hero") {
             ActiveThemeStudioHeroCard(
@@ -163,20 +167,17 @@ fun ThemeStudioScreen(
         }
 
         item(key = "posture_filter_bar") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .appTheme3dSunkenWell(
-                        containerColor = SurfaceElevated,
-                        accentColor = NeonCyan,
-                        cornerRadius = 0.dp,
-                        theme = activeTheme
-                    )
+            Recessed3dWell(
+                containerColor = SurfaceRecessed,
+                accentColor = NeonCyan,
+                cornerRadius = AppThemeSubCardCornerRadius,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                theme = activeTheme,
+                modifier = Modifier.fillMaxWidth()
             ) {
                 FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp)
                         .testTag("theme_posture_filter_row"),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -194,39 +195,24 @@ fun ThemeStudioScreen(
                             ThemeStudioFilter.DARK -> darkCount
                             ThemeStudioFilter.LIGHT -> lightCount
                         }
-                        Box(
-                            contentAlignment = Alignment.Center,
+                        Tactile3dPill(
+                            label = "${filter.labelPrefix} ($count)",
+                            selected = isSelected,
+                            onClick = { selectedFilter = filter },
+                            accentColor = NeonCyan,
+                            selectedContentColor = OnAccentPrimary,
+                            unselectedContainerColor = SurfaceDark,
+                            cornerRadius = AppThemeSubCardCornerRadius,
+                            minHeight = 48.dp,
+                            fontSize = 14.sp,
+                            theme = activeTheme,
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .heightIn(min = 48.dp)
-                                .clip(AppThemeSubCardShape)
-                                .appTheme3dGlossPill(
-                                    containerColor = if (isSelected) NeonCyan else SurfaceDark,
-                                    accentColor = NeonCyan,
-                                    cornerRadius = AppThemeSubCardCornerRadius,
-                                    isSelected = isSelected,
-                                    theme = activeTheme
-                                )
-                                .semantics {
-                                    role = Role.Tab
-                                    selected = isSelected
-                                }
-                                .clickable { selectedFilter = filter }
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
                                 .testTag("theme_filter_${filter.name}")
-                        ) {
-                            Text(
-                                text = "${filter.labelPrefix} ($count)",
-                                color = if (isSelected) OnAccentPrimary else TextPrimary,
-                                fontFamily = RobotoMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                softWrap = true
-                            )
-                        }
+                        )
                     }
                 }
-                HorizontalDivider(color = BorderSubtle, thickness = 0.5.dp)
             }
         }
 
@@ -269,44 +255,31 @@ private fun ChromoDepthSectionHeader(
     count: Int,
     activeTheme: AppVisualTheme
 ) {
-    val isChromoActive = activeTheme.styleGroup == VisualThemeStyleGroup.CHROMOSTEREOPSIS
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color(0xFF000000))
-            .border(
-                width = 1.dp,
-                color = if (isChromoActive) BorderSubtle else BorderSubtle.copy(alpha = 0.7f),
-                shape = RectangleShape
-            )
-            .padding(horizontal = 14.dp, vertical = 10.dp)
-            .testTag("theme_section_chromostereopsis"),
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+    val activePalette = activeTheme.palette()
+    val headerShape = AppThemeCardShape
+    Elevated3dCard(
+        accentColor = activePalette.primaryAccent,
+        containerColor = activePalette.surface,
+        shape = headerShape,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        verticalSpacing = 4.dp,
+        theme = activeTheme,
+        modifier = Modifier.testTag("theme_section_chromostereopsis")
     ) {
-        Text(
-            text = "3D Depth (Chromo) ($count)",
-            color = Color(0xFFFFFFFF),
-            fontFamily = RobotoMonoFontFamily,
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = 15.sp,
-            softWrap = true
-        )
-        Text(
-            text = "Pure #000000 optical depth: Pop foreground highlights float above Recede 1dp card outlines with crisp white financial text.",
-            color = Color(0xFFB8C0CC),
-            fontFamily = RobotoMonoFontFamily,
-            fontSize = 14.sp,
-            lineHeight = 19.sp,
-            softWrap = true
+        Tactile3dSectionHeader(
+            title = "3D Depth (Chromo) ($count)",
+            subtitle = "Pure #000000 optical depth: Pop foreground highlights float cleanly above Recede 1dp depth outlines with crisp white numerals.",
+            iconKind = Mintlayer3dIconKind.THEME_STUDIO_GEM,
+            accentColor = activePalette.primaryAccent,
+            titleColor = activePalette.textPrimary
         )
     }
 }
 
 /**
- * Sharp 4-Sided Mitered 3D Beveled Square Swatch (zero squircle rounding).
- * Renders 4 physical trapezoidal 3D bevel facets (bright sunlit top facet, side-lit left facet,
- * shaded right facet, deep extruded bottom ledge facet) framing an inner glossy/liquid-glass
- * square plate with 4 raised 3D jewel emblem dots.
+ * Cached 3D Beveled Square Swatch (zero per-frame Path or Brush allocations).
+ * Renders 4 physical mitered 3D bevel facets framing an inner theme-reactive gloss/glass plate
+ * with 4 raised 3D jewel emblem dots (or pure optical Chromostereopsis depth rings).
  */
 @Composable
 fun Theme3dAppIconSwatch(
@@ -319,274 +292,248 @@ fun Theme3dAppIconSwatch(
     val spec = theme.tactileSpec()
     val isLight = theme.effectiveIsLight(isSystemDark)
 
-    Canvas(
-        modifier = modifier.size(iconSize)
-    ) {
-        val w = size.width
-        val h = size.height
-        if (spec.finishMode == TactileFinishMode.CHROMOSTEREOPSIS) {
-            // Optical Chromostereopsis 3D Depth Swatch:
-            // Pure #000000 field + #050508 card plate framed by Recede depth rings,
-            // optically separated by pure black from the floating Pop foreground diamond.
-            drawRect(color = Color(0xFF000000), topLeft = Offset.Zero, size = Size(w, h))
-            val outerStroke = 2.dp.toPx()
-            val innerInset = (minOf(w, h) * 0.14f).coerceAtLeast(4.dp.toPx())
-            drawRect(
-                color = p.surface,
-                topLeft = Offset(outerStroke, outerStroke),
-                size = Size((w - outerStroke * 2f).coerceAtLeast(1f), (h - outerStroke * 2f).coerceAtLeast(1f))
-            )
-            drawRect(
-                color = p.borderSubtle,
-                topLeft = Offset(outerStroke * 0.5f, outerStroke * 0.5f),
-                size = Size((w - outerStroke).coerceAtLeast(1f), (h - outerStroke).coerceAtLeast(1f)),
-                style = Stroke(width = outerStroke)
-            )
-            drawRect(
-                color = p.purpleAccent.copy(alpha = 0.78f),
-                topLeft = Offset(innerInset, innerInset),
-                size = Size((w - innerInset * 2f).coerceAtLeast(1f), (h - innerInset * 2f).coerceAtLeast(1f)),
-                style = Stroke(width = 1.dp.toPx())
-            )
-            // Pure #000000 channel behind Pop emblem so Pop and Recede never directly collide
-            val cx = w * 0.5f
-            val cy = h * 0.5f
-            val voidRadius = minOf(w, h) * 0.30f
-            drawCircle(color = Color(0xFF000000), radius = voidRadius, center = Offset(cx, cy))
-            val diamondR = minOf(w, h) * 0.22f
-            val diamondPath = Path().apply {
-                moveTo(cx, cy - diamondR)
-                lineTo(cx + diamondR, cy)
-                lineTo(cx, cy + diamondR)
-                lineTo(cx - diamondR, cy)
-                close()
-            }
-            drawPath(path = diamondPath, color = p.primaryAccent)
-            drawCircle(
-                color = Color(0xFFFFFFFF),
-                radius = diamondR * 0.28f,
-                center = Offset(cx, cy)
-            )
-            return@Canvas
-        }
-        val bevel = (minOf(w, h) * 0.145f).coerceAtLeast(4.dp.toPx())
-        val innerLeft = bevel
-        val innerTop = bevel
-        val innerRight = (w - bevel).coerceAtLeast(innerLeft + 2f)
-        val innerBottom = (h - bevel).coerceAtLeast(innerTop + 2f)
-        val innerW = innerRight - innerLeft
-        val innerH = innerBottom - innerTop
+    Box(
+        modifier = modifier
+            .size(iconSize)
+            .drawWithCache {
+                val w = size.width.coerceAtLeast(1f)
+                val h = size.height.coerceAtLeast(1f)
+                val m = minOf(w, h)
+                val cornerPx = (m * 0.22f).coerceAtMost(10.dp.toPx())
 
-        val topBevelPath = Path().apply {
-            moveTo(0f, 0f)
-            lineTo(w, 0f)
-            lineTo(innerRight, innerTop)
-            lineTo(innerLeft, innerTop)
-            close()
-        }
-        val leftBevelPath = Path().apply {
-            moveTo(0f, 0f)
-            lineTo(innerLeft, innerTop)
-            lineTo(innerLeft, innerBottom)
-            lineTo(0f, h)
-            close()
-        }
-        val rightBevelPath = Path().apply {
-            moveTo(w, 0f)
-            lineTo(w, h)
-            lineTo(innerRight, innerBottom)
-            lineTo(innerRight, innerTop)
-            close()
-        }
-        val bottomLedgePath = Path().apply {
-            moveTo(0f, h)
-            lineTo(innerLeft, innerBottom)
-            lineTo(innerRight, innerBottom)
-            lineTo(w, h)
-            close()
-        }
+                if (spec.finishMode == TactileFinishMode.CHROMOSTEREOPSIS) {
+                    val outerStroke = 2.dp.toPx()
+                    val innerInset = (m * 0.16f).coerceAtLeast(4.dp.toPx())
+                    val cx = w * 0.5f
+                    val cy = h * 0.5f
+                    val voidRadius = m * 0.30f
+                    val diamondR = m * 0.22f
+                    val diamondPath = Path().apply {
+                        moveTo(cx, cy - diamondR)
+                        lineTo(cx + diamondR, cy)
+                        lineTo(cx, cy + diamondR)
+                        lineTo(cx - diamondR, cy)
+                        close()
+                    }
+                    onDrawBehind {
+                        drawRoundRect(
+                            color = p.background,
+                            size = Size(w, h),
+                            cornerRadius = CornerRadius(cornerPx, cornerPx)
+                        )
+                        drawRoundRect(
+                            color = p.surface,
+                            topLeft = Offset(outerStroke, outerStroke),
+                            size = Size((w - outerStroke * 2f).coerceAtLeast(1f), (h - outerStroke * 2f).coerceAtLeast(1f)),
+                            cornerRadius = CornerRadius((cornerPx - outerStroke).coerceAtLeast(2f), (cornerPx - outerStroke).coerceAtLeast(2f))
+                        )
+                        drawRoundRect(
+                            color = p.borderSubtle,
+                            topLeft = Offset(outerStroke * 0.5f, outerStroke * 0.5f),
+                            size = Size((w - outerStroke).coerceAtLeast(1f), (h - outerStroke).coerceAtLeast(1f)),
+                            cornerRadius = CornerRadius(cornerPx, cornerPx),
+                            style = Stroke(width = outerStroke)
+                        )
+                        drawRoundRect(
+                            color = p.purpleAccent.copy(alpha = 0.78f),
+                            topLeft = Offset(innerInset, innerInset),
+                            size = Size((w - innerInset * 2f).coerceAtLeast(1f), (h - innerInset * 2f).coerceAtLeast(1f)),
+                            cornerRadius = CornerRadius((cornerPx * 0.6f).coerceAtLeast(2f), (cornerPx * 0.6f).coerceAtLeast(2f)),
+                            style = Stroke(width = 1.dp.toPx())
+                        )
+                        drawCircle(color = p.background, radius = voidRadius, center = Offset(cx, cy))
+                        drawPath(path = diamondPath, color = p.primaryAccent)
+                        drawCircle(color = p.textPrimary, radius = diamondR * 0.28f, center = Offset(cx, cy))
+                    }
+                } else {
+                    val bevel = (m * 0.145f).coerceAtLeast(4.dp.toPx())
+                    val innerLeft = bevel
+                    val innerTop = bevel
+                    val innerRight = (w - bevel).coerceAtLeast(innerLeft + 2f)
+                    val innerBottom = (h - bevel).coerceAtLeast(innerTop + 2f)
+                    val innerW = innerRight - innerLeft
+                    val innerH = innerBottom - innerTop
 
-        val topFacetColor = if (isLight) {
-            Color.White
-        } else {
-            Color(
-                red = (p.primaryAccent.red * 0.42f + 0.58f).coerceIn(0f, 1f),
-                green = (p.primaryAccent.green * 0.42f + 0.58f).coerceIn(0f, 1f),
-                blue = (p.primaryAccent.blue * 0.42f + 0.58f).coerceIn(0f, 1f),
-                alpha = 1f
-            )
-        }
-        val leftFacetColor = if (isLight) {
-            Color(
-                red = (p.surface.red * 0.72f + p.primaryAccent.red * 0.28f).coerceIn(0f, 1f),
-                green = (p.surface.green * 0.72f + p.primaryAccent.green * 0.28f).coerceIn(0f, 1f),
-                blue = (p.surface.blue * 0.72f + p.primaryAccent.blue * 0.28f).coerceIn(0f, 1f),
-                alpha = 1f
-            )
-        } else {
-            Color(
-                red = (p.surfaceHighlight.red * 0.52f + p.primaryAccent.red * 0.48f).coerceIn(0f, 1f),
-                green = (p.surfaceHighlight.green * 0.52f + p.primaryAccent.green * 0.48f).coerceIn(0f, 1f),
-                blue = (p.surfaceHighlight.blue * 0.52f + p.primaryAccent.blue * 0.48f).coerceIn(0f, 1f),
-                alpha = 1f
-            )
-        }
-        val rightFacetColor = if (isLight) {
-            p.borderSubtle
-        } else {
-            Color(
-                red = (p.surfaceRecessed.red * 0.65f + p.purpleAccent.red * 0.35f).coerceIn(0f, 1f),
-                green = (p.surfaceRecessed.green * 0.65f + p.purpleAccent.green * 0.35f).coerceIn(0f, 1f),
-                blue = (p.surfaceRecessed.blue * 0.65f + p.purpleAccent.blue * 0.35f).coerceIn(0f, 1f),
-                alpha = 1f
-            )
-        }
-        val bottomFacetColor = if (isLight) {
-            Color(
-                red = (p.borderSubtle.red * 0.72f).coerceIn(0f, 1f),
-                green = (p.borderSubtle.green * 0.72f).coerceIn(0f, 1f),
-                blue = (p.borderSubtle.blue * 0.78f).coerceIn(0f, 1f),
-                alpha = 1f
-            )
-        } else {
-            Color(
-                red = (p.surfaceRecessed.red * 0.45f).coerceIn(0f, 1f),
-                green = (p.surfaceRecessed.green * 0.45f).coerceIn(0f, 1f),
-                blue = (p.surfaceRecessed.blue * 0.45f).coerceIn(0f, 1f),
-                alpha = 1f
-            )
-        }
+                    val outerClipPath = Path().apply {
+                        addRoundRect(RoundRect(Rect(0f, 0f, w, h), CornerRadius(cornerPx, cornerPx)))
+                    }
+                    val innerClipPath = Path().apply {
+                        addRoundRect(
+                            RoundRect(
+                                Rect(innerLeft, innerTop, innerRight, innerBottom),
+                                CornerRadius((cornerPx * 0.55f).coerceAtLeast(2f), (cornerPx * 0.55f).coerceAtLeast(2f))
+                            )
+                        )
+                    }
+                    val topBevelPath = Path().apply {
+                        moveTo(0f, 0f); lineTo(w, 0f); lineTo(innerRight, innerTop); lineTo(innerLeft, innerTop); close()
+                    }
+                    val leftBevelPath = Path().apply {
+                        moveTo(0f, 0f); lineTo(innerLeft, innerTop); lineTo(innerLeft, innerBottom); lineTo(0f, h); close()
+                    }
+                    val rightBevelPath = Path().apply {
+                        moveTo(w, 0f); lineTo(w, h); lineTo(innerRight, innerBottom); lineTo(innerRight, innerTop); close()
+                    }
+                    val bottomLedgePath = Path().apply {
+                        moveTo(0f, h); lineTo(innerLeft, innerBottom); lineTo(innerRight, innerBottom); lineTo(w, h); close()
+                    }
 
-        // Draw 4 mitered 3D square bevel facets
-        drawPath(path = topBevelPath, color = topFacetColor)
-        drawPath(path = leftBevelPath, color = leftFacetColor)
-        drawPath(path = rightBevelPath, color = rightFacetColor)
-        drawPath(path = bottomLedgePath, color = bottomFacetColor)
+                    val topFacetColor = if (isLight) {
+                        Color.White
+                    } else {
+                        Color(
+                            red = (p.primaryAccent.red * 0.42f + 0.58f).coerceIn(0f, 1f),
+                            green = (p.primaryAccent.green * 0.42f + 0.58f).coerceIn(0f, 1f),
+                            blue = (p.primaryAccent.blue * 0.42f + 0.58f).coerceIn(0f, 1f),
+                            alpha = 1f
+                        )
+                    }
+                    val leftFacetColor = if (isLight) {
+                        Color(
+                            red = (p.surface.red * 0.72f + p.primaryAccent.red * 0.28f).coerceIn(0f, 1f),
+                            green = (p.surface.green * 0.72f + p.primaryAccent.green * 0.28f).coerceIn(0f, 1f),
+                            blue = (p.surface.blue * 0.72f + p.primaryAccent.blue * 0.28f).coerceIn(0f, 1f),
+                            alpha = 1f
+                        )
+                    } else {
+                        Color(
+                            red = (p.surfaceHighlight.red * 0.52f + p.primaryAccent.red * 0.48f).coerceIn(0f, 1f),
+                            green = (p.surfaceHighlight.green * 0.52f + p.primaryAccent.green * 0.48f).coerceIn(0f, 1f),
+                            blue = (p.surfaceHighlight.blue * 0.52f + p.primaryAccent.blue * 0.48f).coerceIn(0f, 1f),
+                            alpha = 1f
+                        )
+                    }
+                    val rightFacetColor = if (isLight) {
+                        p.borderSubtle
+                    } else {
+                        Color(
+                            red = (p.surfaceRecessed.red * 0.65f + p.purpleAccent.red * 0.35f).coerceIn(0f, 1f),
+                            green = (p.surfaceRecessed.green * 0.65f + p.purpleAccent.green * 0.35f).coerceIn(0f, 1f),
+                            blue = (p.surfaceRecessed.blue * 0.65f + p.purpleAccent.blue * 0.35f).coerceIn(0f, 1f),
+                            alpha = 1f
+                        )
+                    }
+                    val bottomFacetColor = if (isLight) {
+                        Color(
+                            red = (p.borderSubtle.red * 0.72f).coerceIn(0f, 1f),
+                            green = (p.borderSubtle.green * 0.72f).coerceIn(0f, 1f),
+                            blue = (p.borderSubtle.blue * 0.78f).coerceIn(0f, 1f),
+                            alpha = 1f
+                        )
+                    } else {
+                        Color(
+                            red = (p.surfaceRecessed.red * 0.45f).coerceIn(0f, 1f),
+                            green = (p.surfaceRecessed.green * 0.45f).coerceIn(0f, 1f),
+                            blue = (p.surfaceRecessed.blue * 0.45f).coerceIn(0f, 1f),
+                            alpha = 1f
+                        )
+                    }
 
-        val coreTop = if (isLight) {
-            p.surface
-        } else {
-            Color(
-                red = (p.surfaceHighlight.red * 0.68f + p.primaryAccent.red * 0.32f).coerceIn(0f, 1f),
-                green = (p.surfaceHighlight.green * 0.68f + p.primaryAccent.green * 0.32f).coerceIn(0f, 1f),
-                blue = (p.surfaceHighlight.blue * 0.68f + p.primaryAccent.blue * 0.32f).coerceIn(0f, 1f),
-                alpha = 1f
-            )
-        }
-        val coreBottom = if (isLight) p.surfaceHighlight else p.background
+                    val coreTop = if (isLight) {
+                        p.surface
+                    } else {
+                        Color(
+                            red = (p.surfaceHighlight.red * 0.68f + p.primaryAccent.red * 0.32f).coerceIn(0f, 1f),
+                            green = (p.surfaceHighlight.green * 0.68f + p.primaryAccent.green * 0.32f).coerceIn(0f, 1f),
+                            blue = (p.surfaceHighlight.blue * 0.68f + p.primaryAccent.blue * 0.32f).coerceIn(0f, 1f),
+                            alpha = 1f
+                        )
+                    }
+                    val coreBottom = if (isLight) p.surfaceHighlight else p.background
 
-        val innerPlatePath = Path().apply {
-            addRect(Rect(innerLeft, innerTop, innerRight, innerBottom))
-        }
-
-        clipPath(innerPlatePath) {
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(coreTop, p.surfaceElevated, coreBottom),
-                    startY = innerTop,
-                    endY = innerBottom
-                ),
-                topLeft = Offset(innerLeft, innerTop),
-                size = Size(innerW, innerH)
-            )
-
-            // Ambient lower jewel glow
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        p.primaryAccent.copy(alpha = if (isLight) 0.32f else 0.48f),
-                        Color.Transparent
-                    ),
-                    center = Offset(w * 0.5f, innerBottom),
-                    radius = innerW * 0.75f
-                ),
-                radius = innerW * 0.75f,
-                center = Offset(w * 0.5f, innerBottom)
-            )
-
-            // Medium diagonal liquid-glass / jewel refraction streak
-            if (spec.finishMode == TactileFinishMode.LIQUID_GLASS ||
-                spec.finishMode == TactileFinishMode.JEWEL_PRISM
-            ) {
-                drawRect(
-                    brush = Brush.linearGradient(
+                    val coreBrush = Brush.verticalGradient(
+                        colors = listOf(coreTop, p.surfaceElevated, coreBottom),
+                        startY = innerTop,
+                        endY = innerBottom
+                    )
+                    val lowerGlowBrush = Brush.radialGradient(
+                        colors = listOf(
+                            p.primaryAccent.copy(alpha = if (isLight) 0.30f else 0.46f),
+                            Color.Transparent
+                        ),
+                        center = Offset(w * 0.5f, innerBottom),
+                        radius = (innerW * 0.75f).coerceAtLeast(1f)
+                    )
+                    val glassStreakBrush = Brush.linearGradient(
                         colorStops = arrayOf(
-                            0.0f to Color.White.copy(alpha = 0.22f),
+                            0.0f to Color.White.copy(alpha = spec.glassRefractionAlpha * 1.15f),
                             0.32f to Color.Transparent,
-                            0.52f to p.primaryAccent.copy(alpha = 0.19f),
+                            0.52f to p.primaryAccent.copy(alpha = spec.glassRefractionAlpha),
                             0.72f to Color.Transparent,
-                            1.0f to p.purpleAccent.copy(alpha = 0.17f)
+                            1.0f to p.purpleAccent.copy(alpha = spec.prismBounceAlpha * 0.45f)
                         ),
                         start = Offset(innerLeft, innerTop),
                         end = Offset(innerRight, innerBottom)
-                    ),
-                    topLeft = Offset(innerLeft, innerTop),
-                    size = Size(innerW, innerH)
-                )
-            }
+                    )
+                    val domePath = Path().apply {
+                        moveTo(innerLeft, innerTop)
+                        lineTo(innerRight, innerTop)
+                        lineTo(innerRight, innerTop + innerH * 0.38f)
+                        quadraticTo(w * 0.5f, innerTop + innerH * 0.58f, innerLeft, innerTop + innerH * 0.44f)
+                        close()
+                    }
+                    val domeBrush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = if (isLight) 0.44f else 0.28f),
+                            Color.White.copy(alpha = 0.08f),
+                            Color.Transparent
+                        ),
+                        startY = innerTop,
+                        endY = innerTop + innerH * 0.58f
+                    )
+                    val dotR = innerW * 0.135f
+                    val dots = listOf(
+                        Triple(innerLeft + innerW * 0.32f, innerTop + innerH * 0.34f, p.primaryAccent),
+                        Triple(innerLeft + innerW * 0.68f, innerTop + innerH * 0.34f, p.positiveGreen),
+                        Triple(innerLeft + innerW * 0.32f, innerTop + innerH * 0.68f, p.negativeRed),
+                        Triple(innerLeft + innerW * 0.68f, innerTop + innerH * 0.68f, p.warningGold)
+                    )
+                    val dotShadow = if (isLight) p.textPrimary.copy(alpha = 0.20f) else Color.Black.copy(alpha = 0.54f)
 
-            // 2x2 raised 3D jewel color dots with specular glints
-            val dotR = innerW * 0.135f
-            val cx1 = innerLeft + innerW * 0.32f
-            val cx2 = innerLeft + innerW * 0.68f
-            val cy1 = innerTop + innerH * 0.34f
-            val cy2 = innerTop + innerH * 0.68f
-            val dots = listOf(
-                Triple(cx1, cy1, p.primaryAccent),
-                Triple(cx2, cy1, p.positiveGreen),
-                Triple(cx1, cy2, p.negativeRed),
-                Triple(cx2, cy2, p.warningGold)
-            )
-            dots.forEach { (cx, cy, dotColor) ->
-                drawCircle(
-                    color = Color.Black.copy(alpha = if (isLight) 0.22f else 0.55f),
-                    radius = dotR,
-                    center = Offset(cx, cy + dotR * 0.28f)
-                )
-                drawCircle(color = dotColor, radius = dotR, center = Offset(cx, cy))
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.72f),
-                    radius = dotR * 0.34f,
-                    center = Offset(cx - dotR * 0.28f, cy - dotR * 0.28f)
-                )
+                    onDrawBehind {
+                        clipPath(outerClipPath) {
+                            drawPath(path = topBevelPath, color = topFacetColor)
+                            drawPath(path = leftBevelPath, color = leftFacetColor)
+                            drawPath(path = rightBevelPath, color = rightFacetColor)
+                            drawPath(path = bottomLedgePath, color = bottomFacetColor)
+                        }
+                        clipPath(innerClipPath) {
+                            drawRect(brush = coreBrush, topLeft = Offset(innerLeft, innerTop), size = Size(innerW, innerH))
+                            drawCircle(brush = lowerGlowBrush, radius = innerW * 0.75f, center = Offset(w * 0.5f, innerBottom))
+                            if (spec.finishMode == TactileFinishMode.LIQUID_GLASS ||
+                                spec.finishMode == TactileFinishMode.JEWEL_PRISM
+                            ) {
+                                drawRect(brush = glassStreakBrush, topLeft = Offset(innerLeft, innerTop), size = Size(innerW, innerH))
+                            }
+                            dots.forEach { (cx, cy, dotColor) ->
+                                drawCircle(color = dotShadow, radius = dotR, center = Offset(cx, cy + dotR * 0.28f))
+                                drawCircle(color = dotColor, radius = dotR, center = Offset(cx, cy))
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.72f),
+                                    radius = dotR * 0.34f,
+                                    center = Offset(cx - dotR * 0.28f, cy - dotR * 0.28f)
+                                )
+                            }
+                            drawPath(path = domePath, brush = domeBrush)
+                        }
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = if (isLight) 0.80f else 0.38f),
+                            topLeft = Offset(innerLeft, innerTop),
+                            size = Size(innerW, innerH),
+                            cornerRadius = CornerRadius((cornerPx * 0.55f).coerceAtLeast(2f), (cornerPx * 0.55f).coerceAtLeast(2f)),
+                            style = Stroke(width = 1.dp.toPx())
+                        )
+                        drawRoundRect(
+                            color = if (isLight) p.borderSubtle else p.borderSubtle.copy(alpha = 0.68f),
+                            topLeft = Offset.Zero,
+                            size = Size(w, h),
+                            cornerRadius = CornerRadius(cornerPx, cornerPx),
+                            style = Stroke(width = 1.dp.toPx())
+                        )
+                    }
+                }
             }
-
-            // Medium top-half 3D gloss dome on the inner plate
-            val domePath = Path().apply {
-                moveTo(innerLeft, innerTop)
-                lineTo(innerRight, innerTop)
-                lineTo(innerRight, innerTop + innerH * 0.38f)
-                quadraticTo(w * 0.5f, innerTop + innerH * 0.58f, innerLeft, innerTop + innerH * 0.44f)
-                close()
-            }
-            drawPath(
-                path = domePath,
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = if (isLight) 0.44f else 0.28f),
-                        Color.White.copy(alpha = 0.08f),
-                        Color.Transparent
-                    ),
-                    startY = innerTop,
-                    endY = innerTop + innerH * 0.58f
-                )
-            )
-        }
-
-        // Crisp inner bevel ridge + sharp outer 90-degree square edge
-        drawRect(
-            color = Color.White.copy(alpha = if (isLight) 0.80f else 0.42f),
-            topLeft = Offset(innerLeft, innerTop),
-            size = Size(innerW, innerH),
-            style = Stroke(width = 1.dp.toPx())
-        )
-        drawRect(
-            color = if (isLight) p.borderSubtle else Color.Black.copy(alpha = 0.78f),
-            topLeft = Offset.Zero,
-            size = Size(w, h),
-            style = Stroke(width = 1.dp.toPx())
-        )
-    }
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -597,70 +544,28 @@ private fun ActiveThemeStudioHeroCard(
     totalCount: Int
 ) {
     val effectiveLight = activeTheme.effectiveIsLight(isSystemDark)
+    val spec = activeTheme.tactileSpec()
     val postureText = buildString {
-        append(if (effectiveLight) "Mode: Light" else "Mode: Dark")
-        if (activeTheme.followsSystemDarkLight) {
-            append(" (Auto OS)")
-        }
+        append(if (effectiveLight) "Light" else "Dark")
+        if (activeTheme.followsSystemDarkLight) append(" (Auto OS)")
     }
 
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .appThemeTactileSurface(shape = AppThemeFlushCardShape, theme = activeTheme)
-            .testTag("theme_studio_active_hero"),
-        shape = AppThemeFlushCardShape,
-        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        border = CardDefaults.outlinedCardBorder().copy(
-            width = AppThemeBorderWidth,
-            brush = SolidColor(
-                if (activeTheme.styleGroup == VisualThemeStyleGroup.CHROMOSTEREOPSIS) {
-                    NeonCyan
-                } else {
-                    NeonCyan.copy(alpha = 0.7f)
-                }
-            )
-        )
+    Elevated3dCard(
+        accentColor = NeonCyan,
+        theme = activeTheme,
+        modifier = Modifier.testTag("theme_studio_active_hero")
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.align(Alignment.CenterVertically)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Palette,
-                        contentDescription = null,
-                        tint = NeonCyan,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text(
-                        text = "3D AESTHETIC STUDIO ($totalCount)",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = NeonCyan,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 15.sp,
-                        softWrap = true
-                    )
-                }
-
+        Tactile3dSectionHeader(
+            title = "3D AESTHETIC STUDIO ($totalCount)",
+            subtitle = "Curated tactile 3D finishes — tap any live preview card to apply",
+            iconKind = Mintlayer3dIconKind.THEME_STUDIO_GEM,
+            accentColor = NeonCyan,
+            titleColor = NeonCyan,
+            trailing = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier
-                        .align(Alignment.CenterVertically)
                         .appTheme3dGlossPill(
                             containerColor = SurfaceElevated,
                             accentColor = NeonCyan,
@@ -668,37 +573,44 @@ private fun ActiveThemeStudioHeroCard(
                             isSelected = true,
                             theme = activeTheme
                         )
-                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                        .padding(horizontal = 9.dp, vertical = 5.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(9.dp)
+                            .size(8.dp)
                             .clip(CircleShape)
                             .background(NeonCyan)
                     )
                     Text(
-                        text = "ACTIVE: ${activeTheme.shortTag}",
+                        text = activeTheme.shortTag,
                         color = TextPrimary,
                         fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.ExtraBold,
                         fontSize = 14.sp,
                         softWrap = true
                     )
                 }
             }
+        )
 
+        Recessed3dWell(
+            containerColor = SurfaceRecessed,
+            accentColor = NeonCyan,
+            theme = activeTheme,
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Theme3dAppIconSwatch(
                     theme = activeTheme,
                     isSystemDark = isSystemDark,
-                    iconSize = 46.dp
+                    iconSize = 48.dp
                 )
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(
@@ -718,42 +630,33 @@ private fun ActiveThemeStudioHeroCard(
                     )
                 }
             }
+        }
 
-            Text(
-                text = "Tap any of the $totalCount sculpted 3D glossy enamel, liquid-glass, and chromostereopsis 3D depth themes below to apply live.",
-                color = TextSecondary,
-                fontFamily = RobotoMonoFontFamily,
-                fontSize = 14.sp,
-                lineHeight = 19.sp,
-                softWrap = true
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            HeroSpecBadge(
+                text = "Finish: ${activeTheme.styleGroup.displayLabel}",
+                textColor = NeonCyan,
+                activeTheme = activeTheme
             )
-
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                HeroSpecBadge(
-                    text = "Finish: ${activeTheme.styleGroup.displayLabel}",
-                    textColor = NeonCyan,
-                    activeTheme = activeTheme
-                )
-                HeroSpecBadge(
-                    text = postureText,
-                    textColor = TextPrimary,
-                    activeTheme = activeTheme
-                )
-                HeroSpecBadge(
-                    text = "Shape: ${activeTheme.shapeSummary}",
-                    textColor = TextPrimary,
-                    activeTheme = activeTheme
-                )
-                HeroSpecBadge(
-                    text = "Font: ${activeTheme.fontSummary}",
-                    textColor = TextPrimary,
-                    activeTheme = activeTheme
-                )
-            }
+            HeroSpecBadge(
+                text = "Mode: $postureText",
+                textColor = TextPrimary,
+                activeTheme = activeTheme
+            )
+            HeroSpecBadge(
+                text = "Ledge: ${String.format(Locale.US, "%.1fdp", spec.ledgeHeightDp.value)}",
+                textColor = TextPrimary,
+                activeTheme = activeTheme
+            )
+            HeroSpecBadge(
+                text = "Font: ${activeTheme.fontSummary}",
+                textColor = TextPrimary,
+                activeTheme = activeTheme
+            )
         }
     }
 }
@@ -773,7 +676,7 @@ private fun HeroSpecBadge(
                 isSelected = false,
                 theme = activeTheme
             )
-            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .padding(horizontal = 9.dp, vertical = 4.dp)
     ) {
         Text(
             text = text,
@@ -786,6 +689,11 @@ private fun HeroSpecBadge(
     }
 }
 
+/**
+ * Rich, tactile 3D live preview card for one of the curated Top 10 themes.
+ * Renders the theme's real 3D bevel surface, specular rim highlight, recessed balance well,
+ * and miniature accent CTA pills so users evaluate the exact 3D finish at a glance.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VisualThemeOptionCard(
@@ -796,53 +704,56 @@ private fun VisualThemeOptionCard(
 ) {
     val p = theme.palette(isSystemDark = isSystemDark)
     val g = theme.geometry()
+    val spec = theme.tactileSpec()
     val effectiveLight = theme.effectiveIsLight(isSystemDark)
-    val optionShape = RectangleShape
-    val optionChipShape = RoundedCornerShape(g.chipCorner)
+    val cardShape = RoundedCornerShape(g.cardCorner)
+    val chipShape = RoundedCornerShape(g.chipCorner)
     val headingFont = theme.primaryFontFamily()
     val bodyFont = theme.telemetryFontFamily()
-    val postureTag = if (theme.followsSystemDarkLight) {
-        "AUTO ${if (effectiveLight) "LIGHT" else "DARK"}"
-    } else if (effectiveLight) {
-        "LIGHT"
-    } else {
-        "DARK"
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressProgress = rememberTactilePressProgress(interactionSource)
+    val postureTag = when {
+        theme.followsSystemDarkLight -> "AUTO ${if (effectiveLight) "LIGHT" else "DARK"}"
+        effectiveLight -> "LIGHT"
+        else -> "DARK"
     }
-
-    val optionBorderWidth = if (theme.styleGroup == VisualThemeStyleGroup.CHROMOSTEREOPSIS) {
-        1.dp
-    } else if (isSelected) {
-        g.borderWidth + 0.8.dp
-    } else {
-        g.borderWidth
-    }
+    val isChromo = theme.styleGroup == VisualThemeStyleGroup.CHROMOSTEREOPSIS
+    val borderWidth = if (isChromo) 1.dp else if (isSelected) g.borderWidth + 0.8.dp else g.borderWidth
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .minimumInteractiveComponentSize()
-            .heightIn(min = 64.dp)
-            .appThemeTactileSurface(shape = optionShape, theme = theme)
-            .clip(optionShape)
+            .appThemeTactileSurface(
+                shape = cardShape,
+                theme = theme,
+                accentColor = if (isSelected) p.primaryAccent else Color.Unspecified
+            )
+            .clip(cardShape)
             .background(p.surface)
             .border(
-                width = optionBorderWidth,
+                width = borderWidth,
                 color = if (isSelected) p.primaryAccent else p.borderSubtle,
-                shape = optionShape
+                shape = cardShape
             )
             .semantics {
                 role = Role.RadioButton
                 selected = isSelected
             }
-            .clickable { onSelect() }
-            .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 15.dp)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onSelect
+            )
+            .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 16.dp)
             .testTag("theme_option_${theme.name}")
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // 1. Header Row: 3D Swatch, Title, Finish/Mode & Active Pill
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -852,17 +763,26 @@ private fun VisualThemeOptionCard(
                     Theme3dAppIconSwatch(
                         theme = theme,
                         isSystemDark = isSystemDark,
-                        iconSize = 42.dp
+                        iconSize = 44.dp
                     )
-
-                    Text(
-                        text = theme.displayName,
-                        color = p.textPrimary,
-                        fontFamily = headingFont,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        softWrap = true
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = theme.displayName,
+                            color = p.textPrimary,
+                            fontFamily = headingFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            softWrap = true
+                        )
+                        Text(
+                            text = "${theme.styleGroup.displayLabel} • $postureTag",
+                            color = p.textSecondary,
+                            fontFamily = bodyFont,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                            softWrap = true
+                        )
+                    }
                 }
 
                 if (isSelected) {
@@ -871,15 +791,16 @@ private fun VisualThemeOptionCard(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
                             .align(Alignment.CenterVertically)
-                            .clip(optionChipShape)
+                            .clip(chipShape)
                             .appTheme3dGlossPill(
                                 containerColor = p.primaryAccent,
                                 accentColor = p.primaryAccent,
                                 cornerRadius = g.chipCorner,
                                 isSelected = true,
-                                theme = theme
+                                theme = theme,
+                                pressProgressProvider = { pressProgress.value }
                             )
-                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
                             .testTag("theme_selected_badge_${theme.name}")
                     ) {
                         Icon(
@@ -901,19 +822,20 @@ private fun VisualThemeOptionCard(
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterVertically)
-                            .clip(optionChipShape)
+                            .clip(chipShape)
                             .appTheme3dGlossPill(
                                 containerColor = p.surfaceElevated,
                                 accentColor = p.primaryAccent,
                                 cornerRadius = g.chipCorner,
                                 isSelected = false,
-                                theme = theme
+                                theme = theme,
+                                pressProgressProvider = { pressProgress.value }
                             )
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {
                         Text(
-                            text = "${theme.styleGroup.displayLabel.uppercase()} • $postureTag",
-                            color = p.textSecondary,
+                            text = "PREVIEW",
+                            color = p.primaryAccent,
                             fontFamily = bodyFont,
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp,
@@ -923,6 +845,142 @@ private fun VisualThemeOptionCard(
                 }
             }
 
+            // 2. Live 3D Miniature UI Stage (Recessed Balance Well + Live Tactile Accent Pills)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(g.subCardCorner))
+                    .appTheme3dSunkenWell(
+                        containerColor = p.surfaceRecessed,
+                        accentColor = p.primaryAccent,
+                        cornerRadius = g.subCardCorner,
+                        theme = theme
+                    )
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = "VAULT BALANCE",
+                            color = p.textMuted,
+                            fontFamily = bodyFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            softWrap = true
+                        )
+                        Text(
+                            text = "42,850 ML",
+                            color = p.textPrimary,
+                            fontFamily = headingFont,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 18.sp,
+                            style = TextStyle(fontFeatureSettings = TABULAR_NUMERALS_FEATURE_SETTINGS),
+                            softWrap = true
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterVertically)
+                            .clip(chipShape)
+                            .appTheme3dGlossPill(
+                                containerColor = p.positiveSubdued,
+                                accentColor = p.positiveGreen,
+                                cornerRadius = g.chipCorner,
+                                isSelected = false,
+                                theme = theme
+                            )
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "+14.2% APY",
+                            color = p.positiveGreen,
+                            fontFamily = bodyFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            style = TextStyle(fontFeatureSettings = TABULAR_NUMERALS_FEATURE_SETTINGS),
+                            softWrap = true
+                        )
+                    }
+                }
+
+                // Live 3D Tactile Accent Pills demonstrating bevel, specular rim & chromatic bounce
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(chipShape)
+                            .appTheme3dGlossPill(
+                                containerColor = p.primaryAccent,
+                                accentColor = p.primaryAccent,
+                                cornerRadius = g.chipCorner,
+                                isSelected = true,
+                                theme = theme
+                            )
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "SEND",
+                            color = p.onPrimaryAccent,
+                            fontFamily = bodyFont,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.sp,
+                            softWrap = true
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(chipShape)
+                            .appTheme3dGlossPill(
+                                containerColor = p.surfaceElevated,
+                                accentColor = p.positiveGreen,
+                                cornerRadius = g.chipCorner,
+                                isSelected = false,
+                                theme = theme
+                            )
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "STAKE",
+                            color = p.positiveGreen,
+                            fontFamily = bodyFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            softWrap = true
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(chipShape)
+                            .appTheme3dGlossPill(
+                                containerColor = p.surfaceElevated,
+                                accentColor = if (isChromo) p.borderSubtle else p.warningGold,
+                                cornerRadius = g.chipCorner,
+                                isSelected = false,
+                                theme = theme
+                            )
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "SWAP",
+                            color = if (isChromo) p.textPrimary else p.warningGold,
+                            fontFamily = bodyFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            softWrap = true
+                        )
+                    }
+                }
+            }
+
+            // 3. Concise Craft Metadata (Zero Clutter)
             Text(
                 text = theme.description,
                 color = p.textSecondary,
@@ -934,72 +992,31 @@ private fun VisualThemeOptionCard(
 
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .clip(optionChipShape)
-                        .appTheme3dGlossPill(
-                            containerColor = p.surfaceElevated,
-                            accentColor = p.primaryAccent,
-                            cornerRadius = g.chipCorner,
-                            isSelected = false,
-                            theme = theme
-                        )
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = "Finish: ${theme.styleGroup.displayLabel}",
-                        color = p.primaryAccent,
-                        fontFamily = bodyFont,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
-                        softWrap = true
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(optionChipShape)
-                        .appTheme3dGlossPill(
-                            containerColor = p.surfaceElevated,
-                            accentColor = p.primaryAccent,
-                            cornerRadius = g.chipCorner,
-                            isSelected = false,
-                            theme = theme
-                        )
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = "Shape: ${theme.shapeSummary}",
-                        color = p.textPrimary,
-                        fontFamily = bodyFont,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
-                        softWrap = true
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(optionChipShape)
-                        .appTheme3dGlossPill(
-                            containerColor = p.surfaceElevated,
-                            accentColor = p.primaryAccent,
-                            cornerRadius = g.chipCorner,
-                            isSelected = false,
-                            theme = theme
-                        )
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = "Font: ${theme.fontSummary}",
-                        color = p.textPrimary,
-                        fontFamily = bodyFont,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
-                        softWrap = true
-                    )
-                }
+                Text(
+                    text = "Font: ${theme.fontSummary}",
+                    color = p.textMuted,
+                    fontFamily = bodyFont,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 14.sp,
+                    softWrap = true
+                )
+                Text(
+                    text = "•",
+                    color = p.borderSubtle,
+                    fontFamily = bodyFont,
+                    fontSize = 14.sp
+                )
+                Text(
+                    text = "Bevel ${g.cardCorner.value.toInt()}dp • Ledge ${String.format(Locale.US, "%.1fdp", spec.ledgeHeightDp.value)}",
+                    color = p.primaryAccent,
+                    fontFamily = bodyFont,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    softWrap = true
+                )
             }
         }
     }

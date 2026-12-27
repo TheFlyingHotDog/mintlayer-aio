@@ -1886,7 +1886,7 @@ enum class AppVisualTheme(
     val styleGroup: VisualThemeStyleGroup = VisualThemeStyleGroup.GLOSSY_ENAMEL,
     val followsSystemDarkLight: Boolean = false
 ) {
-    // ==================== 1 SYSTEM DYNAMIC 3D GLASS THEME ====================
+    // ==================== 1. SYSTEM DYNAMIC 3D GLASS ====================
     SYSTEM_AUTO(
         displayName = "Dynamic Icon Glass",
         shortTag = "SYSTEM",
@@ -1899,370 +1899,14 @@ enum class AppVisualTheme(
         followsSystemDarkLight = true
     ),
 
-    // ==================== 13 GLOSSY ENAMEL 3D THEMES (2 LIGHT + 11 DARK) ====================
-    PEARL_PORCELAIN_GLOSS(
-        displayName = "Pearl Porcelain Gloss",
-        shortTag = "PEARL",
-        aestheticTagline = "Daylight Pearl Enamel & Ultramarine Shine",
-        description = "Lacquered pearl-white 3D beveled slabs with a bright overhead gloss arc, raised physical bottom ledge, sunken inner wells, and ultramarine accents.",
-        shapeSummary = "11dp 3D Bevel • 9dp Enamel Ledge",
-        fontSummary = "Outfit + Plus Jakarta Sans",
-        isLight = true,
-        styleGroup = VisualThemeStyleGroup.GLOSSY_ENAMEL
-    ),
-    MINT_MILK_ENAMEL(
-        displayName = "Mint Milk Enamel",
-        shortTag = "MILK",
-        aestheticTagline = "Glazed Mint Cream & Deep Emerald Dome",
-        description = "Smooth mint-cream glazed enamel surfaces crowned with bright white specular arcs, raised 3D thickness ledges, sunken wells, and crisp emerald ink.",
-        shapeSummary = "10dp 3D Bevel • 9dp Enamel Ledge",
-        fontSummary = "Sora + Plus Jakarta Sans",
-        isLight = true,
-        styleGroup = VisualThemeStyleGroup.GLOSSY_ENAMEL
-    ),
-    MINT_ENAMEL_ICON(
-        displayName = "Mint Enamel Icon",
-        shortTag = "ICON",
-        aestheticTagline = "Lacquered Mint-Obsidian & Candy Emerald Shine",
-        description = "Sculpted dark mint-obsidian 3D beveled modules with a strong top gloss highlight, glowing Mintlayer emerald crest, and raised bottom ledge.",
-        shapeSummary = "11dp 3D Bevel • 10dp Enamel Ledge",
-        fontSummary = "Outfit + JetBrains Mono",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.GLOSSY_ENAMEL
-    ),
-    OBSIDIAN_CANDY_EMERALD(
-        displayName = "Obsidian Candy Emerald",
-        shortTag = "CANDY",
-        aestheticTagline = "Wet-Look Black Jade & Mint Candy Dome",
-        description = "Deep black-jade candy shell finish with convex 3D rounded bevel highlights, sunken inner data wells, and Space Grotesk + JetBrains Mono.",
-        shapeSummary = "10dp 3D Bevel • 10dp Candy Ledge",
-        fontSummary = "Space Grotesk + JetBrains Mono",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.GLOSSY_ENAMEL
-    ),
-    COBALT_LACQUER_DOME(
-        displayName = "Cobalt Lacquer Dome",
-        shortTag = "COBALT",
-        aestheticTagline = "Royal Cobalt Enamel & Electric Sky Arc",
-        description = "Multi-coat royal cobalt lacquer with a bright 3D rounded top bevel, luminous sky-blue rim catchlights, and bold raised bottom thickness.",
-        shapeSummary = "11dp 3D Bevel • 12dp Enamel Ledge",
-        fontSummary = "Sora + Plus Jakarta Sans",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.GLOSSY_ENAMEL
-    ),
-    CRIMSON_SUPERCAR_GLOSS(
-        displayName = "Crimson Supercar Gloss",
-        shortTag = "RACING",
-        aestheticTagline = "Showroom Scarlet Clearcoat & Rose Shine",
-        description = "Automotive wet-gloss dark crimson enamel with razor-sharp top-half specular highlights, rose-red 3D rounded bevels, and sunken data wells.",
-        shapeSummary = "10dp 3D Bevel • 10dp Clearcoat",
-        fontSummary = "Syne + IBM Plex Mono",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.GLOSSY_ENAMEL
-    ),
-    MIDNIGHT_SAPPHIRE_GEL(
-        displayName = "Midnight Sapphire Gel",
-        shortTag = "GEL",
-        aestheticTagline = "Plush Deep-Sapphire Gel & Cyan Lens Dome",
-        description = "Deep-navy gel-cast 12dp 3D beveled slabs featuring a luminous convex gloss reflection, raised physical ledges, and Chakra Petch + Sora.",
-        shapeSummary = "12dp 3D Bevel • 12dp Gel Ledge",
-        fontSummary = "Chakra Petch + Sora",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.GLOSSY_ENAMEL
-    ),
-    AMBER_RESIN_CAPSULE(
-        displayName = "Amber Resin Capsule",
-        shortTag = "RESIN",
-        aestheticTagline = "Cast Honey-Amber Resin & Molten Gold Arc",
-        description = "Warm dark-amber cast resin modules with golden 3D rounded bevel highlights, deep espresso thickness ledges, and Chakra Petch + Space Grotesk.",
-        shapeSummary = "10dp 3D Bevel • 9dp Resin Ledge",
-        fontSummary = "Chakra Petch + Space Grotesk",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.GLOSSY_ENAMEL
-    ),
-    ULTRAVIOLET_VINYL(
-        displayName = "Ultraviolet Vinyl",
-        shortTag = "VINYL",
-        aestheticTagline = "Glossy Cosmic Violet Vinyl & Orchid Shine",
-        description = "High-shine cosmic plum vinyl finish with sculpted 3D rounded bevels, bright ultraviolet top catchlights, sunken wells, and Syne + Sora.",
-        shapeSummary = "11dp 3D Bevel • 10dp Vinyl Ledge",
-        fontSummary = "Syne + Sora",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.GLOSSY_ENAMEL
-    ),
-    JADE_CERAMIC_GLOSS(
-        displayName = "Jade Ceramic Gloss",
-        shortTag = "JADE",
-        aestheticTagline = "Kiln-Glazed Malachite & Mint Gold Rim",
-        description = "Kiln-fired dark malachite ceramic glaze with glossy 3D rounded bevels, raised bottom thickness lips, and Lora + JetBrains Mono.",
-        shapeSummary = "8dp 3D Bevel • 9dp Ceramic Ledge",
-        fontSummary = "Lora + JetBrains Mono",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.GLOSSY_ENAMEL
-    ),
-    TITANIUM_GLOSS_SHELL(
-        displayName = "Titanium Gloss Shell",
-        shortTag = "TITAN",
-        aestheticTagline = "Clear-Coated Gunmetal & Ice Cyan Bevel",
-        description = "Polished clear-coat dark titanium housings with crisp 3D rounded bevel highlights, raised physical ledges, and Space Grotesk + Roboto Mono.",
-        shapeSummary = "8dp 3D Bevel • 9dp Alloy Ledge",
-        fontSummary = "Space Grotesk + Roboto Mono",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.GLOSSY_ENAMEL
-    ),
-    CHERRY_ESPRESSO_GLAZE(
-        displayName = "Cherry Espresso Glaze",
-        shortTag = "GLAZE",
-        aestheticTagline = "Dark Cherry Mocha Enamel & Copper Shine",
-        description = "Rich espresso-mahogany glazed enamel accented with burnished copper 3D rounded bevels, raised ledges, and Lora + Plus Jakarta Sans.",
-        shapeSummary = "10dp 3D Bevel • 9dp Glaze Ledge",
-        fontSummary = "Lora + Plus Jakarta Sans",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.GLOSSY_ENAMEL
-    ),
-    CYBER_LIME_ENAMEL(
-        displayName = "Cyber Lime Enamel",
-        shortTag = "VOLT",
-        aestheticTagline = "Stealth Onyx-Olive Lacquer & Volt Lime Dome",
-        description = "High-contrast dark onyx-olive enamel crowned by electric volt-lime 3D rounded bevels, strong top gloss, and Chakra Petch + IBM Plex Mono.",
-        shapeSummary = "8dp 3D Bevel • 9dp Volt Ledge",
-        fontSummary = "Chakra Petch + IBM Plex Mono",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.GLOSSY_ENAMEL
-    ),
-
-    // ==================== 13 LIQUID GLASS 3D THEMES (2 LIGHT + 11 DARK) ====================
-    DIAMOND_ICE_CRYSTAL(
-        displayName = "Diamond Ice Crystal",
-        shortTag = "ICE",
-        aestheticTagline = "Daylight Frosted Ice Glass & Glacier Blue",
-        description = "Crisp daylight ice-crystal panels with diagonal liquid-glass light refraction, 3D rounded bevel catchlights, and sunken frost wells.",
-        shapeSummary = "11dp 3D Glass • 9dp Ice Ledge",
-        fontSummary = "Plus Jakarta Sans",
-        isLight = true,
-        styleGroup = VisualThemeStyleGroup.LIQUID_GLASS
-    ),
-    CLOUD_FROSTED_ALABASTER(
-        displayName = "Cloud Frosted Alabaster",
-        shortTag = "CLOUD",
-        aestheticTagline = "Soft Sky-Frosted Glass & Deep Ocean Teal",
-        description = "Airy frosted-alabaster glass layers with diagonal luminous sheen bands, raised 3D glass thickness ledges, and Outfit + Sora clarity.",
-        shapeSummary = "10dp 3D Glass • 9dp Frost Ledge",
-        fontSummary = "Outfit + Sora",
-        isLight = true,
-        styleGroup = VisualThemeStyleGroup.LIQUID_GLASS
-    ),
-    ARCTIC_LIQUID_GLASS(
-        displayName = "Arctic Liquid Glass",
-        shortTag = "ARCTIC",
-        aestheticTagline = "Polar Midnight Glass & Borealis Cyan Streak",
-        description = "Sub-zero midnight frosted glass with strong diagonal refraction streaks, glowing cyan 3D rounded bevels, and Sora + Plus Jakarta Sans.",
-        shapeSummary = "11dp 3D Glass • 10dp Frost Ledge",
-        fontSummary = "Sora + Plus Jakarta Sans",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.LIQUID_GLASS
-    ),
-    ABYSSAL_SEA_GLASS(
-        displayName = "Abyssal Sea Glass",
-        shortTag = "ABYSS",
-        aestheticTagline = "Deep Ocean Tinted Glass & Bioluminescent Aqua",
-        description = "Tumbled deep-trench sea glass with luminous aqua refraction, sculpted 3D rounded glass bevels, sunken wells, and Outfit + JetBrains Mono.",
-        shapeSummary = "10dp 3D Glass • 10dp Sea Ledge",
-        fontSummary = "Outfit + JetBrains Mono",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.LIQUID_GLASS
-    ),
-    AURORA_BOREALIS_PANE(
-        displayName = "Aurora Borealis Pane",
-        shortTag = "AURORA",
-        aestheticTagline = "Dual-Glow Midnight Pane & Emerald-Violet Frost",
-        description = "12dp liquid-glass slabs bathed in emerald and aurora-violet 3D bevel refraction with diagonal light streaks and Sora + Plus Jakarta Sans.",
-        shapeSummary = "12dp 3D Glass • 12dp Aurora Ledge",
-        fontSummary = "Sora + Plus Jakarta Sans",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.LIQUID_GLASS
-    ),
-    SMOKED_QUARTZ_LENS(
-        displayName = "Smoked Quartz Lens",
-        shortTag = "QUARTZ",
-        aestheticTagline = "Smoked Charcoal Optical Glass & Ice Rim",
-        description = "Precision smoked-quartz optical glass with diagonal lens flare streaks, silver-blue 3D rounded bevels, and Space Grotesk + JetBrains Mono.",
-        shapeSummary = "8dp 3D Glass • 9dp Quartz Ledge",
-        fontSummary = "Space Grotesk + JetBrains Mono",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.LIQUID_GLASS
-    ),
-    NEBULA_FROSTED_VIOLET(
-        displayName = "Nebula Frosted Violet",
-        shortTag = "NEBULA",
-        aestheticTagline = "Starlight Plum Frosted Glass & Iris Glow",
-        description = "Deep-space plum frosted glass featuring diagonal prismatic light bands, raised 3D lavender-cyan bevels, and Outfit + Sora.",
-        shapeSummary = "11dp 3D Glass • 10dp Nebula Ledge",
-        fontSummary = "Outfit + Sora",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.LIQUID_GLASS
-    ),
-    GLACIAL_CYAN_DEW(
-        displayName = "Glacial Cyan Dew",
-        shortTag = "DEW",
-        aestheticTagline = "Dew-Lit Slate Glass & Cherenkov Cyan",
-        description = "Cool glacial-slate liquid glass with bright top specular arcs, diagonal frost streaks, sunken inner boxes, and Plus Jakarta Sans + Roboto Mono.",
-        shapeSummary = "10dp 3D Glass • 9dp Dew Ledge",
-        fontSummary = "Plus Jakarta Sans + Roboto Mono",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.LIQUID_GLASS
-    ),
-    FOREST_MIST_GLASS(
-        displayName = "Forest Mist Glass",
-        shortTag = "MIST",
-        aestheticTagline = "Rain-Washed Pine Glass & Mint Dew Rim",
-        description = "Botanical dark-pine frosted glass with rain-mist diagonal refraction, bright mint-emerald 3D rounded bevels, and Lora + JetBrains Mono.",
-        shapeSummary = "10dp 3D Glass • 9dp Mist Ledge",
-        fontSummary = "Lora + JetBrains Mono",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.LIQUID_GLASS
-    ),
-    BORDEAUX_WINE_CRYSTAL(
-        displayName = "Bordeaux Wine Crystal",
-        shortTag = "WINE",
-        aestheticTagline = "Decanter Burgundy Crystal & Rose-Gold Rim",
-        description = "Cut burgundy crystal glass with diagonal decanter light reflections, warm rose-champagne 3D bevels, and Lora + Plus Jakarta Sans.",
-        shapeSummary = "11dp 3D Glass • 10dp Wine Ledge",
-        fontSummary = "Lora + Plus Jakarta Sans",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.LIQUID_GLASS
-    ),
-    RAINDROP_SLATE_GLASS(
-        displayName = "Raindrop Slate Glass",
-        shortTag = "RAIN",
-        aestheticTagline = "Storm-Lit Indigo Glass & Periwinkle Streak",
-        description = "Evening rain-slate glass panels with crisp diagonal refraction highlights, raised 3D periwinkle bevels, and Space Grotesk + Sora.",
-        shapeSummary = "8dp 3D Glass • 9dp Slate Ledge",
-        fontSummary = "Space Grotesk + Sora",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.LIQUID_GLASS
-    ),
-    STARLIGHT_INDIGO_VAPOR(
-        displayName = "Starlight Indigo Vapor",
-        shortTag = "VAPOR",
-        aestheticTagline = "Midnight Indigo Vapor Glass & Celestial Gold",
-        description = "Translucent midnight-indigo glass crowned by starlight gold and cyan 3D rounded bevels, raised bottom ledges, and Syne + Plus Jakarta Sans.",
-        shapeSummary = "11dp 3D Glass • 10dp Vapor Ledge",
-        fontSummary = "Syne + Plus Jakarta Sans",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.LIQUID_GLASS
-    ),
-    HORIZON_TEAL_FROST(
-        displayName = "Horizon Teal Frost",
-        shortTag = "TEAL",
-        aestheticTagline = "Pelagic Petrol Glass & Aquamarine Refraction",
-        description = "Deep horizon-teal frosted glass with bright aquamarine diagonal refraction bands, 3D bottom thickness ledges, and Chakra Petch + Sora.",
-        shapeSummary = "10dp 3D Glass • 9dp Teal Ledge",
-        fontSummary = "Chakra Petch + Sora",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.LIQUID_GLASS
-    ),
-
-    // ==================== 7 JEWEL PRISM 3D THEMES (1 LIGHT + 6 DARK) ====================
-    ROSE_OPAL_CRYSTAL(
-        displayName = "Rose Opal Crystal",
-        shortTag = "OPAL",
-        aestheticTagline = "Blush Iridescent Opal & Berry-Sapphire Prism",
-        description = "Luminous daylight blush-opal 3D beveled slabs with dual-tone berry and sapphire prism catchlights, sunken wells, and Outfit + Plus Jakarta Sans.",
-        shapeSummary = "11dp 3D Jewel • 9dp Opal Ledge",
-        fontSummary = "Outfit + Plus Jakarta Sans",
-        isLight = true,
-        styleGroup = VisualThemeStyleGroup.JEWEL_PRISM
-    ),
-    RUBY_FACET_ICON(
-        displayName = "Ruby Facet Icon",
-        shortTag = "RUBY",
-        aestheticTagline = "Gem-Cut Deep Ruby & Coral-Gold Prism",
-        description = "Faceted dark-ruby 3D beveled modules combining strong top candy gloss with dual crimson-and-gold prism ledges and Syne + Space Grotesk.",
-        shapeSummary = "11dp 3D Jewel • 12dp Ruby Ledge",
-        fontSummary = "Syne + Space Grotesk",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.JEWEL_PRISM
-    ),
-    AMETHYST_GEODE_GLOSS(
-        displayName = "Amethyst Geode Gloss",
-        shortTag = "GEODE",
-        aestheticTagline = "Royal Amethyst Crystal & Magenta-Aqua Rim",
-        description = "Crystalline 12dp amethyst geode 3D beveled panels with dual magenta-and-turquoise chromatic ledges, sunken wells, and Chakra Petch + Sora.",
-        shapeSummary = "12dp 3D Jewel • 12dp Geode Ledge",
-        fontSummary = "Chakra Petch + Sora",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.JEWEL_PRISM
-    ),
-    TOURMALINE_LAGOON(
-        displayName = "Tourmaline Lagoon",
-        shortTag = "LAGOON",
-        aestheticTagline = "Paraiba Tourmaline Jewel & Neon Mint-Cyan",
-        description = "Vibrant Paraiba lagoon-emerald jewel finish with strong 3D top gloss, dual cyan-emerald rounded bevels, and Outfit + JetBrains Mono.",
-        shapeSummary = "11dp 3D Jewel • 10dp Lagoon Ledge",
-        fontSummary = "Outfit + JetBrains Mono",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.JEWEL_PRISM
-    ),
-    TOPAZ_SOLAR_GEM(
-        displayName = "Topaz Solar Gem",
-        shortTag = "TOPAZ",
-        aestheticTagline = "Imperial Sunset Topaz & Molten Amber Facet",
-        description = "Sculpted dark-topaz jewel modules lit by solar-gold top reflections, fiery amber-coral 3D rounded bevels, and Syne + Roboto Mono.",
-        shapeSummary = "10dp 3D Jewel • 10dp Topaz Ledge",
-        fontSummary = "Syne + Roboto Mono",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.JEWEL_PRISM
-    ),
-    TANZANITE_ION_PRISM(
-        displayName = "Tanzanite Ion Prism",
-        shortTag = "ION",
-        aestheticTagline = "Electric Blue-Violet Gem & Cyan Ion Bevel",
-        description = "High-voltage tanzanite indigo gem surfaces with dual electric-blue and violet 3D prism bevels, sunken wells, and Space Grotesk + IBM Plex Mono.",
-        shapeSummary = "11dp 3D Jewel • 12dp Ion Ledge",
-        fontSummary = "Space Grotesk + IBM Plex Mono",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.JEWEL_PRISM
-    ),
-    DRAGONFRUIT_NEON_GEM(
-        displayName = "Dragonfruit Neon Gem",
-        shortTag = "NEON",
-        aestheticTagline = "Outrun Magenta Jewel & Electric Mint Prism",
-        description = "12dp neon dragonfruit-violet 3D beveled finish pairing hot-pink top specular arcs with cyber-mint prism ledges and Chakra Petch + Space Grotesk.",
-        shapeSummary = "12dp 3D Jewel • 12dp Neon Ledge",
-        fontSummary = "Chakra Petch + Space Grotesk",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.JEWEL_PRISM
-    ),
-
-    // ==================== 6 OLED 3D CHROME & MIRROR GLASS THEMES (1 LIGHT + 5 DARK) ====================
-    SOLAR_QUARTZ_CHROME(
-        displayName = "Solar Quartz Chrome",
-        shortTag = "SOLAR",
-        aestheticTagline = "Sunlit Ivory Quartz & Cobalt-Gold Chrome Rim",
-        description = "Warm sunlit quartz glass framed by polished cobalt-and-gold 3D rounded chrome bevels, raised ledges, and Lora + Sora.",
-        shapeSummary = "8dp 3D Chrome • 8dp Quartz Ledge",
-        fontSummary = "Lora + Sora",
-        isLight = true,
-        styleGroup = VisualThemeStyleGroup.OLED_CHROME
-    ),
+    // ==================== 2–3. OLED 3D CHROME & MIRROR GLASS ====================
     OLED_MINT_CHROME(
         displayName = "OLED Mint Chrome",
         shortTag = "OLED",
         aestheticTagline = "True #000000 AMOLED Glass & 3D Mint Chrome",
-        description = "True #000000 pitch-black AMOLED mirror glass crowned by razor-bright 3D Mintlayer emerald chrome bevels, raised ledges, and JetBrains Mono.",
+        description = "Flagship pitch-black AMOLED mirror glass crowned by razor-bright 3D Mintlayer emerald chrome bevels, sculpted ledges, and JetBrains Mono precision.",
         shapeSummary = "10dp 3D Chrome • Mint OLED Ledge",
         fontSummary = "JetBrains Mono",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.OLED_CHROME
-    ),
-    OLED_INFRARED_GLASS(
-        displayName = "OLED Infrared Glass",
-        shortTag = "NVG",
-        aestheticTagline = "True #000000 Night-Ops Glass & Laser Red Rim",
-        description = "True #000000 AMOLED dark-adaptation mirror glass with 3D laser-crimson rounded bevels, sunken obsidian wells, and Roboto Mono.",
-        shapeSummary = "8dp 3D Chrome • Laser OLED Ledge",
-        fontSummary = "Roboto Mono",
         isLight = false,
         styleGroup = VisualThemeStyleGroup.OLED_CHROME
     ),
@@ -2276,28 +1920,64 @@ enum class AppVisualTheme(
         isLight = false,
         styleGroup = VisualThemeStyleGroup.OLED_CHROME
     ),
-    OLED_CYBER_SAPPHIRE(
-        displayName = "OLED Cyber Sapphire",
-        shortTag = "CYBER",
-        aestheticTagline = "True #000000 Mirror Glass & Ice-Blue Chrome",
-        description = "True #000000 pitch-black glass modules with anodized ice-sapphire 3D rounded chrome bevels, refractive keycaps, and Space Grotesk + JetBrains Mono.",
-        shapeSummary = "10dp 3D Chrome • Ice Chrome Ledge",
-        fontSummary = "Space Grotesk + JetBrains Mono",
+
+    // ==================== 4–5. LIQUID GLASS 3D (DARK & LIGHT) ====================
+    AURORA_BOREALIS_PANE(
+        displayName = "Aurora Borealis Pane",
+        shortTag = "AURORA",
+        aestheticTagline = "Dual-Glow Midnight Pane & Emerald-Violet Frost",
+        description = "12dp liquid-glass slabs bathed in emerald and aurora-violet 3D bevel refraction with diagonal light streaks and Sora + Plus Jakarta Sans.",
+        shapeSummary = "12dp 3D Glass • 12dp Aurora Ledge",
+        fontSummary = "Sora + Plus Jakarta Sans",
         isLight = false,
-        styleGroup = VisualThemeStyleGroup.OLED_CHROME
+        styleGroup = VisualThemeStyleGroup.LIQUID_GLASS
     ),
-    OLED_PLATINUM_MERCURY(
-        displayName = "OLED Platinum Mercury",
-        shortTag = "MERC",
-        aestheticTagline = "True #000000 Liquid Mercury & Silver-Mint Rim",
-        description = "True #000000 pitch-black core wrapped in liquid-mercury silver 3D rounded bevels, raised chrome ledges, and IBM Plex Mono precision.",
-        shapeSummary = "8dp 3D Chrome • Mercury Ledge",
-        fontSummary = "IBM Plex Mono",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.OLED_CHROME
+    DIAMOND_ICE_CRYSTAL(
+        displayName = "Diamond Ice Crystal",
+        shortTag = "ICE",
+        aestheticTagline = "Daylight Frosted Ice Glass & Glacier Blue",
+        description = "Crisp daylight ice-crystal panels with diagonal liquid-glass light refraction, 3D rounded bevel catchlights, and sunken frost wells.",
+        shapeSummary = "11dp 3D Glass • 9dp Ice Ledge",
+        fontSummary = "Plus Jakarta Sans",
+        isLight = true,
+        styleGroup = VisualThemeStyleGroup.LIQUID_GLASS
     ),
 
-    // ==================== 10 CHROMOSTEREOPSIS (3D OPTICAL DEPTH) THEMES ====================
+    // ==================== 6–7. GLOSSY ENAMEL 3D (DARK & LIGHT) ====================
+    COBALT_LACQUER_DOME(
+        displayName = "Cobalt Lacquer Dome",
+        shortTag = "COBALT",
+        aestheticTagline = "Royal Cobalt Enamel & Electric Sky Arc",
+        description = "Multi-coat royal cobalt lacquer with a bright 3D rounded top bevel, luminous sky-blue rim catchlights, and bold raised bottom thickness.",
+        shapeSummary = "11dp 3D Bevel • 12dp Enamel Ledge",
+        fontSummary = "Sora + Plus Jakarta Sans",
+        isLight = false,
+        styleGroup = VisualThemeStyleGroup.GLOSSY_ENAMEL
+    ),
+    MINT_MILK_ENAMEL(
+        displayName = "Mint Milk Enamel",
+        shortTag = "MILK",
+        aestheticTagline = "Glazed Mint Cream & Deep Emerald Dome",
+        description = "Smooth mint-cream glazed enamel surfaces crowned with bright white specular arcs, raised 3D thickness ledges, sunken wells, and crisp emerald ink.",
+        shapeSummary = "10dp 3D Bevel • 9dp Enamel Ledge",
+        fontSummary = "Sora + Plus Jakarta Sans",
+        isLight = true,
+        styleGroup = VisualThemeStyleGroup.GLOSSY_ENAMEL
+    ),
+
+    // ==================== 8. JEWEL PRISM 3D ====================
+    AMETHYST_GEODE_GLOSS(
+        displayName = "Amethyst Geode Gloss",
+        shortTag = "GEODE",
+        aestheticTagline = "Royal Amethyst Crystal & Magenta-Aqua Rim",
+        description = "Crystalline 12dp amethyst geode 3D beveled panels with dual magenta-and-turquoise chromatic ledges, sunken wells, and Chakra Petch + Sora.",
+        shapeSummary = "12dp 3D Jewel • 12dp Geode Ledge",
+        fontSummary = "Chakra Petch + Sora",
+        isLight = false,
+        styleGroup = VisualThemeStyleGroup.JEWEL_PRISM
+    ),
+
+    // ==================== 9–10. CHROMOSTEREOPSIS (3D OPTICAL DEPTH) ====================
     CHROMO_CLASSIC_RED_BLUE(
         displayName = "Chromo: Classic Red/Blue",
         shortTag = "CHRO-RB",
@@ -2305,16 +1985,6 @@ enum class AppVisualTheme(
         description = "Classic chromostereopsis optical 3D depth on a pure #000000 canvas: vivid crimson foreground controls float above deep royal-blue 1dp card outlines with crisp white financial text.",
         shapeSummary = "10dp Optical Slab • 1dp Depth Border",
         fontSummary = "Space Grotesk + JetBrains Mono",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.CHROMOSTEREOPSIS
-    ),
-    CHROMO_CRIMSON_ABYSS(
-        displayName = "Chromo: Crimson Abyss",
-        shortTag = "CHRO-CA",
-        aestheticTagline = "Pure #000000 Void • Pop Crimson #FF003C over Abyss Indigo #3B00FF",
-        description = "High-separation crimson foreground accents hovering over abyssal electric-indigo 1dp depth frames on a pitch-black OLED canvas with pure white balances and addresses.",
-        shapeSummary = "10dp Optical Slab • 1dp Depth Border",
-        fontSummary = "Chakra Petch + JetBrains Mono",
         isLight = false,
         styleGroup = VisualThemeStyleGroup.CHROMOSTEREOPSIS
     ),
@@ -2327,77 +1997,22 @@ enum class AppVisualTheme(
         fontSummary = "Sora + IBM Plex Mono",
         isLight = false,
         styleGroup = VisualThemeStyleGroup.CHROMOSTEREOPSIS
-    ),
-    CHROMO_NEON_CYBER(
-        displayName = "Chromo: Neon Cyber",
-        shortTag = "CHRO-NC",
-        aestheticTagline = "Pure #000000 Void • Pop Cyber Pink #FF007F over Deep Blue #0044FF",
-        description = "Electric magenta-pink foreground controls lifting cleanly off deep cobalt 1dp outlines and #050508 surfaces for zero-glare chromostereopsis depth.",
-        shapeSummary = "10dp Optical Slab • 1dp Depth Border",
-        fontSummary = "Chakra Petch + Space Grotesk",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.CHROMOSTEREOPSIS
-    ),
-    CHROMO_BLOOD_AND_ICE(
-        displayName = "Chromo: Blood & Ice",
-        shortTag = "CHRO-BI",
-        aestheticTagline = "Pure #000000 Void • Pop Scarlet #FF2A00 over Glacial Cyan #00C8FF",
-        description = "Stark thermal chromostereopsis pairing blazing scarlet foreground badges against recessed glacial-cyan 1dp outlines over a pure #000000 field.",
-        shapeSummary = "10dp Optical Slab • 1dp Depth Border",
-        fontSummary = "Outfit + JetBrains Mono",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.CHROMOSTEREOPSIS
-    ),
-    CHROMO_INFERNO_DEPTH(
-        displayName = "Chromo: Inferno Depth",
-        shortTag = "CHRO-ID",
-        aestheticTagline = "Pure #000000 Void • Pop Inferno #FF5500 over Trench Blue #142BFF",
-        description = "Molten orange foreground actions projecting forward from abyssal trench-blue 1dp outlines and #050508 dark cards with pure white data legibility.",
-        shapeSummary = "10dp Optical Slab • 1dp Depth Border",
-        fontSummary = "Syne + Roboto Mono",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.CHROMOSTEREOPSIS
-    ),
-    CHROMO_LASER_RUBY(
-        displayName = "Chromo: Laser Ruby",
-        shortTag = "CHRO-LR",
-        aestheticTagline = "Pure #000000 Void • Pop Laser Ruby #E60026 over Azure Depth #0066FF",
-        description = "Precision laser-ruby foreground controls suspended in front of recessed azure-blue 1dp card outlines on a pure #000000 optical plane.",
-        shapeSummary = "10dp Optical Slab • 1dp Depth Border",
-        fontSummary = "Space Grotesk + Roboto Mono",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.CHROMOSTEREOPSIS
-    ),
-    CHROMO_PLASMA_GOLD(
-        displayName = "Chromo: Plasma Gold",
-        shortTag = "CHRO-PG",
-        aestheticTagline = "Pure #000000 Void • Pop Plasma Gold #FFB800 over Deep Violet #5500FF",
-        description = "Luminous plasma-gold foreground buttons and active indicators floating in 3D relief over recessed deep-violet 1dp outlines and #050508 surfaces.",
-        shapeSummary = "10dp Optical Slab • 1dp Depth Border",
-        fontSummary = "Sora + JetBrains Mono",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.CHROMOSTEREOPSIS
-    ),
-    CHROMO_CORAL_TRENCH(
-        displayName = "Chromo: Coral Trench",
-        shortTag = "CHRO-CT",
-        aestheticTagline = "Pure #000000 Void • Pop Coral Red #FF3B30 over Ocean Blue #007AFF",
-        description = "Balanced coral-red foreground highlights floating above crisp ocean-blue 1dp outlines on pitch-black OLED surfaces with high-contrast white typography.",
-        shapeSummary = "10dp Optical Slab • 1dp Depth Border",
-        fontSummary = "Plus Jakarta Sans + JetBrains Mono",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.CHROMOSTEREOPSIS
-    ),
-    CHROMO_INFRARED_VOID(
-        displayName = "Chromo: Infrared Void",
-        shortTag = "CHRO-IV",
-        aestheticTagline = "Pure #000000 Void • Pop Infrared #D90429 over Void Purple #480CA8",
-        description = "Stealth infrared-crimson foreground indicators emerging from ultra-deep void-purple 1dp borders on pure #000000 black with crisp white financial text.",
-        shapeSummary = "10dp Optical Slab • 1dp Depth Border",
-        fontSummary = "IBM Plex Mono",
-        isLight = false,
-        styleGroup = VisualThemeStyleGroup.CHROMOSTEREOPSIS
-    )
+    );
+
+    companion object {
+        val DEFAULT: AppVisualTheme = OLED_MINT_CHROME
+
+        /**
+         * Safely resolves any persisted theme key. Any user whose saved preference points to a
+         * retired, renamed, or unknown theme silently falls back to the flagship default 3D theme
+         * ([OLED_MINT_CHROME]) without crashing or discarding any other saved settings.
+         */
+        fun fromSavedNameOrDefault(savedName: String?): AppVisualTheme {
+            val clean = savedName?.trim().orEmpty()
+            if (clean.isEmpty()) return DEFAULT
+            return entries.firstOrNull { it.name == clean } ?: DEFAULT
+        }
+    }
 }
 
 data class NotificationPreferences(

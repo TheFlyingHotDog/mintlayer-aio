@@ -113,7 +113,7 @@ fun buildShapesForTheme(theme: AppVisualTheme): Shapes {
 
 /**
  * Cached 3D glossy dome, dual-radial liquid glass aurora, jewel prism halo, or true #000000 AMOLED /
- * chromostereopsis backdrop tailored across all 50 visual themes.
+ * chromostereopsis backdrop tailored across the curated 10 visual themes.
  */
 fun Modifier.visualThemeAtmosphereBackdrop(theme: AppVisualTheme): Modifier = this.drawWithCache {
     val palette = theme.palette()

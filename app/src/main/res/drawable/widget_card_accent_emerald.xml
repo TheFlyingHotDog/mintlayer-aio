@@ -2,20 +2,28 @@
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item>
         <shape android:shape="rectangle">
+            <solid android:color="#03120E" />
+            <corners android:radius="14dp" />
+        </shape>
+    </item>
+    <item android:bottom="2.5dp">
+        <shape android:shape="rectangle">
             <gradient
                 android:angle="270"
                 android:endColor="#059669"
-                android:startColor="#00E676"
+                android:startColor="#37DB8C"
                 android:type="linear" />
             <corners android:radius="14dp" />
         </shape>
     </item>
-    <item android:left="4dp">
+    <item
+        android:bottom="2.5dp"
+        android:left="4dp">
         <shape android:shape="rectangle">
             <gradient
                 android:angle="270"
-                android:endColor="#0B1623"
-                android:startColor="#112434"
+                android:endColor="#0C1C29"
+                android:startColor="#132D3F"
                 android:type="linear" />
             <corners
                 android:bottomLeftRadius="10dp"
@@ -23,8 +31,27 @@
                 android:topLeftRadius="10dp"
                 android:topRightRadius="14dp" />
             <stroke
-                android:width="1dp"
-                android:color="#1F4A4C" />
+                android:width="1.15dp"
+                android:color="#2E7469" />
+        </shape>
+    </item>
+    <item
+        android:bottom="4dp"
+        android:left="5dp"
+        android:right="1dp"
+        android:top="1dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:centerColor="#0837DB8C"
+                android:endColor="#00000000"
+                android:startColor="#2237DB8C"
+                android:type="linear" />
+            <corners
+                android:bottomLeftRadius="9dp"
+                android:bottomRightRadius="13dp"
+                android:topLeftRadius="9dp"
+                android:topRightRadius="13dp" />
         </shape>
     </item>
 </layer-list>

@@ -12,6 +12,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -345,9 +346,11 @@ fun TopBarApiHeartbeatDotButton(
     )
     val statusDescription = "Network Status ${overallPostureHeadline(healthStatus)}. Tap to open Network and API Status."
 
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressProgress = rememberTactilePressProgress(interactionSource)
     val slotBackground by animateColorAsState(
-        targetValue = if (isSelected) dotColor.copy(alpha = 0.20f) else SurfaceElevated,
-        animationSpec = tween(durationMillis = 220),
+        targetValue = if (isSelected) dotColor.copy(alpha = 0.22f) else SurfaceElevated,
+        animationSpec = tween(durationMillis = 200),
         label = "topBarHeartbeatSlotBg"
     )
 
@@ -360,28 +363,24 @@ fun TopBarApiHeartbeatDotButton(
                 accentColor = dotColor,
                 cornerRadius = 11.dp,
                 isSelected = isSelected,
-                insetDp = 2.dp
+                insetDp = 2.dp,
+                pressProgressProvider = { pressProgress.value }
             )
-            .clickable { onClick() }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
             .semantics { contentDescription = statusDescription }
             .testTag("header_heartbeat_btn"),
         contentAlignment = Alignment.Center
     ) {
-        // Outer radar halo + crisp inner status dot
-        Box(
-            modifier = Modifier
-                .size(20.dp)
-                .clip(CircleShape)
-                .background(dotColor.copy(alpha = 0.24f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(dotColor)
-            )
-        }
+        Mintlayer3dIcon(
+            kind = Mintlayer3dIconKind.RADAR_EXPLORER,
+            size = 21.dp,
+            accentColor = dotColor,
+            statusDotColor = dotColor
+        )
 
         if (isSelected) {
             Box(
@@ -454,18 +453,18 @@ fun ApiHeartbeatDashboardCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
-                    verticalAlignment = Alignment.Top,
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.padding(end = 6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Speed,
-                        contentDescription = "Network and API Status",
-                        tint = statusAccent,
-                        modifier = Modifier
-                            .padding(top = 2.dp)
-                            .size(20.dp)
+                    Mintlayer3dIconBadge(
+                        kind = Mintlayer3dIconKind.NETWORK_GEAR,
+                        badgeSize = 36.dp,
+                        iconSize = 20.dp,
+                        accentColor = statusAccent,
+                        statusDotColor = statusAccent,
+                        contentDescriptionText = "Network and API Status"
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
                     Column {
                         Text(
                             text = "NETWORK & API STATUS",

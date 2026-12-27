@@ -27,12 +27,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.components.Mintlayer3dIconKind
 import com.example.ui.components.MobileBlockExplorerHost
+import com.example.ui.components.Tactile3dPill
+import com.example.ui.components.currentCardSpacing
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
@@ -41,8 +45,10 @@ import com.example.ui.theme.OnAccentWarning
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.SurfaceRecessed
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WhaleGold
+import com.example.ui.theme.appTheme3dSunkenWell
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
 
 @Composable
@@ -60,63 +66,66 @@ fun SurveillanceFeedScreen(
         }
     }
 
+    val spacing = currentCardSpacing()
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(ObsidianBackground)
+            .background(Color.Transparent)
             .testTag("surveillance_feed_screen")
     ) {
-        // Clean 2-tab inline mode bar matching MY WALLET | ADDRESS BOOK and DELEGATE & POOLS | POOL OPERATOR
+        // Tactile recessed 3D Explorer mode dock
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(SurfaceElevated)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .appTheme3dSunkenWell(
+                    containerColor = SurfaceRecessed,
+                    accentColor = NeonCyan,
+                    cornerRadius = 14.dp
+                )
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             listOf(
-                Triple(0, "BLOCK EXPLORER", "feed_explorer_mode_btn"),
-                Triple(2, "CORE RELEASES", "feed_rbb_github_mode_btn")
-            ).forEach { (idx, label, tag) ->
+                Triple(0, "BLOCK EXPLORER", "feed_explorer_mode_btn" to Mintlayer3dIconKind.RADAR_EXPLORER),
+                Triple(2, "CORE RELEASES", "feed_rbb_github_mode_btn" to Mintlayer3dIconKind.NETWORK_GEAR)
+            ).forEach { (idx, label, tagAndIcon) ->
+                val (tag, iconKind) = tagAndIcon
                 val selected = explorerMode == idx
                 val (accent, onAccent) = if (idx == 2) WhaleGold to OnAccentWarning else NeonCyan to OnAccentPrimary
-                Box(
-                    contentAlignment = Alignment.Center,
+                Tactile3dPill(
+                    label = label,
+                    selected = selected,
+                    onClick = { viewModel.setIntelHubSubTab(idx) },
+                    accentColor = accent,
+                    selectedContentColor = onAccent,
+                    unselectedContainerColor = SurfaceDark,
+                    cornerRadius = 10.dp,
+                    minHeight = 42.dp,
+                    fontSize = 12.sp,
+                    leadingIcon = iconKind,
                     modifier = Modifier
                         .weight(1f)
-                        .defaultMinSize(minHeight = 42.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (selected) accent else SurfaceDark)
-                        .border(
-                            width = 1.dp,
-                            color = if (selected) accent else BorderSubtle,
-                            shape = RoundedCornerShape(8.dp)
-                        )
-                        .clickable { viewModel.setIntelHubSubTab(idx) }
-                        .padding(horizontal = 8.dp, vertical = 8.dp)
                         .testTag(tag)
-                ) {
-                    Text(
-                        text = label,
-                        color = if (selected) onAccent else TextSecondary,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 12.sp,
-                        softWrap = true
-                    )
-                }
+                )
             }
         }
-        HorizontalDivider(thickness = 0.5.dp, color = BorderSubtle.copy(alpha = 0.7f))
 
         if (explorerMode == 2) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(SurfaceDark)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .appTheme3dSunkenWell(
+                        containerColor = SurfaceRecessed,
+                        accentColor = WhaleGold,
+                        cornerRadius = 12.dp
+                    )
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 listOf(
@@ -124,34 +133,22 @@ fun SurveillanceFeedScreen(
                     Triple(2, "PROTOCOL DELIVERABLES", "explorer_rbb_deliverables_btn")
                 ).forEach { (sec, lbl, tag) ->
                     val active = explorerRbbSection == sec
-                    Box(
-                        contentAlignment = Alignment.Center,
+                    Tactile3dPill(
+                        label = lbl,
+                        selected = active,
+                        onClick = { explorerRbbSection = sec },
+                        accentColor = WhaleGold,
+                        selectedContentColor = OnAccentWarning,
+                        unselectedContainerColor = SurfaceDark,
+                        cornerRadius = 8.dp,
+                        minHeight = 38.dp,
+                        fontSize = 11.sp,
                         modifier = Modifier
                             .weight(1f)
-                            .defaultMinSize(minHeight = 38.dp)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(if (active) WhaleGold.copy(alpha = 0.22f) else SurfaceElevated)
-                            .border(
-                                width = 1.dp,
-                                color = if (active) WhaleGold else BorderSubtle,
-                                shape = RoundedCornerShape(7.dp)
-                            )
-                            .clickable { explorerRbbSection = sec }
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
                             .testTag(tag)
-                    ) {
-                        Text(
-                            text = lbl,
-                            color = if (active) WhaleGold else TextSecondary,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = if (active) FontWeight.Black else FontWeight.Bold,
-                            fontSize = 11.sp,
-                            maxLines = Int.MAX_VALUE
-                        )
-                    }
+                    )
                 }
             }
-            HorizontalDivider(thickness = 0.5.dp, color = BorderSubtle.copy(alpha = 0.6f))
             RoadmapAndTeamScreen(
                 viewModel = viewModel,
                 selectedSection = explorerRbbSection,
@@ -164,11 +161,11 @@ fun SurveillanceFeedScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .padding(horizontal = spacing.listContentPadding, vertical = 2.dp)
                     .testTag("explorer_tab_scroll_container")
             ) {
                 MobileBlockExplorerHost(viewModel = viewModel)
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(24.dp))
             }
         }
     }

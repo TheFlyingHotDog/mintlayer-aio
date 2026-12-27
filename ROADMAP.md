@@ -22,6 +22,8 @@
 | 12 | **Activity Export (CSV) & Portfolio Summaries** | Complete | Added `ActivityCsvAndPortfolioEngine` (date-filtered portfolio inflow/outflow/fee analytics + RFC-4180 CSV generator), `FileProvider` share/save `.csv` attachment & clipboard copy, and `PortfolioSummaryAndExportDialog` wired to inline `SUMMARY` and `CSV` buttons on the **Wallet** tab. |
 | 13 | **Trade Live Price Monitor & ML PoolOps Monitoring Suite (`v1`)** | Complete | Replaced Trade tab candlestick chart with `LivePriceMonitorCard` (`ML/USD`, `BTC/USD`, `BTC ↔ ML` swap rate, quick price alerts); built full `POOLOPS_INTEROP.md` `v1` companion suite (`PoolOpsModels`, `PoolOpsVaultStore` Keystore token encryption, `PoolOpsCompanionClient` REST + SSE, QR & Wi-Fi 6-digit code pairing, Cold Decommission deep link, `WorkManager` health alerts, watchlist JSON sync, and `PoolOpsMonitorHost` in **Stake** tab). |
 | 14 | **Privacy Mode, Biometric App Lock, Home-Screen Widget & Signed Release APK** | Complete | Added 1-tap Hide Balances (`•••••`) + Biometric/PIN App Lock (`AppPrivacyAndLockStore`, `AppLockGateOverlay`), Android Home-Screen Live Pulse Widget (`MintlayerAioWidgetProvider`), modernized unit test suite (`100%` green), and signed R8-minified release APK pipeline (`0` hardcoded addresses). |
+| 15 | **Passphrase & Secret Hardening, Live Unbonding Countdowns, Core v1.5.2 & In-App Self-Updater** | Complete | Comprehensive passphrase & secret-zeroing audit fixes, real API v2 block-height unbonding/unstaking countdowns pinned cleanly below Send/Receive, Mintlayer Core v1.5.2 & ScriptHash payment safeguards, and SHA-256 + signer-pinned in-app GitHub Release self-updater (`v2.1.14`–`v2.1.21`). |
+| 16 | **3D Tactile UI Overhaul, Curated Top-10 Theme Studio, Custom 3D Launcher Icon & 3D Widgets (`v2.2.0`)** | Complete | Streamlined Theme Studio to 10 flagship 3D themes with silent migration, rebuilt surfaces/buttons/pill nav bar with physical press-down bevels & `drawWithCache` 60fps performance, crafted 22 custom 3D section icons + unique 3D orbital Mintlayer AIO adaptive/monochrome launcher icon + official `mintlayer.org` ML coin emblem, added zero-flash obsidian splash screen, and overhauled both home-screen widgets + customizer for 3D depth and high legibility. |
 
 ---
 
@@ -36,6 +38,6 @@
 
 ## Automated Verification Baseline
 - `.\gradlew.bat compileDebugKotlin --console=plain` — Passing
-- `.\gradlew.bat assembleDebug --console=plain` — Passing
-- 6 Core Unit Test Suites (`StakingDelegationLifecycleTest`, `DexHtlcBridgePhase4Test`, `BitcoinDualChainWalletTest`, `EndToEndQaVerificationTest`, `NonCustodialWalletCoreTest`, `MobileBlockExplorerPhase5Test`) — Passing
-- Live Physical Android Device: `extractNativeLibs=false`, `pageSizeCompat=0`, zero crashes / zero ART JIT `33218` warnings.
+- `.\gradlew.bat testDebugUnitTest --console=plain` — Full Robolectric & Unit Test Suite Passing
+- `.\gradlew.bat lintDebug --console=plain` & `.\gradlew.bat assembleRelease --console=plain` — Passing (R8 minified, 16 KB page-size aligned, signed v2/v3 APK)
+- Live Physical Android Device (`arm64-v8a`): `extractNativeLibs=false`, `pageSizeCompat=0`, zero crashes / zero ART JIT `33218` warnings.

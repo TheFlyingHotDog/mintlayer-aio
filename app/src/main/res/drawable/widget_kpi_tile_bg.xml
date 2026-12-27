@@ -1,9 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="rectangle">
-    <solid android:color="#091322" />
-    <corners android:radius="10dp" />
-    <stroke
-        android:width="0.75dp"
-        android:color="#1E3350" />
-</shape>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Outer inset shadow lip (crisp recessed border for daylight readability) -->
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#02060D" />
+            <corners android:radius="10dp" />
+            <stroke
+                android:width="1dp"
+                android:color="#30547E" />
+        </shape>
+    </item>
+
+    <!-- Recessed sunken well interior -->
+    <item
+        android:bottom="1dp"
+        android:left="1dp"
+        android:right="1dp"
+        android:top="1.5dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:endColor="#0A192D"
+                android:startColor="#050D1A"
+                android:type="linear" />
+            <corners android:radius="9dp" />
+        </shape>
+    </item>
+</layer-list>

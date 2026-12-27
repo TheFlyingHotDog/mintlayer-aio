@@ -111,7 +111,9 @@ import com.example.data.model.formatBech32mIdentifier
 import com.example.data.model.formatEmbeddedBech32mInText
 import com.example.ui.components.ApiHeartbeatDashboardCard
 import com.example.ui.components.BackgroundAlertDeliverySettingsCard
+import com.example.ui.components.Mintlayer3dIconKind
 import com.example.ui.components.OnChainAlertRulesPanel
+import com.example.ui.components.Tactile3dPill
 import com.example.ui.components.openValidatedAppReleaseUrl
 import com.example.worker.BackgroundAlertScheduler
 import com.example.ui.components.ExchangeBadge
@@ -141,6 +143,7 @@ import com.example.ui.theme.PurpleAccent
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.SurfaceRecessed
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
@@ -393,7 +396,7 @@ fun AlertsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(ObsidianBackground)
+            .background(Color.Transparent)
             .testTag("alerts_screen")
     ) {
         val visibleBgHistory = remember(recentBgAlertHistory, selectedTxTypeFilter, filterSavedOnly) {
@@ -401,52 +404,50 @@ fun AlertsScreen(
         }
         val historyTotalCount = filteredAlerts.size + visibleBgHistory.size
 
-        // Non-Floating Top Segmented Bar: Alerts | History | Settings
+        // Recessed 3D Segmented Mode Dock: Alerts | History | Settings
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(SurfaceElevated)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .appTheme3dSunkenWell(
+                    containerColor = SurfaceRecessed,
+                    accentColor = NeonCyan,
+                    cornerRadius = 14.dp
+                )
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             listOf(
-                Triple(AlertsHubViewMode.ALERT_RULES, "ALERTS (${customAlertRules.count { it.enabled }})", "alerts_view_mode_rules"),
-                Triple(AlertsHubViewMode.LIVE_STREAM, "HISTORY ($historyTotalCount)", "alerts_view_mode_stream"),
-                Triple(AlertsHubViewMode.PUSH_SETTINGS, "SETTINGS", "alerts_view_mode_push_rules")
-            ).forEach { (mode, label, tag) ->
+                Triple(AlertsHubViewMode.ALERT_RULES, "ALERTS (${customAlertRules.count { it.enabled }})", "alerts_view_mode_rules" to Mintlayer3dIconKind.ALERTS_BELL),
+                Triple(AlertsHubViewMode.LIVE_STREAM, "HISTORY ($historyTotalCount)", "alerts_view_mode_stream" to Mintlayer3dIconKind.RADAR_EXPLORER),
+                Triple(AlertsHubViewMode.PUSH_SETTINGS, "SETTINGS", "alerts_view_mode_push_rules" to Mintlayer3dIconKind.NETWORK_GEAR)
+            ).forEach { (mode, label, tagAndIcon) ->
+                val (tag, iconKind) = tagAndIcon
                 val isSelected = selectedViewMode == mode
                 val (accent, onAccent) = when (mode) {
                     AlertsHubViewMode.ALERT_RULES -> MintlayerGreen to OnAccentSecondary
                     AlertsHubViewMode.LIVE_STREAM -> NeonCyan to OnAccentPrimary
                     AlertsHubViewMode.PUSH_SETTINGS -> WhaleGold to OnAccentWarning
                 }
-                Box(
-                    contentAlignment = Alignment.Center,
+                Tactile3dPill(
+                    label = label,
+                    selected = isSelected,
+                    onClick = { updateSelectedViewMode(mode) },
+                    accentColor = accent,
+                    selectedContentColor = onAccent,
+                    unselectedContainerColor = SurfaceDark,
+                    cornerRadius = 10.dp,
+                    minHeight = 42.dp,
+                    fontSize = 11.5.sp,
+                    leadingIcon = iconKind,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 42.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (isSelected) accent else SurfaceDark)
-                        .border(1.dp, if (isSelected) accent else BorderSubtle, RoundedCornerShape(8.dp))
-                        .clickable { updateSelectedViewMode(mode) }
-                        .padding(horizontal = 6.dp, vertical = 8.dp)
                         .testTag(tag)
-                ) {
-                    Text(
-                        text = label,
-                        color = if (isSelected) onAccent else TextSecondary,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 11.5.sp,
-                        lineHeight = 14.sp,
-                        softWrap = true,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
-                }
+                )
             }
         }
-        HorizontalDivider(thickness = 0.5.dp, color = BorderSubtle.copy(alpha = 0.7f))
 
         val spacing = currentCardSpacing()
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -924,13 +925,20 @@ fun HeartbeatDashboardScreen(
     }
     val deviceAbi = remember { AppUpdateChecker.resolveRecommendedApkAbi() }
 
+    val spacing = currentCardSpacing()
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(ObsidianBackground)
+            .background(Color.Transparent)
             .verticalScroll(rememberScrollState())
+            .padding(
+                start = spacing.listContentPadding,
+                end = spacing.listContentPadding,
+                top = spacing.listContentPadding,
+                bottom = 28.dp
+            )
             .testTag("alerts_api_heartbeat_pane"),
-        verticalArrangement = Arrangement.spacedBy(0.dp)
+        verticalArrangement = Arrangement.spacedBy(spacing.cardVerticalGap)
     ) {
         // 1. Clean Network & API Status Dashboard
         ApiHeartbeatDashboardCard(

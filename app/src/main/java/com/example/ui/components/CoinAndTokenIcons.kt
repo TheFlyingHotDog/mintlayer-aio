@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -338,164 +339,123 @@ fun TokenTickerIconStack(
 
 @Composable
 private fun MintlayerCoinEmblem(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val r = size.minDimension / 2f
-        val center = Offset(size.width / 2f, size.height / 2f)
-
-        // Deep emerald-obsidian medallion fill
-        drawCircle(
-            brush = Brush.linearGradient(
-                colors = listOf(Color(0xFF073E34), Color(0xFF031C18)),
+    Box(
+        modifier = modifier.drawWithCache {
+            val r = size.minDimension / 2f
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val fillBrush = Brush.linearGradient(
+                colors = listOf(Color(0xFF072B22), Color(0xFF031410)),
                 start = Offset(0f, 0f),
                 end = Offset(size.width, size.height)
-            ),
-            radius = r,
-            center = center
-        )
-        // Luminous Mintlayer emerald-teal perimeter ring
-        drawCircle(
-            brush = Brush.linearGradient(
-                colors = listOf(Color(0xFF00F5A0), Color(0xFF00BFA5)),
-                start = Offset(0f, 0f),
-                end = Offset(size.width, size.height)
-            ),
-            radius = r - 0.8.dp.toPx(),
-            center = center,
-            style = Stroke(width = 1.3.dp.toPx())
-        )
-
-        // Signature Mintlayer geometric 'M' mark
-        val leftX = size.width * 0.26f
-        val rightX = size.width * 0.74f
-        val topY = size.height * 0.29f
-        val bottomY = size.height * 0.72f
-        val midX = size.width * 0.50f
-        val valleyY = size.height * 0.56f
-
-        val mPath = Path().apply {
-            moveTo(leftX, bottomY)
-            lineTo(leftX, topY)
-            lineTo(midX, valleyY)
-            lineTo(rightX, topY)
-            lineTo(rightX, bottomY)
-        }
-        drawPath(
-            path = mPath,
-            brush = Brush.verticalGradient(
-                colors = listOf(Color(0xFF5FFFD2), Color(0xFF00E676))
-            ),
-            style = Stroke(
-                width = (size.minDimension * 0.125f).coerceAtLeast(1.8f),
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round
             )
-        )
-        // Subtle Mintlayer crown node above center valley
-        drawCircle(
-            color = Color(0xFF00E5FF),
-            radius = (size.minDimension * 0.055f).coerceAtLeast(1.1f),
-            center = Offset(midX, size.height * 0.27f)
-        )
-    }
+            val ringBrush = Brush.linearGradient(
+                colors = listOf(Color(0xFF37DB8C), Color(0xFF1EB974)),
+                start = Offset(0f, 0f),
+                end = Offset(size.width, size.height)
+            )
+            val ringStroke = Stroke(width = 1.25.dp.toPx())
+            val ringR = r - 0.75.dp.toPx()
+
+            // Official Mintlayer emblem geometry from mintlayer.org (viewBox 30.1878 x 29.8286)
+            val vw = 30.1878f
+            val vh = 29.8286f
+            val emblemSpan = size.minDimension * 0.57f
+            val scale = minOf(emblemSpan / vw, emblemSpan / vh)
+            val ox = (size.width - vw * scale) / 2f
+            val oy = (size.height - vh * scale) / 2f
+            fun px(x: Float): Float = ox + x * scale
+            fun py(y: Float): Float = oy + y * scale
+
+            val officialEmblemPath = Path().apply {
+                // Far-left full vertical pillar
+                moveTo(px(0f), py(0f))
+                lineTo(px(5.76399f), py(2.42681f))
+                lineTo(px(5.76399f), py(27.4018f))
+                lineTo(px(0f), py(29.8286f))
+                close()
+
+                // Far-right full vertical pillar
+                moveTo(px(30.1878f), py(29.8286f))
+                lineTo(px(24.4238f), py(27.4018f))
+                lineTo(px(24.4238f), py(2.42681f))
+                lineTo(px(30.1878f), py(0f))
+                close()
+
+                // Inner-left lower staggered slab
+                moveTo(px(8.18848f), py(26.4021f))
+                lineTo(px(13.8824f), py(24.0041f))
+                lineTo(px(13.8824f), py(14.4048f))
+                lineTo(px(8.18848f), py(12.0068f))
+                close()
+
+                // Inner-right upper staggered slab
+                moveTo(px(21.9991f), py(3.44165f))
+                lineTo(px(16.3071f), py(5.83957f))
+                lineTo(px(16.3071f), py(15.4043f))
+                lineTo(px(21.9991f), py(17.8022f))
+                close()
+            }
+            val officialMintBrush = Brush.verticalGradient(
+                colors = listOf(Color(0xFF47E69A), Color(0xFF37DB8C), Color(0xFF28C67A)),
+                startY = oy,
+                endY = oy + vh * scale
+            )
+
+            onDrawBehind {
+                drawCircle(brush = fillBrush, radius = r, center = center)
+                drawCircle(brush = ringBrush, radius = ringR, center = center, style = ringStroke)
+                drawPath(path = officialEmblemPath, brush = officialMintBrush)
+            }
+        }
+    )
 }
 
 @Composable
 private fun UsdtTetherEmblem(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val r = size.minDimension / 2f
-        val center = Offset(size.width / 2f, size.height / 2f)
-
-        drawCircle(
-            brush = Brush.linearGradient(
+    Box(
+        modifier = modifier.drawWithCache {
+            val r = size.minDimension / 2f
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val fillBrush = Brush.linearGradient(
                 colors = listOf(Color(0xFF33B88E), Color(0xFF1D8463)),
                 start = Offset(0f, 0f),
                 end = Offset(size.width, size.height)
-            ),
-            radius = r,
-            center = center
-        )
-        drawCircle(
-            color = Color(0xFF66ECC1).copy(alpha = 0.78f),
-            radius = r - 0.7.dp.toPx(),
-            center = center,
-            style = Stroke(width = 1.1.dp.toPx())
-        )
+            )
+            val ringR = r - 0.7.dp.toPx()
+            val ringStroke = Stroke(width = 1.1.dp.toPx())
+            val strokeW = (size.minDimension * 0.115f).coerceAtLeast(1.6f)
+            val cx = size.width * 0.5f
+            val topBarY = size.height * 0.30f
+            val ovalStroke = Stroke(width = (strokeW * 0.68f).coerceAtLeast(1.2f))
 
-        val strokeW = (size.minDimension * 0.115f).coerceAtLeast(1.6f)
-        val cx = size.width * 0.5f
-        val topBarY = size.height * 0.30f
-
-        // Top horizontal bar of ₮
-        drawLine(
-            color = Color.White,
-            start = Offset(size.width * 0.27f, topBarY),
-            end = Offset(size.width * 0.73f, topBarY),
-            strokeWidth = strokeW,
-            cap = StrokeCap.Round
-        )
-        // Vertical stem of ₮
-        drawLine(
-            color = Color.White,
-            start = Offset(cx, topBarY),
-            end = Offset(cx, size.height * 0.75f),
-            strokeWidth = strokeW,
-            cap = StrokeCap.Round
-        )
-        // Signature Tether orbital ellipse
-        drawOval(
-            color = Color.White,
-            topLeft = Offset(size.width * 0.24f, size.height * 0.42f),
-            size = Size(size.width * 0.52f, size.height * 0.16f),
-            style = Stroke(width = (strokeW * 0.68f).coerceAtLeast(1.2f))
-        )
-    }
+            onDrawBehind {
+                drawCircle(brush = fillBrush, radius = r, center = center)
+                drawCircle(color = Color(0xFF66ECC1).copy(alpha = 0.78f), radius = ringR, center = center, style = ringStroke)
+                drawLine(color = Color.White, start = Offset(size.width * 0.27f, topBarY), end = Offset(size.width * 0.73f, topBarY), strokeWidth = strokeW, cap = StrokeCap.Round)
+                drawLine(color = Color.White, start = Offset(cx, topBarY), end = Offset(cx, size.height * 0.75f), strokeWidth = strokeW, cap = StrokeCap.Round)
+                drawOval(color = Color.White, topLeft = Offset(size.width * 0.24f, size.height * 0.42f), size = Size(size.width * 0.52f, size.height * 0.16f), style = ovalStroke)
+            }
+        }
+    )
 }
 
 @Composable
 private fun BitcoinEmblem(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val r = size.minDimension / 2f
-        val center = Offset(size.width / 2f, size.height / 2f)
-
-        drawCircle(
-            brush = Brush.linearGradient(
+    Box(
+        modifier = modifier.drawWithCache {
+            val r = size.minDimension / 2f
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val fillBrush = Brush.linearGradient(
                 colors = listOf(Color(0xFFFFA834), Color(0xFFE07606)),
                 start = Offset(0f, 0f),
                 end = Offset(size.width, size.height)
-            ),
-            radius = r,
-            center = center
-        )
-        drawCircle(
-            color = Color(0xFFFFCE85).copy(alpha = 0.8f),
-            radius = r - 0.7.dp.toPx(),
-            center = center,
-            style = Stroke(width = 1.1.dp.toPx())
-        )
-
-        rotate(degrees = 10f, pivot = center) {
+            )
+            val ringR = r - 0.7.dp.toPx()
+            val ringStroke = Stroke(width = 1.1.dp.toPx())
             val strokeW = (size.minDimension * 0.095f).coerceAtLeast(1.4f)
             val leftStemX = size.width * 0.39f
             val tick1X = size.width * 0.44f
             val tick2X = size.width * 0.54f
-
-            // Twin vertical BTC currency bars
-            drawLine(
-                color = Color.White,
-                start = Offset(tick1X, size.height * 0.20f),
-                end = Offset(tick1X, size.height * 0.80f),
-                strokeWidth = strokeW * 0.78f,
-                cap = StrokeCap.Round
-            )
-            drawLine(
-                color = Color.White,
-                start = Offset(tick2X, size.height * 0.20f),
-                end = Offset(tick2X, size.height * 0.80f),
-                strokeWidth = strokeW * 0.78f,
-                cap = StrokeCap.Round
-            )
-
-            // 'B' spine + dual lobes
             val bPath = Path().apply {
                 moveTo(leftStemX, size.height * 0.28f)
                 lineTo(leftStemX, size.height * 0.72f)
@@ -516,56 +476,60 @@ private fun BitcoinEmblem(modifier: Modifier = Modifier) {
                 )
                 lineTo(size.width * 0.35f, size.height * 0.72f)
             }
-            drawPath(
-                path = bPath,
-                color = Color.White,
-                style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
-            )
+            val bStroke = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+            onDrawBehind {
+                drawCircle(brush = fillBrush, radius = r, center = center)
+                drawCircle(color = Color(0xFFFFCE85).copy(alpha = 0.8f), radius = ringR, center = center, style = ringStroke)
+                rotate(degrees = 10f, pivot = center) {
+                    drawLine(color = Color.White, start = Offset(tick1X, size.height * 0.20f), end = Offset(tick1X, size.height * 0.80f), strokeWidth = strokeW * 0.78f, cap = StrokeCap.Round)
+                    drawLine(color = Color.White, start = Offset(tick2X, size.height * 0.20f), end = Offset(tick2X, size.height * 0.80f), strokeWidth = strokeW * 0.78f, cap = StrokeCap.Round)
+                    drawPath(path = bPath, color = Color.White, style = bStroke)
+                }
+            }
         }
-    }
+    )
 }
 
 @Composable
 private fun HashlockContractEmblem(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val r = size.minDimension / 2f
-        val center = Offset(size.width / 2f, size.height / 2f)
-
-        drawCircle(
-            brush = Brush.linearGradient(
+    val accentColor = PurpleAccent
+    Box(
+        modifier = modifier.drawWithCache {
+            val r = size.minDimension / 2f
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val fillBrush = Brush.linearGradient(
                 colors = listOf(Color(0xFF28183E), Color(0xFF12091E)),
                 start = Offset(0f, 0f),
                 end = Offset(size.width, size.height)
-            ),
-            radius = r,
-            center = center
-        )
-        drawCircle(
-            color = PurpleAccent,
-            radius = r - 0.7.dp.toPx(),
-            center = center,
-            style = Stroke(width = 1.2.dp.toPx())
-        )
+            )
+            val ringR = r - 0.7.dp.toPx()
+            val ringStroke = Stroke(width = 1.2.dp.toPx())
+            val strokeW = (size.minDimension * 0.10f).coerceAtLeast(1.4f)
+            val shackleStroke = Stroke(width = strokeW, cap = StrokeCap.Round)
+            val cornerR = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx(), 2.dp.toPx())
 
-        val strokeW = (size.minDimension * 0.10f).coerceAtLeast(1.4f)
-        // Shackle arc
-        drawArc(
-            color = PurpleAccent,
-            startAngle = 180f,
-            sweepAngle = 180f,
-            useCenter = false,
-            topLeft = Offset(size.width * 0.34f, size.height * 0.25f),
-            size = Size(size.width * 0.32f, size.height * 0.30f),
-            style = Stroke(width = strokeW, cap = StrokeCap.Round)
-        )
-        // Lock body
-        drawRoundRect(
-            color = PurpleAccent,
-            topLeft = Offset(size.width * 0.29f, size.height * 0.44f),
-            size = Size(size.width * 0.42f, size.height * 0.31f),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx(), 2.dp.toPx())
-        )
-    }
+            onDrawBehind {
+                drawCircle(brush = fillBrush, radius = r, center = center)
+                drawCircle(color = accentColor, radius = ringR, center = center, style = ringStroke)
+                drawArc(
+                    color = accentColor,
+                    startAngle = 180f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = Offset(size.width * 0.34f, size.height * 0.25f),
+                    size = Size(size.width * 0.32f, size.height * 0.30f),
+                    style = shackleStroke
+                )
+                drawRoundRect(
+                    color = accentColor,
+                    topLeft = Offset(size.width * 0.29f, size.height * 0.44f),
+                    size = Size(size.width * 0.42f, size.height * 0.31f),
+                    cornerRadius = cornerR
+                )
+            }
+        }
+    )
 }
 
 @Composable

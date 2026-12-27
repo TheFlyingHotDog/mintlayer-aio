@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.OnChainAlertCategory
 import com.example.data.local.OnChainAlertRule
+import com.example.ui.theme.AppThemeCardShape
 import com.example.ui.theme.AppThemeFlushCardShape
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
@@ -105,49 +106,34 @@ fun OnChainAlertRulesPanel(
         modifier = modifier
             .fillMaxSize()
             .testTag("onchain_alert_rules_panel"),
-        contentPadding = PaddingValues(10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        contentPadding = PaddingValues(
+            start = spacing.listContentPadding,
+            end = spacing.listContentPadding,
+            top = 2.dp,
+            bottom = 28.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(spacing.cardVerticalGap)
     ) {
         item(key = "alert_rules_header") {
             Surface(
                 color = SurfaceDark,
-                shape = AppThemeFlushCardShape,
-                border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f)),
+                shape = AppThemeCardShape,
+                border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.48f)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+                    .appThemeTactileSurface(shape = AppThemeCardShape, accentColor = NeonCyan)
             ) {
                 Column(
                     modifier = Modifier.padding(spacing.cardInternalPadding),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(spacing.sectionSpacing)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.NotificationsActive,
-                            contentDescription = null,
-                            tint = WhaleGold,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "WHAT TO NOTIFY ME ABOUT",
-                                color = TextPrimary,
-                                fontFamily = RobotoMonoFontFamily,
-                                fontWeight = FontWeight.Black,
-                                fontSize = 15.sp,
-                                softWrap = true
-                            )
-                            Text(
-                                text = "$enabledCount of ${rules.size} active • Flip switches on/off, or tap Custom Alert for a specific address or pool",
-                                color = TextSecondary,
-                                fontSize = 13.sp,
-                                softWrap = true
-                            )
-                        }
-                    }
+                    Tactile3dSectionHeader(
+                        title = "WHAT TO NOTIFY ME ABOUT",
+                        subtitle = "$enabledCount of ${rules.size} active • Toggle rules or add a custom address/pool alert",
+                        iconKind = Mintlayer3dIconKind.ALERTS_BELL,
+                        accentColor = WhaleGold,
+                        statusDotColor = if (enabledCount > 0 && hasOsPermission && phoneNotificationsEnabled) MintlayerGreen else WhaleGold
+                    )
 
                     if (!hasOsPermission || !phoneNotificationsEnabled) {
                         Surface(

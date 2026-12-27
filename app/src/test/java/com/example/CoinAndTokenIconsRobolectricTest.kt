@@ -1,5 +1,6 @@
 package com.example
 
+import android.graphics.drawable.AdaptiveIconDrawable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -9,6 +10,8 @@ import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.data.remote.MintlayerApiV2Client
 import com.example.ui.components.CoinOrTokenIcon
 import com.example.ui.components.TokenTickerIconStack
@@ -22,10 +25,13 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -231,5 +237,53 @@ class CoinAndTokenIconsRobolectricTest {
             .assertContentDescriptionEquals("OHFORF token icon")
         composeTestRule.onNodeWithTag("icon_mls01_stack", useUnmergedTree = true)
             .assertIsDisplayed()
+    }
+
+    @Test
+    fun `adaptive launcher icon layers and official Mintlayer coin emblem resolve cleanly`() {
+        val context = RuntimeEnvironment.getApplication()
+
+        val launcher = ContextCompat.getDrawable(context, R.mipmap.ic_launcher)
+        val launcherRound = ContextCompat.getDrawable(context, R.mipmap.ic_launcher_round)
+        val fgBitmap = ContextCompat.getDrawable(context, R.drawable.ic_mintlayer_aio_fg)
+        val widgetBadge = ContextCompat.getDrawable(context, R.drawable.ic_mintlayer_aio_badge)
+        val officialCoinVector = ContextCompat.getDrawable(context, R.drawable.ic_mintlayer_coin_official)
+        val widgetBg = ContextCompat.getDrawable(context, R.drawable.widget_mintlayer_bg)
+        val monoVector = ContextCompat.getDrawable(context, R.drawable.ic_launcher_monochrome)
+
+        assertTrue("ic_launcher should resolve as AdaptiveIconDrawable on API 36", launcher is AdaptiveIconDrawable)
+        assertTrue("ic_launcher_round should resolve as AdaptiveIconDrawable on API 36", launcherRound is AdaptiveIconDrawable)
+        val adaptive = launcher as AdaptiveIconDrawable
+        assertNotNull("Adaptive background drawable must be non-null", adaptive.background)
+        assertNotNull("Adaptive foreground drawable must be non-null", adaptive.foreground)
+        assertNotNull("Adaptive monochrome drawable must be non-null", adaptive.monochrome)
+        assertNotNull("ic_mintlayer_aio_fg must load", fgBitmap)
+        assertTrue("ic_mintlayer_aio_fg intrinsic width must be > 0", (fgBitmap?.intrinsicWidth ?: 0) > 0)
+        assertNotNull("ic_mintlayer_aio_badge must load", widgetBadge)
+        assertTrue("ic_mintlayer_aio_badge intrinsic width must be > 0", (widgetBadge?.intrinsicWidth ?: 0) > 0)
+        assertNotNull("ic_mintlayer_coin_official must load", officialCoinVector)
+        assertNotNull("widget_mintlayer_bg must load", widgetBg)
+        assertNotNull("ic_launcher_monochrome vector must load", monoVector)
+        assertTrue("ic_launcher_monochrome intrinsic width must be > 0", (monoVector?.intrinsicWidth ?: 0) > 0)
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column {
+                    CoinOrTokenIcon(symbol = "ML", size = 16.dp, testTag = "ml_official_16")
+                    CoinOrTokenIcon(symbol = "ML", size = 24.dp, testTag = "ml_official_24")
+                    CoinOrTokenIcon(symbol = "MINTLAYER", size = 32.dp, testTag = "ml_official_32")
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("ml_official_16", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertContentDescriptionEquals("ML coin icon")
+        composeTestRule.onNodeWithTag("ml_official_24", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertContentDescriptionEquals("ML coin icon")
+        composeTestRule.onNodeWithTag("ml_official_32", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertContentDescriptionEquals("ML coin icon")
     }
 }

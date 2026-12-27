@@ -66,20 +66,27 @@ import com.example.data.model.PoolSortOption
 import com.example.data.model.StakingPoolLeaderboardEntry
 import com.example.data.model.filterAndSortPools
 import com.example.data.model.formatBech32mIdentifier
+import com.example.ui.theme.AppThemeCardShape
+import com.example.ui.theme.AppThemeFlushCardShape
+import com.example.ui.theme.AppThemeSubCardCornerRadius
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
+import com.example.ui.theme.OnAccentPrimary
+import com.example.ui.theme.OnAccentSecondary
+import com.example.ui.theme.OnAccentWarning
 import com.example.ui.theme.PurpleAccent
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.SurfaceRecessed
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.AppThemeFlushCardShape
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WhaleGold
+import com.example.ui.theme.appTheme3dSunkenWell
 import com.example.ui.theme.appThemeTactileSurface
 import java.util.Locale
 import kotlin.math.abs
@@ -204,66 +211,33 @@ fun StakingPoolStatusExplorerCard(
 
     Surface(
         color = SurfaceDark,
-        shape = AppThemeFlushCardShape,
+        shape = AppThemeCardShape,
         border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
         modifier = modifier
             .fillMaxWidth()
-            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+            .appThemeTactileSurface(shape = AppThemeCardShape, accentColor = NeonCyan)
             .testTag("staking_pool_status_explorer_card")
     ) {
         Column(
             modifier = Modifier.padding(spacing.cardInternalPadding),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(spacing.sectionSpacing)
         ) {
             // Header + Live Sync Action
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(end = 6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Verified,
-                        contentDescription = null,
-                        tint = NeonCyan,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Column {
-                        Text(
-                            text = "STAKING POOLS",
-                            color = TextPrimary,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Black,
-                            fontSize = 15.sp,
-                            softWrap = true
-                        )
-                        Text(
-                            text = "Live staking pools, estimated APY, margin, operator pledge, and pool health",
-                            color = TextSecondary,
-                            fontSize = 14.sp,
-                            softWrap = true
-                        )
-                    }
-                }
-
-                onRefreshPools?.let { refresh ->
-                    Surface(
-                        color = SurfaceElevated,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f)),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clickable { refresh() }
-                            .testTag("refresh_staking_pools_btn")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            Tactile3dSectionHeader(
+                title = "STAKING POOLS",
+                subtitle = "Live APY, margin, operator pledge & pool health",
+                iconKind = Mintlayer3dIconKind.STAKING_POOLS,
+                accentColor = NeonCyan,
+                trailing = onRefreshPools?.let { refresh ->
+                    {
+                        Tactile3dOutlinedButton(
+                            onClick = refresh,
+                            accentColor = NeonCyan,
+                            minHeight = 44.dp,
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("refresh_staking_pools_btn")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Refresh,
@@ -276,48 +250,48 @@ fun StakingPoolStatusExplorerCard(
                                 color = NeonCyan,
                                 fontFamily = RobotoMonoFontFamily,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
+                                fontSize = 13.sp
                             )
                         }
                     }
                 }
-            }
+            )
 
-            // KPI Summary Strip
+            // Recessed KPI Summary Strip
             FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(SurfaceElevated)
-                    .padding(9.dp),
+                    .clip(RoundedCornerShape(AppThemeSubCardCornerRadius))
+                    .appTheme3dSunkenWell(
+                        containerColor = SurfaceRecessed,
+                        accentColor = NeonCyan,
+                        cornerRadius = AppThemeSubCardCornerRadius
+                    )
+                    .padding(11.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
+                TabularKpiText(
                     text = "Active: $activeCount Pools",
                     color = MintlayerGreen,
-                    fontFamily = RobotoMonoFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
+                    fontSize = 13.5.sp
                 )
-                Text(
+                TabularKpiText(
                     text = "Decommissioned: $decommCount",
                     color = if (decommCount > 0) FieryRed else TextSecondary,
-                    fontFamily = RobotoMonoFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
+                    fontSize = 13.5.sp
                 )
-                Text(
+                TabularKpiText(
                     text = "Pool Stake: ${formatPoolMlShort(totalActivePoolStakeMl)} ML (≈ $${formatPoolMlShort(totalActivePoolStakeMl * spotPriceUsd)})",
                     color = NeonCyan,
-                    fontFamily = RobotoMonoFontFamily,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
-                    softWrap = true
+                    fontSize = 13.5.sp
                 )
             }
 
-            // Search Bar
+            // Recessed Search Bar
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
@@ -359,16 +333,16 @@ fun StakingPoolStatusExplorerCard(
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = NeonCyan,
                     unfocusedBorderColor = BorderSubtle,
-                    focusedContainerColor = ObsidianBackground,
-                    unfocusedContainerColor = ObsidianBackground
+                    focusedContainerColor = SurfaceRecessed,
+                    unfocusedContainerColor = SurfaceRecessed
                 ),
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(AppThemeSubCardCornerRadius),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("pool_status_search_input")
             )
 
-            // Status Filter Chips
+            // Tactile 3D Status Filter Chips
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -378,41 +352,30 @@ fun StakingPoolStatusExplorerCard(
             ) {
                 PoolFilterStatus.entries.forEach { filter ->
                     val selected = statusFilter == filter
-                    val chipAccent = when (filter) {
-                        PoolFilterStatus.DECOMMISSIONED -> FieryRed
-                        PoolFilterStatus.NEAR_SATURATION -> WhaleGold
-                        PoolFilterStatus.OPTIMAL_YIELD -> MintlayerGreen
-                        else -> NeonCyan
+                    val (chipAccent, chipOnAccent) = when (filter) {
+                        PoolFilterStatus.DECOMMISSIONED -> FieryRed to TextPrimary
+                        PoolFilterStatus.NEAR_SATURATION -> WhaleGold to OnAccentWarning
+                        PoolFilterStatus.OPTIMAL_YIELD -> MintlayerGreen to OnAccentSecondary
+                        else -> NeonCyan to OnAccentPrimary
                     }
-                    Surface(
-                        color = if (selected) chipAccent.copy(alpha = 0.2f) else SurfaceElevated,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, if (selected) chipAccent else BorderSubtle),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clickable {
-                                activePresetName = null
-                                statusFilter = filter
-                                if (filter == PoolFilterStatus.DECOMMISSIONED) {
-                                    hideDecommissioned = false
-                                }
+                    Tactile3dPill(
+                        label = filter.shortLabel,
+                        selected = selected,
+                        onClick = {
+                            activePresetName = null
+                            statusFilter = filter
+                            if (filter == PoolFilterStatus.DECOMMISSIONED) {
+                                hideDecommissioned = false
                             }
-                            .testTag("pool_filter_chip_${filter.name}")
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Text(
-                                text = filter.shortLabel,
-                                color = if (selected) chipAccent else TextSecondary,
-                                fontFamily = RobotoMonoFontFamily,
-                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                fontSize = 14.sp,
-                                softWrap = true
-                            )
-                        }
-                    }
+                        },
+                        accentColor = chipAccent,
+                        selectedContentColor = chipOnAccent,
+                        unselectedContainerColor = SurfaceElevated,
+                        cornerRadius = 9.dp,
+                        minHeight = 48.dp,
+                        fontSize = 14.sp,
+                        modifier = Modifier.testTag("pool_filter_chip_${filter.name}")
+                    )
                 }
             }
 

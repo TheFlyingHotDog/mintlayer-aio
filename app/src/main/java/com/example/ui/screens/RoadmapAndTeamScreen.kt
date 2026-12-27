@@ -229,9 +229,14 @@ fun RoadmapAndTeamScreen(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .background(ObsidianBackground)
+            .background(Color.Transparent)
             .testTag("roadmap_and_team_screen"),
-        contentPadding = PaddingValues(horizontal = spacing.listContentPadding, vertical = spacing.listContentPadding),
+        contentPadding = PaddingValues(
+            start = spacing.listContentPadding,
+            end = spacing.listContentPadding,
+            top = 4.dp,
+            bottom = 28.dp
+        ),
         verticalArrangement = Arrangement.spacedBy(spacing.cardVerticalGap)
     ) {
         if (selectedSection == 0) {

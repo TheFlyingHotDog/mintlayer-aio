@@ -27,18 +27,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.automirrored.filled.MenuBook
-import androidx.compose.material.icons.filled.AccountBalanceWallet
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Savings
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -52,9 +42,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -65,7 +53,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
@@ -73,23 +60,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.components.Mintlayer3dIcon
+import com.example.ui.components.Mintlayer3dIconBadge
+import com.example.ui.components.Mintlayer3dIconKind
 import com.example.ui.components.currentCardSpacing
+import com.example.ui.theme.AppThemeCardShape
 import com.example.ui.theme.AppThemeFlushCardShape
 import com.example.ui.theme.BorderSubtle
-import com.example.ui.theme.FieryRed
-import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.OnAccentPrimary
-import com.example.ui.theme.OnAccentSecondary
-import com.example.ui.theme.PurpleAccent
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
-import com.example.ui.theme.WhaleGold
 import com.example.ui.theme.appThemeTactileSurface
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
 import kotlinx.coroutines.launch
@@ -431,146 +417,6 @@ private val USER_GUIDE_ENTRIES: List<GuideEntry> = listOf(
     )
 )
 
-private enum class GuideScreenMode(val label: String) {
-    GUIDE("GUIDE"),
-    ROADMAP("APP PLAN")
-}
-
-private enum class AppRoadmapStatus(val badge: String, val colorHex: Long) {
-    SHIPPED("AVAILABLE NOW", 0xFF00E676),
-    IN_PROGRESS("IN PROGRESS", 0xFF00E5FF),
-    PLANNED("UPCOMING", 0xFFFFD54F)
-}
-
-private data class AppRoadmapItem(
-    val id: String,
-    val title: String,
-    val summary: String,
-    val highlights: List<String>,
-    val status: AppRoadmapStatus,
-    val targetNavIndex: Int? = null,
-    val targetSubTabIndex: Int? = null,
-    val actionLabel: String? = null
-)
-
-private val APP_ROADMAP_ITEMS: List<AppRoadmapItem> = listOf(
-    AppRoadmapItem(
-        id = "rm_dual_wallet",
-        title = "Self-Custody Mintlayer & Bitcoin Wallet",
-        summary = "Manage Mintlayer (ML & tokens) and Bitcoin (BTC) from a single recovery phrase protected by device keystore encryption and biometric unlock.",
-        highlights = listOf(
-            "Single 12/24-word recovery phrase restores mtc1..., bc1q... (default), and 3... accounts",
-            "Send and receive with QR codes, fee presets, and pre-sign confirmation summaries",
-            "Unified Activity feed with live Pending → Confirmed tracking and full transaction details"
-        ),
-        status = AppRoadmapStatus.SHIPPED,
-        targetNavIndex = 0,
-        actionLabel = "OPEN WALLET"
-    ),
-    AppRoadmapItem(
-        id = "rm_staking",
-        title = "Staking Pool Browser & Delegation Lifecycle",
-        summary = "Browse active Mintlayer staking pools, compare rewards and fees, and manage your delegations end to end from the Stake tab.",
-        highlights = listOf(
-            "Compare pool APY, margin, operator pledge, cost per block, and pool health",
-            "Create delegations (mdelg1), add stake, and track estimated daily/monthly rewards",
-            "Clear 7,200-block (~10-day) withdrawal lock period warnings and live unlock countdowns"
-        ),
-        status = AppRoadmapStatus.SHIPPED,
-        targetNavIndex = 2,
-        targetSubTabIndex = 1,
-        actionLabel = "OPEN POOLOPS"
-    ),
-    AppRoadmapItem(
-        id = "rm_trade_swap_bridge",
-        title = "On-Chain Limit Orders, Cross-Chain Swaps & EVM Bridge",
-        summary = "Trade directly on-chain without centralized exchange custody, swap BTC ↔ ML directly, and move supported tokens across networks.",
-        highlights = listOf(
-            "Create, fill, and close native on-chain limit orders (mordr1) with clear spendable vs. order-locked balances",
-            "Direct BTC ↔ ML time-locked swaps with built-in refund-window safety checks",
-            "Mintlayer ↔ EVM token bridge with live fee checks and step-by-step settlement tracking"
-        ),
-        status = AppRoadmapStatus.SHIPPED,
-        targetNavIndex = 1,
-        actionLabel = "OPEN TRADE"
-    ),
-    AppRoadmapItem(
-        id = "rm_explorer_alerts",
-        title = "Built-In Block Explorer, Alerts & 4-Tab Experience",
-        summary = "Inspect live blocks, mempool activity, and any Mintlayer identifier inside the app, paired with customizable on-chain alerts.",
-        highlights = listOf(
-            "Universal search for blocks, transactions, mtc1, mpool1, mdelg1, mmltk1, and mordr1 IDs with paste and QR scan",
-            "Customizable alerts for transfers, staking rewards, lock completions, orders, swaps, and watched addresses",
-            "Clean 4-tab layout (Wallet, Trade, Stake, Explorer) with modern Android compatibility"
-        ),
-        status = AppRoadmapStatus.SHIPPED,
-        targetNavIndex = 3,
-        actionLabel = "OPEN EXPLORER"
-    ),
-    AppRoadmapItem(
-        id = "rm_bg_alerts",
-        title = "Background Alert Sync & Category Controls",
-        summary = "Scheduled background checks so your custom transfer, staking, and order alerts arrive reliably even when the app is closed.",
-        highlights = listOf(
-            "Battery-friendly WorkManager background checks (15 / 30 / 60 min) plus instant Run Check Now",
-            "Per-category Sound and Vibration toggles across Wallet, Staking, Trade, and Network alerts"
-        ),
-        status = AppRoadmapStatus.SHIPPED,
-        targetNavIndex = 4,
-        actionLabel = "CONFIGURE ALERTS"
-    ),
-    AppRoadmapItem(
-        id = "rm_multi_account",
-        title = "Multi-Account Switching & Saved Address Folders",
-        summary = "Organize separate personal, staking, and watch-only addresses with instant multi-account switching.",
-        highlights = listOf(
-            "Create, import, rename, and switch between multiple secured wallet accounts in 1 tap",
-            "Group saved watch-only addresses into Personal, Staking, Watchlist, or custom folders with balance summaries"
-        ),
-        status = AppRoadmapStatus.SHIPPED,
-        targetNavIndex = 0,
-        actionLabel = "OPEN WALLET"
-    ),
-    AppRoadmapItem(
-        id = "rm_csv_export",
-        title = "Activity Export (CSV) & Portfolio Summaries",
-        summary = "Export clean transaction and staking histories for personal tracking and tax preparation, with instant portfolio summaries right inside the Wallet tab.",
-        highlights = listOf(
-            "One-tap Share/Save .CSV export and Copy CSV for Mintlayer and Bitcoin transfers, swaps, and staking",
-            "Portfolio Summary modal with ML allocation bar, date filters (7D / 30D / 90D / YTD / All), and inflow/outflow/fee breakdowns"
-        ),
-        status = AppRoadmapStatus.SHIPPED,
-        targetNavIndex = 0,
-        actionLabel = "OPEN WALLET"
-    ),
-    AppRoadmapItem(
-        id = "rm_poolops_companion",
-        title = "ML-PoolOps Companion Suite (QR & Wi-Fi 6-Digit Pairing)",
-        summary = "Optional read-only companion inside the Stake tab for staking pool operators running ML-PoolOps on desktop.",
-        highlights = listOf(
-            "Instant pairing via built-in QR scanner, Home Wi-Fi auto-discovery + 6-digit single-use code, or Tailscale VPN",
-            "Live node health, operated pool metrics, real-time SSE alerts, Watchlist sync, and Cold Decommission deep-link return"
-        ),
-        status = AppRoadmapStatus.SHIPPED,
-        targetNavIndex = 2,
-        targetSubTabIndex = 1,
-        actionLabel = "OPEN POOLOPS"
-    ),
-    AppRoadmapItem(
-        id = "rm_release_polish",
-        title = "Mintlayer AIO Identity, Token Badges & Release Hardening",
-        summary = "Rebranded as Mintlayer AIO (All-In-One) with a custom geometric prism launcher icon, richer native token badges, and hardened release shrinking rules.",
-        highlights = listOf(
-            "Custom Mintlayer AIO adaptive & themed launcher icon across all Android densities",
-            "Enhanced MLS-01 & NFT cards with monogram badges, decimal tags, spendable breakdowns, and tap-to-copy IDs",
-            "Fortified ProGuard/R8 keep-rules for UniFFI, JNA, secp256k1, Room, WorkManager, and BiometricPrompt"
-        ),
-        status = AppRoadmapStatus.SHIPPED,
-        targetNavIndex = 0,
-        actionLabel = "OPEN WALLET"
-    )
-)
-
 @Suppress("UNUSED_PARAMETER")
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -588,7 +434,6 @@ fun GuideScreen(
     val coroutineScope = rememberCoroutineScope()
     val spacing = currentCardSpacing()
 
-    var selectedMode by rememberSaveable { mutableStateOf(GuideScreenMode.GUIDE) }
     var selectedCategory by rememberSaveable { mutableStateOf<GuideCategory?>(null) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
 
@@ -606,97 +451,49 @@ fun GuideScreen(
         }
     }
 
-    val shippedRoadmapItems = remember { APP_ROADMAP_ITEMS.filter { it.status == AppRoadmapStatus.SHIPPED } }
-    val upcomingRoadmapItems = remember { APP_ROADMAP_ITEMS.filter { it.status != AppRoadmapStatus.SHIPPED } }
-
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(ObsidianBackground)
+            .background(Color.Transparent)
             .testTag("guide_glossary_screen")
     ) {
-        // Inline 2-Tab Mode Switcher: GUIDE | APP PLAN (Core Releases lives in Explorer)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(SurfaceElevated)
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            GuideScreenMode.entries.forEach { mode ->
-                val active = selectedMode == mode
-                val (accent, onAccent) = when (mode) {
-                    GuideScreenMode.GUIDE -> NeonCyan to OnAccentPrimary
-                    GuideScreenMode.ROADMAP -> MintlayerGreen to OnAccentSecondary
-                }
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 42.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (active) accent else SurfaceDark)
-                        .border(
-                            width = 1.dp,
-                            color = if (active) accent else BorderSubtle,
-                            shape = RoundedCornerShape(8.dp)
-                        )
-                        .clickable {
-                            selectedMode = mode
-                            coroutineScope.launch { listState.scrollToItem(0) }
-                        }
-                        .padding(horizontal = 8.dp, vertical = 8.dp)
-                        .testTag("guide_mode_tab_${mode.name.lowercase()}")
-                ) {
-                    Text(
-                        text = mode.label,
-                        color = if (active) onAccent else TextSecondary,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 12.sp,
-                        lineHeight = 14.sp,
-                        softWrap = true,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
-                }
-            }
-        }
-        HorizontalDivider(thickness = 0.5.dp, color = BorderSubtle.copy(alpha = 0.7f))
-
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .testTag("guide_lazy_list"),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            contentPadding = PaddingValues(
+                start = spacing.listContentPadding,
+                end = spacing.listContentPadding,
+                top = 8.dp,
+                bottom = 28.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(spacing.cardVerticalGap)
         ) {
-            if (selectedMode == GuideScreenMode.GUIDE) {
                 // Header + Inline Search + Wrapped Category Filter Chips
                 item(key = "guide_header_card") {
                     Surface(
                         color = SurfaceDark,
-                        shape = AppThemeFlushCardShape,
-                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f)),
+                        shape = AppThemeCardShape,
+                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.48f)),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+                            .appThemeTactileSurface(shape = AppThemeCardShape, accentColor = NeonCyan)
                     ) {
                         Column(
                             modifier = Modifier.padding(spacing.cardInternalPadding),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(spacing.sectionSpacing)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                                    contentDescription = null,
-                                    tint = NeonCyan,
-                                    modifier = Modifier.size(22.dp)
+                                Mintlayer3dIconBadge(
+                                    kind = Mintlayer3dIconKind.GUIDE_CODEX,
+                                    badgeSize = 36.dp,
+                                    iconSize = 20.dp,
+                                    accentColor = NeonCyan
                                 )
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
@@ -704,7 +501,7 @@ fun GuideScreen(
                                         color = TextPrimary,
                                         fontFamily = RobotoMonoFontFamily,
                                         fontWeight = FontWeight.Black,
-                                        fontSize = 16.sp,
+                                        fontSize = 15.5.sp,
                                         softWrap = true
                                     )
                                     Text(
@@ -854,169 +651,6 @@ fun GuideScreen(
                         )
                     }
                 }
-            } else {
-                // Standalone Retail Roadmap / What's Next View
-                item(key = "roadmap_header_card") {
-                    Surface(
-                        color = SurfaceDark,
-                        shape = AppThemeFlushCardShape,
-                        border = BorderStroke(1.dp, MintlayerGreen.copy(alpha = 0.55f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
-                            .testTag("guide_roadmap_header_card")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(spacing.cardInternalPadding),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Timeline,
-                                    contentDescription = null,
-                                    tint = MintlayerGreen,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = "APP ROADMAP & WHAT'S NEXT",
-                                        color = TextPrimary,
-                                        fontFamily = RobotoMonoFontFamily,
-                                        fontWeight = FontWeight.Black,
-                                        fontSize = 16.sp,
-                                        softWrap = true
-                                    )
-                                    Text(
-                                        text = "Shipped capabilities and upcoming updates for this app",
-                                        color = TextSecondary,
-                                        fontSize = 13.sp,
-                                        softWrap = true
-                                    )
-                                }
-                            }
-
-                            // 2-Column Stacked Summary Row (zero clipping)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(ObsidianBackground)
-                                        .border(1.dp, MintlayerGreen.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                                        .padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Text(
-                                        text = "AVAILABLE NOW",
-                                        color = TextSecondary,
-                                        fontFamily = RobotoMonoFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 11.sp
-                                    )
-                                    Text(
-                                        text = "${shippedRoadmapItems.size} Core Suites",
-                                        color = MintlayerGreen,
-                                        fontFamily = RobotoMonoFontFamily,
-                                        fontWeight = FontWeight.Black,
-                                        fontSize = 15.sp
-                                    )
-                                }
-                                if (upcomingRoadmapItems.isNotEmpty()) {
-                                    Column(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(ObsidianBackground)
-                                            .border(1.dp, WhaleGold.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                                            .padding(10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
-                                        Text(
-                                            text = "UPCOMING",
-                                            color = TextSecondary,
-                                            fontFamily = RobotoMonoFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.sp
-                                        )
-                                        Text(
-                                            text = "${upcomingRoadmapItems.size} Planned Updates",
-                                            color = WhaleGold,
-                                            fontFamily = RobotoMonoFontFamily,
-                                            fontWeight = FontWeight.Black,
-                                            fontSize = 15.sp
-                                        )
-                                    }
-                                }
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(ObsidianBackground)
-                                    .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
-                                    .padding(10.dp)
-                            ) {
-                                Text(
-                                    text = "Independent standalone app for managing Mintlayer and Bitcoin directly on-chain. Not officially affiliated with or endorsed by Mintlayer or any other protocol or wallet project.",
-                                    color = TextSecondary,
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 18.sp,
-                                    softWrap = true
-                                )
-                            }
-                        }
-                    }
-                }
-
-                item(key = "roadmap_section_shipped_label") {
-                    Text(
-                        text = "AVAILABLE NOW",
-                        color = MintlayerGreen,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                    )
-                }
-
-                items(shippedRoadmapItems, key = { it.id }) { item ->
-                    AppRoadmapMilestoneCard(
-                        item = item,
-                        onOpenTarget = if (item.targetNavIndex != null && onNavigateToFeature != null) {
-                            { onNavigateToFeature(item.targetNavIndex, item.targetSubTabIndex, null) }
-                        } else null
-                    )
-                }
-
-                if (upcomingRoadmapItems.isNotEmpty()) {
-                    item(key = "roadmap_section_upcoming_label") {
-                        Text(
-                            text = "IN PROGRESS & UPCOMING",
-                            color = WhaleGold,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Black,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 2.dp)
-                        )
-                    }
-
-                    items(upcomingRoadmapItems, key = { it.id }) { item ->
-                        AppRoadmapMilestoneCard(
-                            item = item,
-                            onOpenTarget = if (item.targetNavIndex != null && onNavigateToFeature != null) {
-                                { onNavigateToFeature(item.targetNavIndex, item.targetSubTabIndex, null) }
-                            } else null
-                        )
-                    }
-                }
-            }
 
             item(key = "guide_bottom_spacer") {
                 Spacer(modifier = Modifier.height(16.dp))
@@ -1066,18 +700,18 @@ private fun GuideTopicCard(
 ) {
     val spacing = currentCardSpacing()
     val accent = Color(entry.category.colorHex)
-    val icon: ImageVector = when (entry.category) {
-        GuideCategory.WALLET -> Icons.Default.AccountBalanceWallet
-        GuideCategory.TRADE -> Icons.Default.SwapHoriz
-        GuideCategory.STAKE -> Icons.Default.Savings
-        GuideCategory.EXPLORER -> Icons.Default.Explore
-        GuideCategory.SAFETY -> Icons.Default.Shield
+    val iconKind = when (entry.category) {
+        GuideCategory.WALLET -> Mintlayer3dIconKind.WALLET_VAULT
+        GuideCategory.TRADE -> Mintlayer3dIconKind.DEX_SWAP_BRIDGE
+        GuideCategory.STAKE -> Mintlayer3dIconKind.STAKING_POOLS
+        GuideCategory.EXPLORER -> Mintlayer3dIconKind.RADAR_EXPLORER
+        GuideCategory.SAFETY -> Mintlayer3dIconKind.POOLOPS_PC_SAFETY
     }
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+            .appThemeTactileSurface(shape = AppThemeFlushCardShape, accentColor = accent)
             .testTag("guide_card_${entry.id}"),
         shape = AppThemeFlushCardShape,
         colors = CardDefaults.cardColors(containerColor = SurfaceDark),
@@ -1095,20 +729,19 @@ private fun GuideTopicCard(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .background(accent.copy(alpha = 0.16f))
-                        .border(1.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .border(1.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(13.dp)
+                        Mintlayer3dIcon(
+                            kind = iconKind,
+                            accentColor = accent,
+                            size = 15.dp
                         )
                         Text(
                             text = entry.category.badgeLabel,
@@ -1217,137 +850,6 @@ private fun GuideTopicCard(
                         fontFamily = RobotoMonoFontFamily,
                         fontWeight = FontWeight.Black,
                         fontSize = 13.sp
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AppRoadmapMilestoneCard(
-    item: AppRoadmapItem,
-    onOpenTarget: (() -> Unit)?
-) {
-    val spacing = currentCardSpacing()
-    val accent = Color(item.status.colorHex)
-    val statusIcon = when (item.status) {
-        AppRoadmapStatus.SHIPPED -> Icons.Default.CheckCircle
-        AppRoadmapStatus.IN_PROGRESS -> Icons.Default.Timeline
-        AppRoadmapStatus.PLANNED -> Icons.Default.Schedule
-    }
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
-            .testTag("guide_roadmap_card_${item.id}"),
-        shape = AppThemeFlushCardShape,
-        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-        border = CardDefaults.outlinedCardBorder().copy(
-            brush = SolidColor(accent.copy(alpha = 0.5f))
-        )
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(spacing.cardInternalPadding),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(accent.copy(alpha = 0.16f))
-                    .border(1.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(
-                        imageVector = statusIcon,
-                        contentDescription = null,
-                        tint = accent,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = item.status.badge,
-                        color = accent,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 11.sp
-                    )
-                }
-            }
-
-            Text(
-                text = item.title,
-                style = MaterialTheme.typography.titleMedium,
-                color = TextPrimary,
-                fontWeight = FontWeight.Bold,
-                fontSize = 16.sp,
-                softWrap = true
-            )
-
-            Text(
-                text = item.summary,
-                color = TextPrimary.copy(alpha = 0.9f),
-                fontSize = 13.5.sp,
-                lineHeight = 19.sp,
-                softWrap = true
-            )
-
-            HorizontalDivider(color = BorderSubtle.copy(alpha = 0.7f))
-
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                item.highlights.forEach { point ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Text(
-                            text = "•",
-                            color = accent,
-                            fontWeight = FontWeight.Black,
-                            fontSize = 14.sp
-                        )
-                        Text(
-                            text = point,
-                            color = TextSecondary,
-                            fontSize = 13.sp,
-                            lineHeight = 18.5.sp,
-                            softWrap = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-
-            if (onOpenTarget != null && !item.actionLabel.isNullOrBlank()) {
-                Button(
-                    onClick = onOpenTarget,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = accent,
-                        contentColor = OnAccentPrimary
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 44.dp)
-                        .testTag("guide_roadmap_action_${item.id}")
-                ) {
-                    Text(
-                        text = item.actionLabel,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 12.5.sp
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Icon(

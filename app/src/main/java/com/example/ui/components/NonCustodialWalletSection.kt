@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -77,10 +78,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.formatBech32mIdentifier
-import com.example.ui.theme.AppThemeFlushCardShape
+import com.example.ui.theme.AppThemeCardShape
+import com.example.ui.theme.AppThemeSubCardCornerRadius
 import com.example.ui.theme.ActiveVisualThemeState
 import com.example.ui.theme.BitcoinOnOrangeInk
 import com.example.ui.theme.BorderSubtle
@@ -94,10 +97,14 @@ import com.example.ui.theme.PurpleAccent
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.SurfaceRecessed
+import com.example.ui.theme.TABULAR_NUMERALS_FEATURE_SETTINGS
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WhaleGold
+import com.example.ui.theme.appTheme3dGlossPill
+import com.example.ui.theme.appTheme3dSunkenWell
 import com.example.ui.theme.appThemeTactileSurface
 import com.example.wallet.NonCustodialVaultProfile
 import com.example.wallet.NonCustodialWalletSnapshot
@@ -167,183 +174,266 @@ fun NonCustodialWalletCard(
 
     Surface(
         color = SurfaceDark,
-        shape = AppThemeFlushCardShape,
-        border = BorderStroke(1.dp, MintlayerGreen.copy(alpha = 0.55f)),
+        shape = AppThemeCardShape,
+        border = BorderStroke(1.dp, MintlayerGreen.copy(alpha = 0.48f)),
         modifier = modifier
             .fillMaxWidth()
-            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+            .appThemeTactileSurface(shape = AppThemeCardShape, accentColor = MintlayerGreen)
             .testTag("non_custodial_wallet_card")
     ) {
         Column(
             modifier = Modifier.padding(spacing.cardInternalPadding),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(spacing.sectionSpacing)
         ) {
             if (profile == null) {
                 // Onboarding Setup State
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, tint = MintlayerGreen, modifier = Modifier.size(22.dp))
-                    Column {
-                        Text(
-                            text = "MINTLAYER & BITCOIN WALLET",
-                            color = TextPrimary,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Black,
-                            fontSize = 15.sp
-                        )
-                        Text(
-                            text = "Self-custody keys secured on your device",
-                            color = TextSecondary,
-                            fontSize = 13.sp
-                        )
-                    }
-                }
+                Tactile3dSectionHeader(
+                    title = "MINTLAYER & BITCOIN WALLET",
+                    subtitle = "Self-custody keys secured in hardware keystore",
+                    iconKind = Mintlayer3dIconKind.WALLET_VAULT,
+                    accentColor = MintlayerGreen
+                )
                 Text(
                     text = "Create a new wallet or import a 12/24-word recovery phrase to manage Mintlayer (ML), Bitcoin (BTC), tokens, staking, swaps, and activity.",
                     color = TextSecondary,
-                    fontSize = 13.sp
+                    fontSize = 13.5.sp,
+                    lineHeight = 19.sp
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Tactile3dButton(
                         onClick = onOpenCreateWallet,
-                        colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentSecondary),
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("wallet_create_new_btn")
+                        containerColor = MintlayerGreen,
+                        contentColor = OnAccentSecondary,
+                        modifier = Modifier.weight(1f).testTag("wallet_create_new_btn")
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("CREATE", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)
+                        Text("CREATE", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 13.sp)
                     }
-                    OutlinedButton(
+                    Tactile3dOutlinedButton(
                         onClick = onOpenImportWallet,
-                        border = BorderStroke(1.dp, NeonCyan),
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("wallet_import_seed_btn")
+                        accentColor = NeonCyan,
+                        modifier = Modifier.weight(1f).testTag("wallet_import_seed_btn")
                     ) {
-                        Icon(Icons.Default.Key, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("IMPORT SEED", color = NeonCyan, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold)
+                        Mintlayer3dIcon(kind = Mintlayer3dIconKind.WALLET_HARDWARE_KEYSTORE, size = 16.dp, accentColor = NeonCyan)
+                        Text("IMPORT SEED", color = NeonCyan, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     }
                 }
             } else {
                 // Active Vault Header with inline Multi-Account Switcher
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(
+                    // Row 1: Full-width Account Identity & Switcher (zero mid-word wrapping)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 6.dp)
-                            .clip(RoundedCornerShape(8.dp))
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable { onOpenAccountSwitcher() }
                             .padding(vertical = 2.dp)
                             .testTag("wallet_account_switcher_btn")
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        Mintlayer3dIconBadge(
+                            kind = Mintlayer3dIconKind.WALLET_VAULT,
+                            badgeSize = 40.dp,
+                            iconSize = 21.dp,
+                            accentColor = MintlayerGreen
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Icon(Icons.Default.Lock, contentDescription = null, tint = MintlayerGreen, modifier = Modifier.size(15.dp))
                             Text(
                                 text = profile.walletName.uppercase(Locale.US),
                                 color = TextPrimary,
                                 fontFamily = RobotoMonoFontFamily,
                                 fontWeight = FontWeight.Black,
-                                fontSize = 14.5.sp,
-                                softWrap = true
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (accountCount > 1) {
+                                    "${formatBech32mIdentifier(profile.primaryReceiveAddress, bech32mMode)} • $accountCount Accounts"
+                                } else {
+                                    formatBech32mIdentifier(profile.primaryReceiveAddress, bech32mMode)
+                                },
+                                color = TextMuted,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .appTheme3dGlossPill(
+                                    containerColor = NeonCyan.copy(alpha = 0.14f),
+                                    accentColor = NeonCyan,
+                                    cornerRadius = 999.dp,
+                                    isSelected = false
+                                )
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "SWITCH",
+                                color = NeonCyan,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
+                                maxLines = 1
                             )
                             Icon(
                                 imageVector = Icons.Default.ExpandMore,
                                 contentDescription = "Switch wallet account",
                                 tint = NeonCyan,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(15.dp)
                             )
                         }
-                        Text(
-                            text = if (accountCount > 1) {
-                                "${formatBech32mIdentifier(profile.primaryReceiveAddress, bech32mMode)} • $accountCount Accounts"
-                            } else {
-                                "${formatBech32mIdentifier(profile.primaryReceiveAddress, bech32mMode)} • Tap to switch/add"
-                            },
-                            color = NeonCyan,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontSize = 12.sp,
-                            softWrap = true
-                        )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            color = SurfaceElevated,
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(
-                                1.dp,
-                                if (hideBalances) WhaleGold.copy(alpha = 0.7f) else BorderSubtle
-                            ),
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 44.dp)
-                                .clickable { onToggleHideBalances() }
-                                .testTag("wallet_hide_balances_btn")
+                    // Row 2: Dedicated Recessed 3D Quick-Action Utility Dock (4 equal-width buttons, zero clipping)
+                    Recessed3dWell(
+                        containerColor = SurfaceRecessed,
+                        accentColor = BorderSubtle,
+                        cornerRadius = 12.dp,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 5.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp)) {
-                                Icon(
-                                    imageVector = if (hideBalances) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = if (hideBalances) "Show Balances" else "Hide Balances",
-                                    tint = if (hideBalances) WhaleGold else TextSecondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                            Tactile3dIconButton(
+                                onClick = onToggleHideBalances,
+                                isActive = hideBalances,
+                                accentColor = if (hideBalances) WhaleGold else NeonCyan,
+                                minSize = 44.dp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("wallet_hide_balances_btn")
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (hideBalances) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = if (hideBalances) "Show Balances" else "Hide Balances",
+                                        tint = if (hideBalances) WhaleGold else TextSecondary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Text(
+                                        text = if (hideBalances) "SHOW" else "HIDE",
+                                        color = if (hideBalances) WhaleGold else TextMuted,
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 9.sp,
+                                        maxLines = 1
+                                    )
+                                }
                             }
-                        }
 
-                        Surface(
-                            color = SurfaceElevated,
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(
-                                1.dp,
-                                if (appLockEnabled) MintlayerGreen.copy(alpha = 0.7f) else BorderSubtle
-                            ),
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 44.dp)
-                                .clickable { onToggleAppLock() }
-                                .testTag("wallet_app_lock_toggle_btn")
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp)) {
-                                Icon(
-                                    imageVector = Icons.Default.Fingerprint,
-                                    contentDescription = if (appLockEnabled) "Disable Biometric App Lock" else "Enable Biometric App Lock",
-                                    tint = if (appLockEnabled) MintlayerGreen else TextSecondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                            Tactile3dIconButton(
+                                onClick = onToggleAppLock,
+                                isActive = appLockEnabled,
+                                accentColor = MintlayerGreen,
+                                minSize = 44.dp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("wallet_app_lock_toggle_btn")
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Fingerprint,
+                                        contentDescription = if (appLockEnabled) "Disable Biometric App Lock" else "Enable Biometric App Lock",
+                                        tint = if (appLockEnabled) MintlayerGreen else TextSecondary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Text(
+                                        text = "LOCK",
+                                        color = if (appLockEnabled) MintlayerGreen else TextMuted,
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 9.sp,
+                                        maxLines = 1
+                                    )
+                                }
                             }
-                        }
 
-                        Surface(
-                            color = SurfaceElevated,
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, BorderSubtle),
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 44.dp)
-                                .clickable { onOpenSecurity() }
-                                .testTag("wallet_vault_security_btn")
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp)) {
-                                Icon(Icons.Default.Key, contentDescription = "Vault Security", tint = WhaleGold, modifier = Modifier.size(18.dp))
+                            Tactile3dIconButton(
+                                onClick = onOpenSecurity,
+                                accentColor = WhaleGold,
+                                minSize = 44.dp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("wallet_vault_security_btn")
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Mintlayer3dIcon(
+                                        kind = Mintlayer3dIconKind.WALLET_HARDWARE_KEYSTORE,
+                                        size = 17.dp,
+                                        accentColor = WhaleGold,
+                                        contentDescriptionText = "Vault Security"
+                                    )
+                                    Text(
+                                        text = "VAULT",
+                                        color = WhaleGold,
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 9.sp,
+                                        maxLines = 1
+                                    )
+                                }
                             }
-                        }
 
-                        Surface(
-                            color = SurfaceElevated,
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.6f)),
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 44.dp)
-                                .clickable(enabled = !isSyncing) { onSyncNow() }
-                                .testTag("wallet_hd_sync_btn")
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp)) {
-                                if (isSyncing) {
-                                    CircularProgressIndicator(color = NeonCyan, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                                } else {
-                                    Icon(Icons.Default.Refresh, contentDescription = "Sync HD Wallet", tint = NeonCyan, modifier = Modifier.size(18.dp))
+                            Tactile3dIconButton(
+                                onClick = onSyncNow,
+                                enabled = !isSyncing,
+                                accentColor = NeonCyan,
+                                minSize = 44.dp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("wallet_hd_sync_btn")
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    if (isSyncing) {
+                                        CircularProgressIndicator(
+                                            color = NeonCyan,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = "Sync HD Wallet",
+                                            tint = NeonCyan,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = "SYNC",
+                                        color = NeonCyan,
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 9.sp,
+                                        maxLines = 1
+                                    )
                                 }
                             }
                         }
@@ -351,50 +441,54 @@ fun NonCustodialWalletCard(
                 }
 
                 if (canUpgradeHardwareAuth) {
-                    Surface(
-                        color = MintlayerGreen.copy(alpha = 0.10f),
-                        shape = RoundedCornerShape(9.dp),
-                        border = BorderStroke(1.dp, MintlayerGreen.copy(alpha = 0.6f)),
+                    Recessed3dWell(
+                        containerColor = SurfaceRecessed,
+                        accentColor = MintlayerGreen,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("wallet_hw_upgrade_banner")
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .padding(end = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    .padding(end = 8.dp)
                             ) {
-                                Text(
-                                    text = "HARDWARE KEYSTORE UPGRADE",
-                                    color = MintlayerGreen,
-                                    fontFamily = RobotoMonoFontFamily,
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 11.sp
+                                Mintlayer3dIconBadge(
+                                    kind = Mintlayer3dIconKind.WALLET_HARDWARE_KEYSTORE,
+                                    badgeSize = 32.dp,
+                                    iconSize = 17.dp,
+                                    accentColor = MintlayerGreen
                                 )
-                                Text(
-                                    text = "Bind \"${profile.walletName}\" to per-use biometric/PIN Keystore encryption.",
-                                    color = TextSecondary,
-                                    fontSize = 11.sp,
-                                    lineHeight = 14.5.sp
-                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "HARDWARE KEYSTORE UPGRADE",
+                                        color = MintlayerGreen,
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 11.5.sp
+                                    )
+                                    Text(
+                                        text = "Bind \"${profile.walletName}\" to per-use biometric/PIN Keystore encryption.",
+                                        color = TextSecondary,
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 15.sp
+                                    )
+                                }
                             }
-                            Button(
+                            Tactile3dButton(
                                 onClick = onOpenSecurity,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MintlayerGreen,
-                                    contentColor = OnAccentSecondary
-                                ),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 36.dp)
-                                    .testTag("wallet_hw_upgrade_banner_btn")
+                                containerColor = MintlayerGreen,
+                                contentColor = OnAccentSecondary,
+                                minHeight = 38.dp,
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("wallet_hw_upgrade_banner_btn")
                             ) {
                                 Text(
                                     text = "UPGRADE",
@@ -407,7 +501,7 @@ fun NonCustodialWalletCard(
                     }
                 }
 
-                // First-Class Native Bitcoin (BTC) Asset Card (Mojito Dual-Chain Parity: BIP-84 bc1q + BIP-49 3...)
+                // First-Class Native Bitcoin (BTC) Recessed Asset Well (Mojito Dual-Chain Parity: BIP-84 bc1q + BIP-49 3...)
                 val needsBtcActivation = profile.btcSegwitZpub.isBlank() || profile.btcNestedSegwitYpub.isBlank()
                 val btcTotalSats = btcSnapshot?.totalSats ?: 0L
                 val btcUnconfSats = btcSnapshot?.unconfirmedDeltaSats ?: 0L
@@ -417,12 +511,15 @@ fun NonCustodialWalletCard(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(ObsidianBackground)
-                        .border(1.dp, BitcoinCardOrange.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
-                        .padding(12.dp)
+                        .clip(RoundedCornerShape(AppThemeSubCardCornerRadius))
+                        .appTheme3dSunkenWell(
+                            containerColor = SurfaceRecessed,
+                            accentColor = BitcoinCardOrange,
+                            cornerRadius = AppThemeSubCardCornerRadius
+                        )
+                        .padding(14.dp)
                         .testTag("btc_wallet_asset_card"),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -431,11 +528,11 @@ fun NonCustodialWalletCard(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.weight(1f).padding(end = 8.dp)
                         ) {
-                            Icon(Icons.Default.CurrencyBitcoin, contentDescription = null, tint = BitcoinCardOrange, modifier = Modifier.size(20.dp))
-                            Column {
+                            CoinOrTokenIcon(symbol = "BTC", size = 26.dp)
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                 Text(
                                     text = "BITCOIN (BTC)",
                                     color = BitcoinCardOrange,
@@ -444,7 +541,7 @@ fun NonCustodialWalletCard(
                                     fontSize = 14.sp
                                 )
                                 Text(
-                                    text = "SegWit (bc1q) & Legacy (3...) addresses",
+                                    text = "SegWit (bc1q) & Legacy (3...)",
                                     color = TextMuted,
                                     fontFamily = RobotoMonoFontFamily,
                                     fontSize = 11.5.sp,
@@ -453,12 +550,10 @@ fun NonCustodialWalletCard(
                             }
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            Text(
+                            TabularKpiText(
                                 text = if (hideBalances) "••••• BTC" else "${BitcoinWalletSyncAndTxEngine.formatBtc(btcTotalSats)} BTC",
                                 color = TextPrimary,
-                                fontFamily = RobotoMonoFontFamily,
-                                fontWeight = FontWeight.Black,
-                                fontSize = 17.sp,
+                                fontSize = 18.sp,
                                 modifier = Modifier.testTag("btc_wallet_balance_text")
                             )
                             Text(
@@ -474,9 +569,10 @@ fun NonCustodialWalletCard(
                                         }
                                     }
                                 },
-                                color = if (btcUnconfSats != 0L) WhaleGold else TextSecondary,
+                                color = if (btcUnconfSats != 0L) WhaleGold else TextMuted,
                                 fontFamily = RobotoMonoFontFamily,
-                                fontSize = 11.sp
+                                fontSize = 11.5.sp,
+                                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = TABULAR_NUMERALS_FEATURE_SETTINGS)
                             )
                         }
                     }
@@ -490,17 +586,17 @@ fun NonCustodialWalletCard(
                             modifier = Modifier.testTag("btc_activation_required_notice")
                         )
                         if (onActivateBitcoinWallet != null) {
-                            Button(
+                            Tactile3dButton(
                                 enabled = !isActivatingBitcoinWallet,
                                 onClick = onActivateBitcoinWallet,
-                                colors = ButtonDefaults.buttonColors(containerColor = BitcoinCardOrange, contentColor = BitcoinOnOrangeInk),
+                                containerColor = BitcoinCardOrange,
+                                contentColor = BitcoinOnOrangeInk,
+                                minHeight = 46.dp,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 46.dp)
                                     .testTag("btc_activate_wallet_btn")
                             ) {
-                                Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
+                                Mintlayer3dIcon(kind = Mintlayer3dIconKind.WALLET_HARDWARE_KEYSTORE, size = 16.dp, accentColor = BitcoinOnOrangeInk)
                                 Text(
                                     text = if (isActivatingBitcoinWallet) "ACTIVATING BITCOIN WALLET…" else "ACTIVATE BITCOIN (BTC) WALLET",
                                     fontFamily = RobotoMonoFontFamily,
@@ -512,62 +608,78 @@ fun NonCustodialWalletCard(
                     } else if (btcPrimarySegwit.isNotBlank()) {
                         Text(
                             text = "SegWit: ${formatBech32mIdentifier(btcPrimarySegwit, bech32mMode)}",
-                            color = TextSecondary,
+                            color = TextMuted,
                             fontFamily = RobotoMonoFontFamily,
                             fontSize = 11.sp
                         )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Button(
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Tactile3dButton(
                             enabled = !needsBtcActivation && btcSnapshot != null,
                             onClick = onOpenBtcSend,
-                            colors = ButtonDefaults.buttonColors(containerColor = BitcoinCardOrange, contentColor = BitcoinOnOrangeInk),
+                            containerColor = BitcoinCardOrange,
+                            contentColor = BitcoinOnOrangeInk,
+                            minHeight = 44.dp,
                             modifier = Modifier
                                 .weight(1f)
-                                .defaultMinSize(minHeight = 44.dp)
                                 .testTag("btc_send_btn")
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(5.dp))
+                            Mintlayer3dIcon(kind = Mintlayer3dIconKind.WALLET_SEND, size = 16.dp, accentColor = BitcoinOnOrangeInk)
                             Text("SEND BTC", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 12.sp)
                         }
-                        OutlinedButton(
+                        Tactile3dOutlinedButton(
                             enabled = !needsBtcActivation,
                             onClick = onOpenBtcReceive,
-                            border = BorderStroke(1.dp, if (needsBtcActivation) BorderSubtle else BitcoinCardOrange),
+                            accentColor = if (needsBtcActivation) TextMuted else BitcoinCardOrange,
+                            minHeight = 44.dp,
                             modifier = Modifier
                                 .weight(1f)
-                                .defaultMinSize(minHeight = 44.dp)
                                 .testTag("btc_receive_btn")
                         ) {
-                            Icon(Icons.Default.QrCode2, contentDescription = null, tint = if (needsBtcActivation) TextMuted else BitcoinCardOrange, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(5.dp))
+                            Mintlayer3dIcon(kind = Mintlayer3dIconKind.WALLET_RECEIVE, size = 16.dp, accentColor = if (needsBtcActivation) TextMuted else BitcoinCardOrange)
                             Text("RECEIVE BTC", color = if (needsBtcActivation) TextMuted else BitcoinCardOrange, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
                 }
 
-                // Total Controlled ML + 4-Bucket Mojito Parity Breakdown
+                // Total Controlled ML Recessed Hero Well + 4-Bucket Mojito Parity Breakdown
                 val totalMl = snapshot?.totalControlledMl ?: 0.0
                 val totalUsd = totalMl * spotPriceUsd.coerceAtLeast(0.0)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(ObsidianBackground)
-                        .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .clip(RoundedCornerShape(AppThemeSubCardCornerRadius))
+                        .appTheme3dSunkenWell(
+                            containerColor = SurfaceRecessed,
+                            accentColor = MintlayerGreen,
+                            cornerRadius = AppThemeSubCardCornerRadius
+                        )
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = if (hideBalances) "••••• ML" else "${String.format(Locale.US, "%,.4f", totalMl)} ML",
-                        color = if (ActiveVisualThemeState.isChromostereopsis) TextPrimary else MintlayerGreen,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 22.sp,
-                        modifier = Modifier.testTag("non_custodial_total_ml")
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "MINTLAYER VAULT BALANCE",
+                                color = TextMuted,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            )
+                            TabularKpiText(
+                                text = if (hideBalances) "••••• ML" else "${String.format(Locale.US, "%,.4f", totalMl)} ML",
+                                color = if (ActiveVisualThemeState.isChromostereopsis) TextPrimary else MintlayerGreen,
+                                fontSize = 24.sp,
+                                modifier = Modifier.testTag("non_custodial_total_ml")
+                            )
+                        }
+                        CoinOrTokenIcon(symbol = "ML", size = 30.dp)
+                    }
                     Text(
                         text = buildString {
                             if (hideBalances) {
@@ -576,17 +688,18 @@ fun NonCustodialWalletCard(
                                 append("≈ $${String.format(Locale.US, "%,.2f", totalUsd)} USD • ")
                             }
                             val activeCount = snapshot?.derivedAddresses?.count { it.isUsed } ?: 0
-                            append("$activeCount active wallet address${if (activeCount == 1) "" else "es"}")
+                            append("$activeCount active address${if (activeCount == 1) "" else "es"}")
                         },
                         color = TextSecondary,
                         fontFamily = RobotoMonoFontFamily,
-                        fontSize = 12.sp
+                        fontSize = 12.sp,
+                        style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = TABULAR_NUMERALS_FEATURE_SETTINGS)
                     )
 
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         BalanceBucketPill("SPENDABLE", snapshot?.spendableMl ?: 0.0, MintlayerGreen, hideBalances)
                         BalanceBucketPill("STAKED", snapshot?.stakedMl ?: 0.0, NeonCyan, hideBalances)
@@ -595,26 +708,26 @@ fun NonCustodialWalletCard(
                     }
                 }
 
-                // Primary Send / Receive Action Buttons (stay pinned above unbonding/unstaking countdowns)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(
+                // Primary Send / Receive Action Buttons (pinned above unbonding/unstaking countdowns)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Tactile3dButton(
                         enabled = snapshot != null,
                         onClick = onOpenSend,
-                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = OnAccentPrimary),
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("wallet_open_send_btn")
+                        containerColor = NeonCyan,
+                        contentColor = OnAccentPrimary,
+                        modifier = Modifier.weight(1f).testTag("wallet_open_send_btn")
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("SEND ML", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)
+                        Mintlayer3dIcon(kind = Mintlayer3dIconKind.WALLET_SEND, size = 17.dp, accentColor = OnAccentPrimary)
+                        Text("SEND ML", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 13.sp)
                     }
-                    Button(
+                    Tactile3dButton(
                         onClick = onOpenReceive,
-                        colors = ButtonDefaults.buttonColors(containerColor = MintlayerGreen, contentColor = OnAccentSecondary),
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("wallet_open_receive_btn")
+                        containerColor = MintlayerGreen,
+                        contentColor = OnAccentSecondary,
+                        modifier = Modifier.weight(1f).testTag("wallet_open_receive_btn")
                     ) {
-                        Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("RECEIVE ML", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black)
+                        Mintlayer3dIcon(kind = Mintlayer3dIconKind.WALLET_RECEIVE, size = 17.dp, accentColor = OnAccentSecondary)
+                        Text("RECEIVE ML", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 13.sp)
                     }
                 }
 
@@ -625,9 +738,12 @@ fun NonCustodialWalletCard(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(ObsidianBackground)
-                            .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(AppThemeSubCardCornerRadius))
+                            .appTheme3dSunkenWell(
+                                containerColor = SurfaceRecessed,
+                                accentColor = WhaleGold,
+                                cornerRadius = AppThemeSubCardCornerRadius
+                            )
                             .padding(12.dp)
                             .testTag("wallet_unbonding_countdowns_card")
                     ) {
@@ -815,6 +931,11 @@ fun NonCustodialWalletCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        Mintlayer3dIcon(
+                            kind = Mintlayer3dIconKind.WALLET_UTXO,
+                            size = 18.dp,
+                            accentColor = NeonCyan
+                        )
                         Text(
                             text = "ACTIVITY (${filteredHistory.size})",
                             color = TextPrimary,
@@ -901,29 +1022,22 @@ fun NonCustodialWalletCard(
                 // Activity Type Filter Pills
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     WalletActivityFilter.entries.forEach { f ->
                         val selected = activityFilter == f
-                        Surface(
-                            color = if (selected) NeonCyan.copy(alpha = 0.2f) else SurfaceElevated,
-                            shape = RoundedCornerShape(7.dp),
-                            border = BorderStroke(1.dp, if (selected) NeonCyan else BorderSubtle),
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 40.dp)
-                                .clickable { activityFilter = f }
-                                .testTag("wallet_activity_filter_${f.name}")
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                                Text(
-                                    text = f.label,
-                                    color = if (selected) NeonCyan else TextSecondary,
-                                    fontFamily = RobotoMonoFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp
-                                )
-                            }
-                        }
+                        Tactile3dPill(
+                            label = f.label,
+                            selected = selected,
+                            onClick = { activityFilter = f },
+                            accentColor = NeonCyan,
+                            selectedContentColor = OnAccentPrimary,
+                            unselectedContainerColor = SurfaceElevated,
+                            cornerRadius = 8.dp,
+                            minHeight = 40.dp,
+                            fontSize = 12.sp,
+                            modifier = Modifier.testTag("wallet_activity_filter_${f.name}")
+                        )
                     }
                 }
 
@@ -963,17 +1077,27 @@ private fun BalanceBucketPill(label: String, amountMl: Double, color: Color, hid
     Column(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(SurfaceElevated)
-            .border(1.dp, color.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
-            .padding(horizontal = 9.dp, vertical = 6.dp)
+            .appTheme3dSunkenWell(
+                containerColor = SurfaceElevated,
+                accentColor = color,
+                cornerRadius = 8.dp
+            )
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Text(label, color = color, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.5.sp, softWrap = true)
         Text(
-            text = if (hideBalances) "•••• ML" else "${String.format(Locale.US, "%,.2f", amountMl)} ML",
-            color = TextPrimary,
+            text = label,
+            color = color,
             fontFamily = RobotoMonoFontFamily,
             fontWeight = FontWeight.Bold,
-            fontSize = 13.sp
+            fontSize = 11.sp,
+            softWrap = true
+        )
+        TabularKpiText(
+            text = if (hideBalances) "•••• ML" else "${String.format(Locale.US, "%,.2f", amountMl)} ML",
+            color = TextPrimary,
+            fontWeight = FontWeight.Bold,
+            fontSize = 13.5.sp
         )
     }
 }
@@ -1001,11 +1125,13 @@ private fun WalletActivityRow(
             else -> NeonCyan
         }
     }
-    val icon = when (tx.actionType) {
-        WalletTxActionType.SENT, WalletTxActionType.BTC_SENT -> Icons.Default.ArrowUpward
-        WalletTxActionType.RECEIVED, WalletTxActionType.BTC_RECEIVED -> Icons.Default.ArrowDownward
-        WalletTxActionType.BTC_HTLC_SWAP -> Icons.Default.CurrencyBitcoin
-        else -> Icons.Default.SwapHoriz
+    val iconKind = when (tx.actionType) {
+        WalletTxActionType.SENT, WalletTxActionType.BTC_SENT -> Mintlayer3dIconKind.WALLET_SEND
+        WalletTxActionType.RECEIVED, WalletTxActionType.BTC_RECEIVED -> Mintlayer3dIconKind.WALLET_RECEIVE
+        WalletTxActionType.BTC_HTLC_SWAP, WalletTxActionType.HTLC_ATOMIC_SWAP -> Mintlayer3dIconKind.BTC_HTLC_SWAP
+        WalletTxActionType.STAKED_DELEGATION, WalletTxActionType.WITHDRAWN_DELEGATION -> Mintlayer3dIconKind.STAKING_DELEGATIONS
+        WalletTxActionType.EVM_BRIDGE -> Mintlayer3dIconKind.CROSS_CHAIN_BRIDGE
+        else -> Mintlayer3dIconKind.DEX_SWAP_BRIDGE
     }
     val timeText = remember(tx.timestampMs) {
         SimpleDateFormat("MMM dd • HH:mm", Locale.US).format(Date(tx.timestampMs))
@@ -1014,30 +1140,30 @@ private fun WalletActivityRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 56.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(SurfaceElevated)
-            .border(1.dp, if (isMempool) WhaleGold.copy(alpha = 0.7f) else BorderSubtle, RoundedCornerShape(10.dp))
+            .defaultMinSize(minHeight = 58.dp)
+            .clip(RoundedCornerShape(AppThemeSubCardCornerRadius))
+            .appTheme3dSunkenWell(
+                containerColor = SurfaceRecessed,
+                accentColor = if (isMempool) WhaleGold else deltaColor,
+                cornerRadius = AppThemeSubCardCornerRadius
+            )
             .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 9.dp)
+            .padding(horizontal = 11.dp, vertical = 10.dp)
             .testTag("wallet_tx_row_${tx.txId}"),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.weight(1f)
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(deltaColor.copy(alpha = 0.16f))
-            ) {
-                Icon(icon, contentDescription = null, tint = deltaColor, modifier = Modifier.size(18.dp))
-            }
+            Mintlayer3dIconBadge(
+                kind = iconKind,
+                badgeSize = 34.dp,
+                iconSize = 18.dp,
+                accentColor = deltaColor
+            )
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),

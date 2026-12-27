@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -32,10 +33,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -60,7 +58,34 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.local.AppPrivacyAndLockStore
 import com.example.ui.components.AppLockGateOverlay
+import com.example.ui.components.CoinOrTokenIcon
+import com.example.ui.components.Elevated3dCard
+import com.example.ui.components.Mintlayer3dIconBadge
+import com.example.ui.components.Mintlayer3dIconKind
+import com.example.ui.components.Recessed3dWell
+import com.example.ui.components.TabularKpiText
+import com.example.ui.components.Tactile3dButton
+import com.example.ui.components.Tactile3dOutlinedButton
+import com.example.ui.components.Tactile3dPill
+import com.example.ui.notifications.MintlayerNotificationHelper
+import com.example.ui.theme.ActiveVisualThemeState
+import com.example.ui.theme.AppThemeCardShape
+import com.example.ui.theme.BorderSubtle
+import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.OnAccentPrimary
+import com.example.ui.theme.PurpleAccent
+import com.example.ui.theme.RobotoMonoFontFamily
+import com.example.ui.theme.SurfaceDark
+import com.example.ui.theme.SurfaceRecessed
+import com.example.ui.theme.TABULAR_NUMERALS_FEATURE_SETTINGS
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.WhaleGold
+import com.example.ui.theme.appTheme3dGlossPill
+import com.example.ui.theme.visualThemeAtmosphereBackdrop
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -151,10 +176,11 @@ class MintlayerWidgetConfigActivity : FragmentActivity() {
 
         val defaultPreset = if (isPoolOpsWidget) WidgetPreset.POOLOPS else WidgetPreset.BASIC
         val initialConfig = MintlayerWidgetConfigStore.load(this, appWidgetId, defaultPreset)
+        val savedVisualTheme = MintlayerNotificationHelper.loadPreferences(this).visualTheme
 
         setContent {
             val isLocked by isLockedState
-            MyApplicationTheme {
+            MyApplicationTheme(visualTheme = savedVisualTheme) {
                 if (isLocked) {
                     AppLockGateOverlay(
                         onUnlocked = {
@@ -216,14 +242,10 @@ private fun WidgetConfigScreen(
     onSave: (MintlayerWidgetConfig) -> Unit
 ) {
     var config by remember { mutableStateOf(initialConfig) }
-    val bgBrush = Brush.verticalGradient(
-        colors = listOf(Color(0xFF050B17), Color(0xFF091526), Color(0xFF0B1D2E))
-    )
-    val cardBg = Color(0xFF0F1B2E)
-    val borderColor = Color(0xFF213654)
-    val accentCyan = Color(0xFF38BDF8)
-    val accentEmerald = Color(0xFF34D399)
-    val accentViolet = Color(0xFFC084FC)
+    val borderColor = BorderSubtle
+    val accentCyan = NeonCyan
+    val accentEmerald = MintlayerGreen
+    val accentViolet = PurpleAccent
     val activeCount = listOf(
         config.showNodeSyncHealth,
         config.showWalletStaking,
@@ -238,94 +260,111 @@ private fun WidgetConfigScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(bgBrush)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .visualThemeAtmosphereBackdrop(theme = ActiveVisualThemeState.currentTheme)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
-            // Branded Header
+            // Branded 3D Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF050B17))
-                        .border(1.2.dp, Color(0xFF307899), RoundedCornerShape(10.dp))
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .appTheme3dGlossPill(
+                            containerColor = Color(0xFF07111F),
+                            accentColor = accentEmerald,
+                            cornerRadius = 12.dp,
+                            isSelected = true
+                        )
                         .padding(3.dp)
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.ic_mintlayer_aio_fg),
+                        painter = painterResource(id = R.drawable.ic_mintlayer_aio_badge),
                         contentDescription = "Mintlayer AIO",
-                        contentScale = ContentScale.Crop,
+                        contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(RoundedCornerShape(7.dp))
+                            .clip(CircleShape)
                     )
                 }
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = if (isPoolOpsWidget) "PoolOps Fleet Widget" else "Mintlayer AIO Widget",
-                        color = Color(0xFFF8FAFC),
+                        color = TextPrimary,
                         fontWeight = FontWeight.Bold,
                         fontSize = 17.sp
                     )
                     Text(
-                        text = "Zero extra polling • cached telemetry",
-                        color = Color(0xFF94A3B8),
+                        text = "Zero extra polling • cached 3D telemetry",
+                        color = TextMuted,
                         fontSize = 11.5.sp
                     )
                 }
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = accentCyan.copy(alpha = 0.16f),
-                    border = BorderStroke(1.dp, accentCyan.copy(alpha = 0.45f))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .appTheme3dGlossPill(
+                            containerColor = accentCyan.copy(alpha = 0.16f),
+                            accentColor = accentCyan,
+                            cornerRadius = 999.dp,
+                            isSelected = false
+                        )
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
                     Text(
                         text = "$activeCount ACTIVE",
                         color = accentCyan,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = RobotoMonoFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 10.5.sp,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = TABULAR_NUMERALS_FEATURE_SETTINGS)
                     )
                 }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Role Presets Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            // Recessed 3D Role Presets Dock
+            Recessed3dWell(
+                accentColor = accentCyan,
+                cornerRadius = 14.dp,
+                contentPadding = PaddingValues(5.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                PresetChipButton(
-                    label = "Basic",
-                    selected = config.preset == WidgetPreset.BASIC,
-                    accent = accentCyan,
-                    modifier = Modifier.weight(1f),
-                    onClick = { config = MintlayerWidgetConfig.forPreset(WidgetPreset.BASIC) }
-                )
-                PresetChipButton(
-                    label = "PoolOps",
-                    selected = config.preset == WidgetPreset.POOLOPS,
-                    accent = accentEmerald,
-                    modifier = Modifier.weight(1f),
-                    onClick = { config = MintlayerWidgetConfig.forPreset(WidgetPreset.POOLOPS) }
-                )
-                PresetChipButton(
-                    label = "All",
-                    selected = config.preset == WidgetPreset.CUSTOM && activeCount == 8,
-                    accent = accentViolet,
-                    modifier = Modifier.weight(1f),
-                    onClick = { config = MintlayerWidgetConfig.forPreset(WidgetPreset.CUSTOM) }
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PresetChipButton(
+                        label = "Basic",
+                        selected = config.preset == WidgetPreset.BASIC,
+                        accent = accentCyan,
+                        modifier = Modifier.weight(1f),
+                        onClick = { config = MintlayerWidgetConfig.forPreset(WidgetPreset.BASIC) }
+                    )
+                    PresetChipButton(
+                        label = "PoolOps",
+                        selected = config.preset == WidgetPreset.POOLOPS,
+                        accent = accentEmerald,
+                        modifier = Modifier.weight(1f),
+                        onClick = { config = MintlayerWidgetConfig.forPreset(WidgetPreset.POOLOPS) }
+                    )
+                    PresetChipButton(
+                        label = "All",
+                        selected = config.preset == WidgetPreset.CUSTOM && activeCount == 8,
+                        accent = accentViolet,
+                        modifier = Modifier.weight(1f),
+                        onClick = { config = MintlayerWidgetConfig.forPreset(WidgetPreset.CUSTOM) }
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -345,97 +384,97 @@ private fun WidgetConfigScreen(
                 )
 
                 // Group 1: Basic User Sections
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = cardBg,
-                    border = BorderStroke(1.dp, borderColor),
-                    modifier = Modifier.fillMaxWidth()
+                Elevated3dCard(
+                    accentColor = accentCyan,
+                    containerColor = SurfaceDark,
+                    shape = AppThemeCardShape,
+                    contentPadding = PaddingValues(14.dp),
+                    verticalSpacing = 4.dp
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        SectionGroupHeader(
-                            title = "BASIC PULSE & STAKING",
-                            dotColor = accentCyan
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        SectionToggleRow(
-                            title = "Node & Sync Health",
-                            subtitle = "Live sync gauge, node/RPC status pills, peers & uptime",
-                            checked = config.showNodeSyncHealth,
-                            accent = accentCyan,
-                            onCheckedChange = { config = config.copy(showNodeSyncHealth = it).withDerivedPreset() }
-                        )
-                        HorizontalDivider(color = borderColor, thickness = 0.6.dp)
-                        SectionToggleRow(
-                            title = "Wallet & Staking Overview",
-                            subtitle = "3-column liquid, staked & rewards KPIs with Hide Balances",
-                            checked = config.showWalletStaking,
-                            accent = accentViolet,
-                            onCheckedChange = { config = config.copy(showWalletStaking = it).withDerivedPreset() }
-                        )
-                        HorizontalDivider(color = borderColor, thickness = 0.6.dp)
-                        SectionToggleRow(
-                            title = "Network Pulse",
-                            subtitle = "Chain height, ~120s average block pace & freshness badge",
-                            checked = config.showNetworkPulse,
-                            accent = accentCyan,
-                            onCheckedChange = { config = config.copy(showNetworkPulse = it).withDerivedPreset() }
-                        )
-                    }
+                    SectionGroupHeader(
+                        title = "BASIC PULSE & STAKING",
+                        iconKind = Mintlayer3dIconKind.RADAR_EXPLORER,
+                        accent = accentCyan
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    SectionToggleRow(
+                        title = "Node & Sync Health",
+                        subtitle = "Live sync gauge, node/RPC status pills, peers & uptime",
+                        checked = config.showNodeSyncHealth,
+                        accent = accentCyan,
+                        onCheckedChange = { config = config.copy(showNodeSyncHealth = it).withDerivedPreset() }
+                    )
+                    HorizontalDivider(color = borderColor.copy(alpha = 0.6f), thickness = 0.6.dp)
+                    SectionToggleRow(
+                        title = "Wallet & Staking Overview",
+                        subtitle = "3-column liquid, staked & rewards KPIs with Hide Balances",
+                        checked = config.showWalletStaking,
+                        accent = accentViolet,
+                        onCheckedChange = { config = config.copy(showWalletStaking = it).withDerivedPreset() }
+                    )
+                    HorizontalDivider(color = borderColor.copy(alpha = 0.6f), thickness = 0.6.dp)
+                    SectionToggleRow(
+                        title = "Network Pulse",
+                        subtitle = "Chain height, ~120s average block pace & freshness badge",
+                        checked = config.showNetworkPulse,
+                        accent = accentCyan,
+                        onCheckedChange = { config = config.copy(showNetworkPulse = it).withDerivedPreset() }
+                    )
                 }
 
                 // Group 2: PoolOps Operator Sections
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = cardBg,
-                    border = BorderStroke(1.dp, borderColor),
-                    modifier = Modifier.fillMaxWidth()
+                Elevated3dCard(
+                    accentColor = accentEmerald,
+                    containerColor = SurfaceDark,
+                    shape = AppThemeCardShape,
+                    contentPadding = PaddingValues(14.dp),
+                    verticalSpacing = 4.dp
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        SectionGroupHeader(
-                            title = "POOLOPS OPERATOR TELEMETRY",
-                            dotColor = accentEmerald
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        SectionToggleRow(
-                            title = "Fleet Yield & Blocks",
-                            subtitle = "Pools, fleet stake, est. daily yield & 24h/7d/30d block pills",
-                            checked = config.showFleetYield,
-                            accent = accentEmerald,
-                            onCheckedChange = { config = config.copy(showFleetYield = it).withDerivedPreset() }
-                        )
-                        HorizontalDivider(color = borderColor, thickness = 0.6.dp)
-                        SectionToggleRow(
-                            title = "Autopilot & Harvest Queue",
-                            subtitle = "Eligible queue, staggered batch count & auto-harvested ML",
-                            checked = config.showHarvestQueue,
-                            accent = Color(0xFFFBBF24),
-                            onCheckedChange = { config = config.copy(showHarvestQueue = it).withDerivedPreset() }
-                        )
-                        HorizontalDivider(color = borderColor, thickness = 0.6.dp)
-                        SectionToggleRow(
-                            title = "RPC & Indexer Telemetry",
-                            subtitle = "wallet-rpc latency, 120s cache fresh/total & 429/errors",
-                            checked = config.showRpcIndexer,
-                            accent = accentCyan,
-                            onCheckedChange = { config = config.copy(showRpcIndexer = it).withDerivedPreset() }
-                        )
-                        HorizontalDivider(color = borderColor, thickness = 0.6.dp)
-                        SectionToggleRow(
-                            title = "PC Safety & Scaling Headroom",
-                            subtitle = "Live RAM gauge bar, tier pill, pool cap & SSD free headroom",
-                            checked = config.showPcSafety,
-                            accent = accentCyan,
-                            onCheckedChange = { config = config.copy(showPcSafety = it).withDerivedPreset() }
-                        )
-                        HorizontalDivider(color = borderColor, thickness = 0.6.dp)
-                        SectionToggleRow(
-                            title = "Fleet Alerts & Anomalies",
-                            subtitle = "Tinted nominal emerald or amber/coral alert status banner",
-                            checked = config.showFleetAlerts,
-                            accent = accentEmerald,
-                            onCheckedChange = { config = config.copy(showFleetAlerts = it).withDerivedPreset() }
-                        )
-                    }
+                    SectionGroupHeader(
+                        title = "POOLOPS OPERATOR TELEMETRY",
+                        iconKind = Mintlayer3dIconKind.STAKING_POOLS,
+                        accent = accentEmerald
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    SectionToggleRow(
+                        title = "Fleet Yield & Blocks",
+                        subtitle = "Pools, fleet stake, est. daily yield & 24h/7d/30d block pills",
+                        checked = config.showFleetYield,
+                        accent = accentEmerald,
+                        onCheckedChange = { config = config.copy(showFleetYield = it).withDerivedPreset() }
+                    )
+                    HorizontalDivider(color = borderColor.copy(alpha = 0.6f), thickness = 0.6.dp)
+                    SectionToggleRow(
+                        title = "Autopilot & Harvest Queue",
+                        subtitle = "Eligible queue, staggered batch count & auto-harvested ML",
+                        checked = config.showHarvestQueue,
+                        accent = WhaleGold,
+                        onCheckedChange = { config = config.copy(showHarvestQueue = it).withDerivedPreset() }
+                    )
+                    HorizontalDivider(color = borderColor.copy(alpha = 0.6f), thickness = 0.6.dp)
+                    SectionToggleRow(
+                        title = "RPC & Indexer Telemetry",
+                        subtitle = "wallet-rpc latency, 120s cache fresh/total & 429/errors",
+                        checked = config.showRpcIndexer,
+                        accent = accentCyan,
+                        onCheckedChange = { config = config.copy(showRpcIndexer = it).withDerivedPreset() }
+                    )
+                    HorizontalDivider(color = borderColor.copy(alpha = 0.6f), thickness = 0.6.dp)
+                    SectionToggleRow(
+                        title = "PC Safety & Scaling Headroom",
+                        subtitle = "Live RAM gauge bar, tier pill, pool cap & SSD free headroom",
+                        checked = config.showPcSafety,
+                        accent = accentCyan,
+                        onCheckedChange = { config = config.copy(showPcSafety = it).withDerivedPreset() }
+                    )
+                    HorizontalDivider(color = borderColor.copy(alpha = 0.6f), thickness = 0.6.dp)
+                    SectionToggleRow(
+                        title = "Fleet Alerts & Anomalies",
+                        subtitle = "Tinted nominal emerald or amber/coral alert status banner",
+                        checked = config.showFleetAlerts,
+                        accent = accentEmerald,
+                        onCheckedChange = { config = config.copy(showFleetAlerts = it).withDerivedPreset() }
+                    )
                 }
             }
 
@@ -445,26 +484,30 @@ private fun WidgetConfigScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                OutlinedButton(
+                Tactile3dOutlinedButton(
                     onClick = onCancel,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, borderColor),
+                    accentColor = TextSecondary,
+                    cornerRadius = 12.dp,
                     modifier = Modifier
                         .weight(1f)
-                        .height(46.dp)
+                        .height(48.dp)
                 ) {
-                    Text("Cancel", color = Color(0xFFCBD5E1), fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "Cancel",
+                        color = TextSecondary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.5.sp
+                    )
                 }
-                Button(
+                Tactile3dButton(
                     onClick = { onSave(config) },
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF00E5FF),
-                        contentColor = Color(0xFF050B17)
-                    ),
+                    containerColor = accentCyan,
+                    contentColor = OnAccentPrimary,
+                    accentColor = accentCyan,
+                    cornerRadius = 12.dp,
                     modifier = Modifier
                         .weight(1.7f)
-                        .height(46.dp)
+                        .height(48.dp)
                 ) {
                     Text(
                         text = "Apply to Home Screen",
@@ -485,25 +528,33 @@ private fun LiveWidgetMiniPreview(
     maskSensitive: Boolean
 ) {
     val widgetShellBrush = Brush.linearGradient(
-        colors = listOf(Color(0xFF060E1C), Color(0xFF0A172A), Color(0xFF0E273A))
+        colors = listOf(Color(0xFF040914), Color(0xFF071220), Color(0xFF0B2030))
     )
     val topGlowBrush = if (isPoolOpsWidget) {
-        Brush.horizontalGradient(listOf(Color(0x44FBBF24), Color(0xFF00E676), Color(0x4400E5FF)))
+        Brush.horizontalGradient(listOf(Color(0x44FFB703), Color(0xFF37DB8C), Color(0x4400E5FF)))
     } else {
-        Brush.horizontalGradient(listOf(Color(0x4400E676), Color(0xFF00E5FF), Color(0x4400E676)))
+        Brush.horizontalGradient(listOf(Color(0x4400E5FF), Color(0xFF37DB8C), Color(0x4400E5FF)))
     }
     val presetAccent = when (config.preset) {
         WidgetPreset.BASIC -> Color(0xFF38BDF8)
-        WidgetPreset.POOLOPS -> Color(0xFF34D399)
+        WidgetPreset.POOLOPS -> Color(0xFF37DB8C)
         WidgetPreset.CUSTOM -> Color(0xFFD8B4FE)
     }
 
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color(0xFF02050A))
+            .border(1.dp, Color(0xFF19334C), RoundedCornerShape(20.dp))
+            .padding(bottom = 3.dp)
+    ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
             .background(widgetShellBrush)
-            .border(1.2.dp, Color(0xFF2B4F73), RoundedCornerShape(20.dp))
+            .border(1.2.dp, Color(0xFF28506F), RoundedCornerShape(20.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
@@ -524,17 +575,19 @@ private fun LiveWidgetMiniPreview(
         ) {
             Box(
                 modifier = Modifier
-                    .size(24.dp)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(Color(0xFF050B17))
-                    .border(1.dp, Color(0xFF307899), RoundedCornerShape(7.dp))
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF060E1B))
+                    .border(1.dp, Color(0xFF378B8C), RoundedCornerShape(8.dp))
                     .padding(2.dp)
             ) {
                 Image(
-                    painter = painterResource(id = R.drawable.ic_mintlayer_aio_fg),
+                    painter = painterResource(id = R.drawable.ic_mintlayer_aio_badge),
                     contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
                 )
             }
             Spacer(modifier = Modifier.width(7.dp))
@@ -590,14 +643,15 @@ private fun LiveWidgetMiniPreview(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 11.dp, vertical = 8.dp),
+                        .padding(horizontal = 11.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
+                    CoinOrTokenIcon(symbol = "ML", size = 18.dp)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    TabularKpiText(
                         text = px,
                         color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 22.sp
+                        fontSize = 21.sp
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Surface(
@@ -778,6 +832,7 @@ private fun LiveWidgetMiniPreview(
             )
         }
     }
+    }
 }
 
 @Composable
@@ -785,26 +840,35 @@ private fun MiniPreviewCard(
     accent: Color,
     content: @Composable () -> Unit
 ) {
-    Row(
+    val cardShape = RoundedCornerShape(12.dp)
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min)
-            .clip(RoundedCornerShape(11.dp))
-            .background(Color(0xFF101C2F))
-            .border(0.8.dp, Color(0xFF223755), RoundedCornerShape(11.dp))
+            .clip(cardShape)
+            .background(Color(0xFF030812))
+            .padding(bottom = 2.dp)
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .width(3.5.dp)
-                .fillMaxHeight()
-                .background(accent)
-        )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 8.dp, vertical = 6.dp)
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .clip(cardShape)
+                .background(Brush.verticalGradient(listOf(Color(0xFF122136), Color(0xFF0A1424))))
+                .border(0.9.dp, Color(0xFF274263), cardShape)
         ) {
-            content()
+            Box(
+                modifier = Modifier
+                    .width(3.5.dp)
+                    .fillMaxHeight()
+                    .background(accent)
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp, vertical = 7.dp)
+            ) {
+                content()
+            }
         }
     }
 }
@@ -816,20 +880,27 @@ private fun MiniKpiCell(
     valueColor: Color,
     modifier: Modifier = Modifier
 ) {
-    Column(modifier = modifier) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color(0xFF040A14))
+            .border(0.6.dp, Color(0xFF1E3654), RoundedCornerShape(8.dp))
+            .padding(horizontal = 6.dp, vertical = 4.dp)
+    ) {
         Text(
             text = value,
             color = valueColor,
             fontWeight = FontWeight.Bold,
-            fontSize = 11.sp,
+            fontSize = 10.5.sp,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = TABULAR_NUMERALS_FEATURE_SETTINGS)
         )
         Text(
             text = label,
             color = Color(0xFF94A3B8),
             fontWeight = FontWeight.Bold,
-            fontSize = 8.5.sp,
+            fontSize = 8.sp,
             maxLines = 1
         )
     }
@@ -845,8 +916,8 @@ private fun MiniGradientBar(
             .fillMaxWidth()
             .height(6.dp)
             .clip(RoundedCornerShape(999.dp))
-            .background(Color(0xFF081220))
-            .border(0.5.dp, Color(0xFF1E3554), RoundedCornerShape(999.dp))
+            .background(Color(0xFF050B16))
+            .border(0.6.dp, Color(0xFF213C5E), RoundedCornerShape(999.dp))
     ) {
         Box(
             modifier = Modifier
@@ -861,20 +932,21 @@ private fun MiniGradientBar(
 @Composable
 private fun SectionGroupHeader(
     title: String,
-    dotColor: Color
+    iconKind: Mintlayer3dIconKind,
+    accent: Color
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            modifier = Modifier
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(dotColor)
+        Mintlayer3dIconBadge(
+            kind = iconKind,
+            accentColor = accent,
+            badgeSize = 24.dp,
+            iconSize = 14.dp
         )
-        Spacer(modifier = Modifier.width(7.dp))
+        Spacer(modifier = Modifier.width(8.dp))
         Text(
             text = title,
-            color = dotColor,
-            fontFamily = FontFamily.Monospace,
+            color = accent,
+            fontFamily = RobotoMonoFontFamily,
             fontWeight = FontWeight.Bold,
             fontSize = 11.sp
         )
@@ -889,22 +961,15 @@ private fun PresetChipButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    OutlinedButton(
+    Tactile3dPill(
+        label = label,
+        selected = selected,
         onClick = onClick,
-        modifier = modifier.height(40.dp),
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(if (selected) 1.5.dp else 1.dp, if (selected) accent else Color(0xFF243652)),
-        colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = if (selected) accent.copy(alpha = 0.18f) else Color(0xFF0E1A2C),
-            contentColor = if (selected) accent else Color(0xFF94A3B8)
-        )
-    ) {
-        Text(
-            text = label,
-            fontWeight = FontWeight.Bold,
-            fontSize = 12.5.sp
-        )
-    }
+        accentColor = accent,
+        cornerRadius = 10.dp,
+        minHeight = 38.dp,
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -925,13 +990,13 @@ private fun SectionToggleRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                color = Color(0xFFF8FAFC),
+                color = TextPrimary,
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.SemiBold
             )
             Text(
                 text = subtitle,
-                color = Color(0xFF94A3B8),
+                color = TextMuted,
                 fontSize = 11.5.sp,
                 lineHeight = 15.sp
             )
@@ -940,10 +1005,10 @@ private fun SectionToggleRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color(0xFF050B17),
+                checkedThumbColor = OnAccentPrimary,
                 checkedTrackColor = accent,
-                uncheckedThumbColor = Color(0xFF94A3B8),
-                uncheckedTrackColor = Color(0xFF1E293B)
+                uncheckedThumbColor = TextMuted,
+                uncheckedTrackColor = SurfaceRecessed
             )
         )
     }

@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -94,19 +95,28 @@ import com.example.ui.components.DropdownOverlayHost
 import com.example.ui.components.LocalBech32mDisplayMode
 import com.example.ui.components.LocalCardDisplayMode
 import com.example.ui.components.LocalGlobalModalsMounted
+import com.example.ui.components.Mintlayer3dIcon
+import com.example.ui.components.Mintlayer3dIconBadge
+import com.example.ui.components.Mintlayer3dIconKind
 import com.example.ui.components.PoolOpsGlobalDialogsHost
 import com.example.ui.components.StakingAndTxGlobalDialogsHost
+import com.example.ui.components.Tactile3dButton
+import com.example.ui.components.Tactile3dIconButton
+import com.example.ui.components.Tactile3dPill
 import com.example.ui.components.ThemeStudioScreen
 import com.example.ui.components.TopBarApiHeartbeatDotButton
 import com.example.ui.components.TradingViewChartHubScreen
 import com.example.ui.components.currentCardSpacing
 import com.example.ui.components.openValidatedAppReleaseUrl
+import com.example.ui.components.rememberTactilePressProgress
 import com.example.ui.components.safeReadClipboardText
 import com.example.ui.dialogs.AppSelfUpdateDialog
 import com.example.ui.dialogs.StakingPoolDetailBottomSheet
 import com.example.ui.dialogs.WalletDetailBottomSheet
 import com.example.ui.theme.ActiveVisualThemeState
 import com.example.ui.theme.AppThemeChipCornerRadius
+import com.example.ui.theme.AppThemeNavPillCornerRadius
+import com.example.ui.theme.AppThemeSubCardCornerRadius
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
@@ -117,11 +127,14 @@ import com.example.ui.theme.OnAccentWarning
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.SurfaceRecessed
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WhaleGold
 import com.example.ui.theme.appTheme3dGlossPill
+import com.example.ui.theme.appTheme3dSunkenWell
+import com.example.ui.theme.appThemeTactileSurface
 import com.example.ui.theme.visualThemeAtmosphereBackdrop
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
 import com.example.util.AppSelfUpdateState
@@ -131,7 +144,8 @@ import com.example.util.AppUpdateChecker
 data class NavItem(
     val title: String,
     val subtitle: String,
-    val testTag: String
+    val testTag: String,
+    val iconKind: Mintlayer3dIconKind
 )
 
 @Composable
@@ -240,10 +254,10 @@ fun MainScreen(
     // 4 Thumb-Friendly Primary Bottom Hubs (Wallet, Trade, Stake, Explorer)
     val primaryHubItems = remember {
         listOf(
-            NavItem("Wallet", "ML & BTC", "nav_wallets"),
-            NavItem("Trade", "Swap & Bridge", "nav_chart"),
-            NavItem("Stake", "Pools & Rewards", "nav_staking"),
-            NavItem("Explorer", "Blocks & Search", "nav_feed")
+            NavItem("Wallet", "ML & BTC", "nav_wallets", Mintlayer3dIconKind.WALLET_VAULT),
+            NavItem("Trade", "Swap & Bridge", "nav_chart", Mintlayer3dIconKind.DEX_SWAP_BRIDGE),
+            NavItem("Stake", "Pools & Ops", "nav_staking", Mintlayer3dIconKind.STAKING_POOLS),
+            NavItem("Explorer", "Radar & Tip", "nav_feed", Mintlayer3dIconKind.RADAR_EXPLORER)
         )
     }
 
@@ -289,77 +303,91 @@ fun MainScreen(
                     },
                     bottomBar = {
                         if (!isActiveChartFullScreen) {
-                            Column(
+                            val navDockShape = RoundedCornerShape(22.dp)
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(SurfaceElevated)
+                                    .background(Color.Transparent)
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
                                     .testTag("main_bottom_nav")
                             ) {
-                                HorizontalDivider(thickness = 0.5.dp, color = BorderSubtle.copy(alpha = 0.65f))
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(androidx.compose.foundation.layout.IntrinsicSize.Min)
-                                        .defaultMinSize(minHeight = 56.dp)
-                                        .padding(horizontal = 4.dp, vertical = 3.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        .defaultMinSize(minHeight = 62.dp)
+                                        .appThemeTactileSurface(shape = navDockShape)
+                                        .clip(navDockShape)
+                                        .background(SurfaceDark)
+                                        .appTheme3dSunkenWell(
+                                            containerColor = SurfaceRecessed,
+                                            accentColor = NeonCyan,
+                                            cornerRadius = 22.dp,
+                                            insetDp = 2.dp
+                                        )
+                                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     primaryHubItems.forEachIndexed { index, item ->
                                         val isSelected = currentNavIndex == index
+                                        val interactionSource = remember { MutableInteractionSource() }
+                                        val pressProgress = rememberTactilePressProgress(interactionSource)
                                         val slotBackground by animateColorAsState(
                                             targetValue = if (isSelected) NeonCyan else SurfaceElevated,
-                                            animationSpec = tween(durationMillis = 220),
+                                            animationSpec = tween(durationMillis = 200),
                                             label = "bottomNavSlotBg_$index"
                                         )
+                                        val pillShape = RoundedCornerShape(17.dp)
+                                        val iconAccent = when {
+                                            isSelected -> OnAccentPrimary
+                                            ActiveVisualThemeState.isChromostereopsis -> BorderSubtle
+                                            else -> NeonCyan
+                                        }
                                         Box(
                                             contentAlignment = Alignment.Center,
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .fillMaxHeight()
-                                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                                .clip(RoundedCornerShape(8.dp))
+                                                .defaultMinSize(minWidth = 48.dp, minHeight = 52.dp)
+                                                .clip(pillShape)
                                                 .appTheme3dGlossPill(
                                                     containerColor = slotBackground,
                                                     accentColor = NeonCyan,
-                                                    cornerRadius = 8.dp,
+                                                    cornerRadius = 17.dp,
                                                     isSelected = isSelected,
-                                                    insetDp = 1.dp
+                                                    pressProgressProvider = { pressProgress.value }
                                                 )
                                                 .semantics {
                                                     role = Role.Tab
                                                     selected = isSelected
                                                 }
-                                                .clickable {
+                                                .clickable(
+                                                    interactionSource = interactionSource,
+                                                    indication = null
+                                                ) {
                                                     viewModel.setNavIndex(index)
                                                 }
                                                 .testTag(item.testTag)
                                         ) {
                                             Column(
                                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.Center,
-                                                modifier = Modifier.padding(horizontal = 2.dp, vertical = 3.dp)
+                                                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                                                modifier = Modifier.padding(horizontal = 3.dp, vertical = 4.dp)
                                             ) {
-                                                Text(
-                                                    text = item.title,
-                                                    fontWeight = FontWeight.Black,
-                                                    color = if (isSelected) OnAccentPrimary else TextPrimary,
-                                                    fontFamily = RobotoMonoFontFamily,
-                                                    fontSize = 13.sp,
-                                                    lineHeight = 14.sp,
-                                                    softWrap = true,
-                                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                                    style = TextStyle(
-                                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
-                                                    )
+                                                Mintlayer3dIcon(
+                                                    kind = item.iconKind,
+                                                    size = 19.dp,
+                                                    accentColor = iconAccent,
+                                                    secondaryColor = if (isSelected) OnAccentPrimary.copy(alpha = 0.85f) else Color.Unspecified
                                                 )
                                                 Text(
-                                                    text = item.subtitle,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = if (isSelected) OnAccentPrimary.copy(alpha = 0.88f) else TextSecondary,
+                                                    text = item.title,
+                                                    fontWeight = if (isSelected) FontWeight.Black else FontWeight.Bold,
+                                                    color = if (isSelected) OnAccentPrimary else TextPrimary,
                                                     fontFamily = RobotoMonoFontFamily,
-                                                    fontSize = 11.sp,
-                                                    lineHeight = 12.sp,
+                                                    fontSize = 11.5.sp,
+                                                    lineHeight = 13.sp,
                                                     softWrap = true,
                                                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                                                     style = TextStyle(
@@ -571,9 +599,11 @@ private fun TopUtilityAndGlobalSearchHeader(
 
     @Composable
     fun AlertsHeaderIconButton(modifier: Modifier = Modifier) {
+        val interactionSource = remember { MutableInteractionSource() }
+        val pressProgress = rememberTactilePressProgress(interactionSource)
         val slotBackground by animateColorAsState(
             targetValue = if (isAlertsStreamActive) NeonCyan else SurfaceElevated,
-            animationSpec = tween(durationMillis = 220),
+            animationSpec = tween(durationMillis = 200),
             label = "topBarAlertsSlotBg"
         )
         val iconTint = when {
@@ -590,9 +620,14 @@ private fun TopUtilityAndGlobalSearchHeader(
                     accentColor = if (alertsCount > 0) WhaleGold else NeonCyan,
                     cornerRadius = 11.dp,
                     isSelected = isAlertsStreamActive,
-                    insetDp = 2.dp
+                    insetDp = 2.dp,
+                    pressProgressProvider = { pressProgress.value }
                 )
-                .clickable { onOpenAlerts() }
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onOpenAlerts
+                )
                 .testTag("nav_alerts"),
             contentAlignment = Alignment.Center
         ) {
@@ -608,19 +643,20 @@ private fun TopUtilityAndGlobalSearchHeader(
                         }
                     }
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Notifications,
-                        contentDescription = "Alerts",
-                        tint = iconTint,
-                        modifier = Modifier.size(20.dp)
+                    Mintlayer3dIcon(
+                        kind = Mintlayer3dIconKind.ALERTS_BELL,
+                        size = 21.dp,
+                        accentColor = iconTint,
+                        statusDotColor = WhaleGold,
+                        contentDescriptionText = "Alerts"
                     )
                 }
             } else {
-                Icon(
-                    imageVector = Icons.Default.Notifications,
-                    contentDescription = "Alerts",
-                    tint = iconTint,
-                    modifier = Modifier.size(20.dp)
+                Mintlayer3dIcon(
+                    kind = Mintlayer3dIconKind.ALERTS_BELL,
+                    size = 21.dp,
+                    accentColor = iconTint,
+                    contentDescriptionText = "Alerts"
                 )
             }
         }
@@ -628,9 +664,11 @@ private fun TopUtilityAndGlobalSearchHeader(
 
     @Composable
     fun ThemeHeaderIconButton(modifier: Modifier = Modifier) {
+        val interactionSource = remember { MutableInteractionSource() }
+        val pressProgress = rememberTactilePressProgress(interactionSource)
         val slotBackground by animateColorAsState(
             targetValue = if (isThemeStudioActive) NeonCyan else SurfaceElevated,
-            animationSpec = tween(durationMillis = 220),
+            animationSpec = tween(durationMillis = 200),
             label = "topBarThemeSlotBg"
         )
         Box(
@@ -642,21 +680,26 @@ private fun TopUtilityAndGlobalSearchHeader(
                     accentColor = NeonCyan,
                     cornerRadius = 11.dp,
                     isSelected = isThemeStudioActive,
-                    insetDp = 2.dp
+                    insetDp = 2.dp,
+                    pressProgressProvider = { pressProgress.value }
                 )
-                .clickable { onOpenThemeStudio() }
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onOpenThemeStudio
+                )
                 .testTag("nav_theme_studio"),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = Icons.Default.Palette,
-                contentDescription = "Theme Studio",
-                tint = when {
+            Mintlayer3dIcon(
+                kind = Mintlayer3dIconKind.THEME_STUDIO_GEM,
+                size = 21.dp,
+                accentColor = when {
                     isThemeStudioActive -> OnAccentPrimary
                     ActiveVisualThemeState.isChromostereopsis -> BorderSubtle
                     else -> NeonCyan
                 },
-                modifier = Modifier.size(20.dp)
+                contentDescriptionText = "Theme Studio"
             )
         }
     }
@@ -664,9 +707,11 @@ private fun TopUtilityAndGlobalSearchHeader(
     @Composable
     fun GuideHeaderIconButton(modifier: Modifier = Modifier) {
         val isGuideActive = currentNavIndex == 5
+        val interactionSource = remember { MutableInteractionSource() }
+        val pressProgress = rememberTactilePressProgress(interactionSource)
         val slotBackground by animateColorAsState(
             targetValue = if (isGuideActive) NeonCyan else SurfaceElevated,
-            animationSpec = tween(durationMillis = 220),
+            animationSpec = tween(durationMillis = 200),
             label = "topBarGuideSlotBg"
         )
         Box(
@@ -678,21 +723,26 @@ private fun TopUtilityAndGlobalSearchHeader(
                     accentColor = NeonCyan,
                     cornerRadius = 11.dp,
                     isSelected = isGuideActive,
-                    insetDp = 2.dp
+                    insetDp = 2.dp,
+                    pressProgressProvider = { pressProgress.value }
                 )
-                .clickable { onOpenGuide() }
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onOpenGuide
+                )
                 .testTag("nav_guide"),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                contentDescription = "Guide",
-                tint = when {
+            Mintlayer3dIcon(
+                kind = Mintlayer3dIconKind.GUIDE_CODEX,
+                size = 21.dp,
+                accentColor = when {
                     isGuideActive -> OnAccentPrimary
                     ActiveVisualThemeState.isChromostereopsis -> BorderSubtle
                     else -> TextPrimary
                 },
-                modifier = Modifier.size(20.dp)
+                contentDescriptionText = "Guide"
             )
         }
     }
@@ -700,9 +750,11 @@ private fun TopUtilityAndGlobalSearchHeader(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(SurfaceElevated)
+            .background(SurfaceRecessed)
     ) {
         if (currentNavIndex >= 4) {
+            val backInteraction = remember { MutableInteractionSource() }
+            val backPress = rememberTactilePressProgress(backInteraction)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -722,9 +774,14 @@ private fun TopUtilityAndGlobalSearchHeader(
                             accentColor = NeonCyan,
                             cornerRadius = 11.dp,
                             isSelected = false,
-                            insetDp = 2.dp
+                            insetDp = 2.dp,
+                            pressProgressProvider = { backPress.value }
                         )
-                        .clickable { onBackToHub() }
+                        .clickable(
+                            interactionSource = backInteraction,
+                            indication = null,
+                            onClick = onBackToHub
+                        )
                         .padding(horizontal = 8.dp)
                         .testTag("header_back_to_hub_btn"),
                     horizontalArrangement = Arrangement.Center,
@@ -846,13 +903,13 @@ private fun WalletAndTxSearchDialog(
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.Search,
-                    contentDescription = null,
-                    tint = NeonCyan,
-                    modifier = Modifier.size(20.dp)
+                Mintlayer3dIconBadge(
+                    kind = Mintlayer3dIconKind.RADAR_EXPLORER,
+                    badgeSize = 34.dp,
+                    iconSize = 19.dp,
+                    accentColor = NeonCyan
                 )
                 Text(
                     text = "LOOK UP ADDRESS OR POOL",
@@ -936,8 +993,8 @@ private fun WalletAndTxSearchDialog(
                         unfocusedBorderColor = BorderSubtle,
                         focusedTextColor = TextPrimary,
                         unfocusedTextColor = TextPrimary,
-                        focusedContainerColor = SurfaceElevated,
-                        unfocusedContainerColor = SurfaceElevated
+                        focusedContainerColor = SurfaceRecessed,
+                        unfocusedContainerColor = SurfaceRecessed
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1005,20 +1062,18 @@ private fun WalletAndTxSearchDialog(
             }
         },
         confirmButton = {
-            Button(
+            Tactile3dButton(
                 onClick = { onSubmitAddress(trimmedQuery) },
                 enabled = trimmedQuery.isNotEmpty(),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = NeonCyan,
-                    contentColor = OnAccentPrimary,
-                    disabledContainerColor = SurfaceElevated
-                ),
+                containerColor = NeonCyan,
+                contentColor = OnAccentPrimary,
+                minHeight = 44.dp,
                 modifier = Modifier.testTag("global_search_submit_btn")
             ) {
                 Text(
                     text = "INSPECT",
                     fontFamily = RobotoMonoFontFamily,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Black,
                     fontSize = 14.sp
                 )
             }
@@ -1048,69 +1103,58 @@ private fun UnifiedWalletsHubContainer(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianBackground)
+            .background(Color.Transparent)
     ) {
-        // Clean inline Wallet mode bar (zero floating edge bubbles blocking content)
+        // Tactile recessed 3D Wallet mode dock
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(SurfaceElevated)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .appTheme3dSunkenWell(
+                    containerColor = SurfaceRecessed,
+                    accentColor = NeonCyan,
+                    cornerRadius = 14.dp
+                )
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             listOf(
-                Triple(0, "MY WALLET", "nav_tracker"),
-                Triple(1, "ADDRESS BOOK", "nav_wallets_watchlist")
-            ).forEach { (idx, label, tag) ->
+                Triple(0, "MY WALLET", "nav_tracker" to Mintlayer3dIconKind.WALLET_VAULT),
+                Triple(1, "ADDRESS BOOK", "nav_wallets_watchlist" to Mintlayer3dIconKind.ADDRESS_BOOK)
+            ).forEach { (idx, label, tagAndIcon) ->
+                val (tag, iconKind) = tagAndIcon
                 val selected = selectedSubTab == idx
-                Box(
-                    contentAlignment = Alignment.Center,
+                Tactile3dPill(
+                    label = label,
+                    selected = selected,
+                    onClick = { onSelectSubTab(idx) },
+                    accentColor = NeonCyan,
+                    selectedContentColor = OnAccentPrimary,
+                    unselectedContainerColor = SurfaceDark,
+                    cornerRadius = 10.dp,
+                    minHeight = 42.dp,
+                    fontSize = 12.sp,
+                    leadingIcon = iconKind,
                     modifier = Modifier
                         .weight(1f)
-                        .defaultMinSize(minHeight = 42.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (selected) NeonCyan else SurfaceDark)
-                        .border(
-                            width = 1.dp,
-                            color = if (selected) NeonCyan else BorderSubtle,
-                            shape = RoundedCornerShape(8.dp)
-                        )
-                        .clickable { onSelectSubTab(idx) }
-                        .padding(horizontal = 8.dp, vertical = 8.dp)
                         .testTag(tag)
-                ) {
-                    Text(
-                        text = label,
-                        color = if (selected) OnAccentPrimary else TextSecondary,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 12.sp,
-                        lineHeight = 15.sp,
-                        softWrap = true,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
-                }
+                )
             }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .defaultMinSize(minWidth = 42.dp, minHeight = 42.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(SurfaceDark)
-                    .border(1.dp, MintlayerGreen.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
-                    .clickable(
-                        role = Role.Button,
-                        onClickLabel = "Save address or pool",
-                        onClick = {
-                            if (selectedSubTab != 1) {
-                                onSelectSubTab(1)
-                            }
-                            requestAddWalletCounter++
-                        }
-                    )
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
-                    .testTag("wallet_add_inline_btn")
+            Tactile3dIconButton(
+                onClick = {
+                    if (selectedSubTab != 1) {
+                        onSelectSubTab(1)
+                    }
+                    requestAddWalletCounter++
+                },
+                accentColor = MintlayerGreen,
+                containerColor = SurfaceDark,
+                cornerRadius = 10.dp,
+                minSize = 42.dp,
+                onClickLabel = "Save address or pool",
+                modifier = Modifier.testTag("wallet_add_inline_btn")
             ) {
                 Icon(
                     imageVector = Icons.Default.Add,
@@ -1119,20 +1163,14 @@ private fun UnifiedWalletsHubContainer(
                     modifier = Modifier.size(18.dp)
                 )
             }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .defaultMinSize(minWidth = 42.dp, minHeight = 42.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(SurfaceDark)
-                    .border(1.dp, NeonCyan.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
-                    .clickable(
-                        role = Role.Button,
-                        onClickLabel = "Look up address or pool",
-                        onClick = onOpenSearchDialog
-                    )
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
-                    .testTag("wallet_search_inline_btn")
+            Tactile3dIconButton(
+                onClick = onOpenSearchDialog,
+                accentColor = NeonCyan,
+                containerColor = SurfaceDark,
+                cornerRadius = 10.dp,
+                minSize = 42.dp,
+                onClickLabel = "Look up address or pool",
+                modifier = Modifier.testTag("wallet_search_inline_btn")
             ) {
                 Icon(
                     imageVector = Icons.Default.Search,
@@ -1142,7 +1180,6 @@ private fun UnifiedWalletsHubContainer(
                 )
             }
         }
-        HorizontalDivider(thickness = 0.5.dp, color = BorderSubtle.copy(alpha = 0.7f))
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (selectedSubTab) {
@@ -1167,13 +1204,13 @@ private fun PersonalSelfCustodyWalletScreen(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .background(ObsidianBackground)
+            .background(Color.Transparent)
             .testTag("live_wallet_tracker_screen"),
         contentPadding = PaddingValues(
             start = spacing.listContentPadding,
             end = spacing.listContentPadding,
-            top = spacing.listContentPadding,
-            bottom = 64.dp
+            top = 2.dp,
+            bottom = 28.dp
         ),
         verticalArrangement = Arrangement.spacedBy(spacing.cardVerticalGap)
     ) {
@@ -1193,16 +1230,22 @@ private fun UnifiedIntelHubContainer(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianBackground)
+            .background(Color.Transparent)
             .testTag("stake_tab_container")
     ) {
-        // Clean inline Stake mode bar matching MY WALLET | SAVED ADDRESSES
+        // Tactile recessed 3D Stake mode dock
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(SurfaceElevated)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .appTheme3dSunkenWell(
+                    containerColor = SurfaceRecessed,
+                    accentColor = NeonCyan,
+                    cornerRadius = 14.dp
+                )
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             listOf(
@@ -1211,49 +1254,31 @@ private fun UnifiedIntelHubContainer(
             ).forEach { (idx, label, tag) ->
                 val selected = selectedSubTab == idx
                 val activeAccent = if (idx == 1) WhaleGold else NeonCyan
-                Box(
-                    contentAlignment = Alignment.Center,
+                val selectedContent = if (idx == 1) OnAccentWarning else OnAccentPrimary
+                Tactile3dPill(
+                    label = label,
+                    selected = selected,
+                    onClick = { onSelectSubTab(idx) },
+                    accentColor = activeAccent,
+                    selectedContentColor = selectedContent,
+                    unselectedContainerColor = SurfaceDark,
+                    cornerRadius = 10.dp,
+                    minHeight = 42.dp,
+                    fontSize = 12.sp,
+                    leadingContent = {
+                        Mintlayer3dIcon(
+                            kind = if (idx == 1) Mintlayer3dIconKind.POOLOPS_FLEET_YIELD else Mintlayer3dIconKind.STAKING_POOLS,
+                            size = 15.dp,
+                            accentColor = if (selected) selectedContent else activeAccent,
+                            statusDotColor = if (idx == 1 && isPoolOpsPaired) MintlayerGreen else null
+                        )
+                    },
                     modifier = Modifier
                         .weight(1f)
-                        .defaultMinSize(minHeight = 42.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (selected) activeAccent else SurfaceDark)
-                        .border(
-                            width = 1.dp,
-                            color = if (selected) activeAccent else BorderSubtle,
-                            shape = RoundedCornerShape(8.dp)
-                        )
-                        .clickable { onSelectSubTab(idx) }
-                        .padding(horizontal = 8.dp, vertical = 8.dp)
                         .testTag(tag)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (idx == 1 && isPoolOpsPaired) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (selected) OnAccentPrimary else MintlayerGreen)
-                            )
-                        }
-                        Text(
-                            text = label,
-                            color = if (selected) OnAccentPrimary else TextSecondary,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontWeight = FontWeight.Black,
-                            fontSize = 12.sp,
-                            lineHeight = 15.sp,
-                            softWrap = true,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                        )
-                    }
-                }
+                )
             }
         }
-        HorizontalDivider(thickness = 0.5.dp, color = BorderSubtle.copy(alpha = 0.7f))
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (selectedSubTab) {

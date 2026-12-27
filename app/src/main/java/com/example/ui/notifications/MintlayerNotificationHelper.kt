@@ -243,39 +243,12 @@ object MintlayerNotificationHelper {
             KEY_FLOATING_MENU_Y_FRACTION,
             NotificationPreferences.DEFAULT_FLOATING_MENU_Y_FRACTION
         ).coerceIn(0f, 1f)
-        val visualThemeName = sp.getString(KEY_VISUAL_THEME, AppVisualTheme.OLED_MINT_CHROME.name)
-        val visualTheme = AppVisualTheme.entries.firstOrNull { it.name == visualThemeName }
-            ?: when (visualThemeName) {
-                "ALABASTER_RELIEF", "PORCELAIN_ATELIER" -> AppVisualTheme.PEARL_PORCELAIN_GLOSS
-                "LIMESTONE_SOLID", "CHALK_MONOLITH" -> AppVisualTheme.DIAMOND_ICE_CRYSTAL
-                "TACTILE_CERAMIC", "GLAZED_LINEN" -> AppVisualTheme.CLOUD_FROSTED_ALABASTER
-                "CLEAN_LIGHT", "WARM_PAPER", "SOLAR_EDITORIAL" -> AppVisualTheme.SOLAR_QUARTZ_CHROME
-                "OBSIDIAN_DEPTH", "SAPPHIRE_ATRIUM", "ABYSSAL_TRENCH" -> AppVisualTheme.ABYSSAL_SEA_GLASS
-                "VELVET_CRIMSON" -> AppVisualTheme.RUBY_FACET_ICON
-                "ASTRAL_NEBULA" -> AppVisualTheme.NEBULA_FROSTED_VIOLET
-                "EMERALD_VAULT", "JADE_SANCTUM", "OBSIDIAN_LEDGER" -> AppVisualTheme.MINT_ENAMEL_ICON
-                "SAPPHIRE_REACTOR" -> AppVisualTheme.MIDNIGHT_SAPPHIRE_GEL
-                "VOLCANIC_CALDERA" -> AppVisualTheme.TOPAZ_SOLAR_GEM
-                "ECLIPSE_CORONA", "ONYX_BRASS" -> AppVisualTheme.OLED_LIQUID_GOLD
-                "NORD_FROST", "ARCTIC_NIGHTFALL" -> AppVisualTheme.ARCTIC_LIQUID_GLASS
-                "TITANIUM_MONOLITH", "TUNGSTEN_FORGE", "SMOKED_TITANIUM" -> AppVisualTheme.TITANIUM_GLOSS_SHELL
-                "KEVLAR_TACTICAL", "MATRIX", "PHOSPHOR_MATRIX" -> AppVisualTheme.CYBER_LIME_ENAMEL
-                "CARBON_MATTE", "CARBON_IGNITION" -> AppVisualTheme.CRIMSON_SUPERCAR_GLOSS
-                "COBALT_FOUNDRY", "IRONWORKS_NAVY", "COBALT_ANVIL" -> AppVisualTheme.COBALT_LACQUER_DOME
-                "GRAPHITE_STEALTH" -> AppVisualTheme.SMOKED_QUARTZ_LENS
-                "ANODIZED_BRONZE", "COPPER_ESPRESSO" -> AppVisualTheme.CHERRY_ESPRESSO_GLAZE
-                "GRAPHITE_PRISM", "AMETHYST_ALLOY" -> AppVisualTheme.ULTRAVIOLET_VINYL
-                "FOREST_CHRONO" -> AppVisualTheme.JADE_CERAMIC_GLOSS
-                "MIDNIGHT_BORDEAUX" -> AppVisualTheme.BORDEAUX_WINE_CRYSTAL
-                "PETROL_TURBINE" -> AppVisualTheme.HORIZON_TEAL_FROST
-                "BASALT_CHISEL", "BASALT_PRISM" -> AppVisualTheme.RAINDROP_SLATE_GLASS
-                "BRUTALIST", "SLATE_BUNKER", "AMBER_CRT", "CATHODE_AMBER" -> AppVisualTheme.AMBER_RESIN_CAPSULE
-                "GLASSMORPHIC", "AURORA_FROSTGLASS" -> AppVisualTheme.AURORA_BOREALIS_PANE
-                "SYNTHWAVE", "NEON_OUTRUN" -> AppVisualTheme.DRAGONFRUIT_NEON_GEM
-                "PITCH_OLED_INFRARED" -> AppVisualTheme.OLED_INFRARED_GLASS
-                "PITCH_OLED_MINT", "CYBER_TERMINAL" -> AppVisualTheme.OLED_MINT_CHROME
-                else -> AppVisualTheme.OLED_MINT_CHROME
-            }
+        val visualThemeName = sp.getString(KEY_VISUAL_THEME, AppVisualTheme.DEFAULT.name)
+        val visualTheme = AppVisualTheme.fromSavedNameOrDefault(visualThemeName)
+        if (!visualThemeName.isNullOrBlank() && visualThemeName != visualTheme.name) {
+            // Silently migrate removed/retired theme keys to the flagship default without disturbing any other setting
+            sp.edit().putString(KEY_VISUAL_THEME, visualTheme.name).apply()
+        }
         ActiveVisualThemeState.currentTheme = visualTheme
 
         val defaultSetNames = AlertTransactionType.entries.map { it.name }.toSet()

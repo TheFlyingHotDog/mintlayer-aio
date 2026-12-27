@@ -13,7 +13,7 @@
         android:paddingStart="11dp"
         android:paddingTop="9dp"
         android:paddingEnd="11dp"
-        android:paddingBottom="9dp">
+        android:paddingBottom="11dp">
 
         <TextView
             android:id="@+id/widget_alerts_line1"
@@ -23,9 +23,9 @@
             android:fontFamily="sans-serif"
             android:includeFontPadding="false"
             android:maxLines="2"
-            android:text="● All Systems Nominal"
-            android:textColor="#34D399"
-            android:textSize="12.5sp"
+            android:text="â— All Systems Nominal"
+            android:textColor="#45F0A1"
+            android:textSize="14sp"
             android:textStyle="bold" />
 
         <TextView
@@ -37,7 +37,7 @@
             android:fontFamily="sans-serif-medium"
             android:maxLines="3"
             android:text="No stalled rewards, sync drift, or RPC errors"
-            android:textColor="#CBD5E1"
-            android:textSize="11sp" />
+            android:textColor="#E2E8F0"
+            android:textSize="12.5sp" />
     </LinearLayout>
 </FrameLayout>

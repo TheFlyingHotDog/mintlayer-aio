@@ -140,7 +140,7 @@ fun AppUpdateNoticeBanner(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+            .appThemeTactileSurface(shape = AppThemeFlushCardShape, accentColor = bannerAccent)
             .border(
                 width = AppThemeBorderWidth,
                 color = bannerAccent.copy(alpha = 0.45f),

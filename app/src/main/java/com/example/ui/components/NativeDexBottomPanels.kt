@@ -29,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
@@ -42,18 +43,23 @@ import com.example.data.model.AtomicSwapOrder
 import com.example.data.model.Trade
 import com.example.data.model.TradeType
 import com.example.data.model.VenueOrderBookDepthSnapshot
+import com.example.ui.theme.AppThemeCardShape
 import com.example.ui.theme.AppThemeFlushCardShape
+import com.example.ui.theme.AppThemeSubCardCornerRadius
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.FieryRed
 import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.ObsidianBackground
+import com.example.ui.theme.OnAccentSecondary
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
+import com.example.ui.theme.SurfaceRecessed
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WhaleGold
+import com.example.ui.theme.appTheme3dSunkenWell
 import com.example.ui.theme.appThemeTactileSurface
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -104,78 +110,55 @@ fun NativeDexOrderBookSection(
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+            .appThemeTactileSurface(shape = AppThemeCardShape, accentColor = MintlayerGreen)
             .testTag("native_dex_order_book_card"),
-        shape = AppThemeFlushCardShape,
+        shape = AppThemeCardShape,
         colors = CardDefaults.cardColors(containerColor = SurfaceDark),
         border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(MintlayerGreen.copy(alpha = 0.45f)))
     ) {
-        Column(modifier = Modifier.padding(spacing.cardInternalPadding)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "NATIVE DEX ORDER BOOK (MORDR1)",
-                    color = MintlayerGreen,
-                    fontFamily = RobotoMonoFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    text = "${filteredOrders.size} LIVE",
-                    color = NeonCyan,
-                    fontFamily = RobotoMonoFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
-                )
-            }
+        Column(
+            modifier = Modifier.padding(spacing.cardInternalPadding),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Tactile3dSectionHeader(
+                title = "NATIVE DEX ORDER BOOK (MORDR1)",
+                subtitle = "Locked: ${formatShortMl(totalLockedMl)} ML • Bid ${String.format(Locale.US, "%.1f", bidPct)}% / Ask ${String.format(Locale.US, "%.1f", askPct)}%",
+                iconKind = Mintlayer3dIconKind.DEX_NATIVE_ORDERBOOK,
+                accentColor = MintlayerGreen,
+                titleColor = MintlayerGreen,
+                trailing = {
+                    TabularKpiText(
+                        text = "${filteredOrders.size} LIVE",
+                        color = NeonCyan,
+                        fontSize = 13.5.sp
+                    )
+                }
+            )
             if (availablePairs.size > 1) {
-                Spacer(modifier = Modifier.height(6.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     availablePairs.forEach { pair ->
                         val active = pair == effectivePair
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (active) MintlayerGreen.copy(alpha = 0.2f) else ObsidianBackground)
-                                .border(
-                                    1.dp,
-                                    if (active) MintlayerGreen else BorderSubtle,
-                                    RoundedCornerShape(6.dp)
-                                )
-                                .clickable { selectedPair = pair }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                .testTag("dex_pair_filter_${pair.replace("/", "_").lowercase(Locale.US)}")
-                        ) {
-                            Text(
-                                text = pair,
-                                color = if (active) MintlayerGreen else TextSecondary,
-                                fontFamily = RobotoMonoFontFamily,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                fontSize = 12.sp
-                            )
-                        }
+                        Tactile3dPill(
+                            label = pair,
+                            selected = active,
+                            onClick = { selectedPair = pair },
+                            accentColor = MintlayerGreen,
+                            selectedContentColor = OnAccentSecondary,
+                            unselectedContainerColor = SurfaceRecessed,
+                            cornerRadius = 7.dp,
+                            minHeight = 36.dp,
+                            fontSize = 12.sp,
+                            modifier = Modifier.testTag("dex_pair_filter_${pair.replace("/", "_").lowercase(Locale.US)}")
+                        )
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "Locked ML: ${formatShortMl(totalLockedMl)} ML • Bid ${String.format(Locale.US, "%.1f", bidPct)}% / Ask ${String.format(Locale.US, "%.1f", askPct)}% • Ref ${String.format(Locale.US, "$%.5f", spotPriceUsd)}",
-                color = TextSecondary,
-                fontFamily = RobotoMonoFontFamily,
-                fontSize = 13.sp
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            HorizontalDivider(color = BorderSubtle, thickness = 1.dp)
-            Spacer(modifier = Modifier.height(6.dp))
+            HorizontalDivider(color = BorderSubtle.copy(alpha = 0.65f), thickness = 1.dp)
 
             if (filteredOrders.isEmpty()) {
                 Text(
@@ -229,19 +212,17 @@ fun NativeDexOrderBookSection(
                         }
                         if (onFillOrder != null && order.orderIdBech32.startsWith("mordr1", ignoreCase = true)) {
                             Spacer(modifier = Modifier.width(8.dp))
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MintlayerGreen.copy(alpha = 0.2f))
-                                    .border(1.dp, MintlayerGreen, RoundedCornerShape(8.dp))
-                                    .clickable { onFillOrder(order) }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp)
-                                    .testTag("dex_fill_order_btn_${order.orderIdBech32}")
+                            Tactile3dButton(
+                                onClick = { onFillOrder(order) },
+                                containerColor = MintlayerGreen,
+                                contentColor = OnAccentSecondary,
+                                cornerRadius = 8.dp,
+                                minHeight = 36.dp,
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("dex_fill_order_btn_${order.orderIdBech32}")
                             ) {
                                 Text(
                                     text = "FILL",
-                                    color = MintlayerGreen,
                                     fontFamily = RobotoMonoFontFamily,
                                     fontWeight = FontWeight.Black,
                                     fontSize = 12.sp
@@ -268,28 +249,23 @@ fun NativeDexDepthSection(
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+            .appThemeTactileSurface(shape = AppThemeCardShape, accentColor = NeonCyan)
             .testTag("native_dex_depth_card"),
-        shape = AppThemeFlushCardShape,
+        shape = AppThemeCardShape,
         colors = CardDefaults.cardColors(containerColor = SurfaceDark),
         border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(NeonCyan.copy(alpha = 0.45f)))
     ) {
-        Column(modifier = Modifier.padding(spacing.cardInternalPadding)) {
-            Text(
-                text = "ON-CHAIN MORDR1 LIQUIDITY DEPTH",
-                color = NeonCyan,
-                fontFamily = RobotoMonoFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp
+        Column(
+            modifier = Modifier.padding(spacing.cardInternalPadding),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Tactile3dSectionHeader(
+                title = "ON-CHAIN MORDR1 LIQUIDITY DEPTH",
+                subtitle = "Bids: ${bids.size} (${formatShortMl(bids.sumOf { it.amountMl })} ML) • Asks: ${asks.size} (${formatShortMl(asks.sumOf { it.amountMl })} ML) • Ref ${String.format(Locale.US, "$%.5f", spotPriceUsd)}",
+                iconKind = Mintlayer3dIconKind.DEPTH_HEATMAP,
+                accentColor = NeonCyan,
+                titleColor = NeonCyan
             )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "Bids: ${bids.size} levels (${formatShortMl(bids.sumOf { it.amountMl })} ML) • Asks: ${asks.size} levels (${formatShortMl(asks.sumOf { it.amountMl })} ML) • Ref ${String.format(Locale.US, "$%.5f", spotPriceUsd)}",
-                color = TextSecondary,
-                fontFamily = RobotoMonoFontFamily,
-                fontSize = 13.sp
-            )
-            Spacer(modifier = Modifier.height(10.dp))
             if (bids.isEmpty() && asks.isEmpty()) {
                 Text(
                     text = "Awaiting active mordr1 bid/ask liquidity from Mintlayer Mainnet API v2.",
@@ -297,68 +273,79 @@ fun NativeDexDepthSection(
                     fontSize = 14.sp
                 )
             } else {
-                Canvas(
+                val bidColor = MintlayerGreen
+                val askColor = FieryRed
+                val midLineColor = BorderSubtle
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(140.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(ObsidianBackground)
-                ) {
-                    val midX = size.width * 0.5f
-                    val maxCum = maxOf(
-                        bids.sumOf { it.amountMl },
-                        asks.sumOf { it.amountMl },
-                        1.0
-                    )
-                    if (bids.isNotEmpty()) {
-                        val bidPath = Path().apply {
-                            moveTo(midX, size.height)
-                            var cum = 0.0
-                            bids.forEachIndexed { idx, lvl ->
-                                cum += lvl.amountMl
-                                val x = midX - ((idx + 1).toFloat() / bids.size.coerceAtLeast(1)) * (midX - 8f)
-                                val y = size.height - ((cum / maxCum).toFloat() * (size.height - 14f))
-                                lineTo(x, y)
-                            }
-                            lineTo(8f, size.height)
-                            close()
-                        }
-                        drawPath(
-                            path = bidPath,
-                            brush = Brush.verticalGradient(
-                                listOf(MintlayerGreen.copy(alpha = 0.35f), MintlayerGreen.copy(alpha = 0.04f))
-                            )
+                        .height(144.dp)
+                        .clip(RoundedCornerShape(AppThemeSubCardCornerRadius))
+                        .appTheme3dSunkenWell(
+                            containerColor = SurfaceRecessed,
+                            accentColor = NeonCyan,
+                            cornerRadius = AppThemeSubCardCornerRadius
                         )
-                        drawPath(path = bidPath, color = MintlayerGreen, style = Stroke(width = 2f))
-                    }
-                    if (asks.isNotEmpty()) {
-                        val askPath = Path().apply {
-                            moveTo(midX, size.height)
-                            var cum = 0.0
-                            asks.forEachIndexed { idx, lvl ->
-                                cum += lvl.amountMl
-                                val x = midX + ((idx + 1).toFloat() / asks.size.coerceAtLeast(1)) * (midX - 8f)
-                                val y = size.height - ((cum / maxCum).toFloat() * (size.height - 14f))
-                                lineTo(x, y)
-                            }
-                            lineTo(size.width - 8f, size.height)
-                            close()
-                        }
-                        drawPath(
-                            path = askPath,
-                            brush = Brush.verticalGradient(
-                                listOf(FieryRed.copy(alpha = 0.35f), FieryRed.copy(alpha = 0.04f))
+                        .drawWithCache {
+                            val midX = size.width * 0.5f
+                            val maxCum = maxOf(
+                                bids.sumOf { it.amountMl },
+                                asks.sumOf { it.amountMl },
+                                1.0
                             )
-                        )
-                        drawPath(path = askPath, color = FieryRed, style = Stroke(width = 2f))
-                    }
-                    drawLine(
-                        color = BorderSubtle,
-                        start = Offset(midX, 0f),
-                        end = Offset(midX, size.height),
-                        strokeWidth = 1.5f
-                    )
-                }
+                            val bidPath = if (bids.isNotEmpty()) {
+                                Path().apply {
+                                    moveTo(midX, size.height)
+                                    var cum = 0.0
+                                    bids.forEachIndexed { idx, lvl ->
+                                        cum += lvl.amountMl
+                                        val x = midX - ((idx + 1).toFloat() / bids.size.coerceAtLeast(1)) * (midX - 8f)
+                                        val y = size.height - ((cum / maxCum).toFloat() * (size.height - 14f))
+                                        lineTo(x, y)
+                                    }
+                                    lineTo(8f, size.height)
+                                    close()
+                                }
+                            } else null
+                            val bidFill = Brush.verticalGradient(
+                                listOf(bidColor.copy(alpha = 0.36f), bidColor.copy(alpha = 0.04f))
+                            )
+                            val askPath = if (asks.isNotEmpty()) {
+                                Path().apply {
+                                    moveTo(midX, size.height)
+                                    var cum = 0.0
+                                    asks.forEachIndexed { idx, lvl ->
+                                        cum += lvl.amountMl
+                                        val x = midX + ((idx + 1).toFloat() / asks.size.coerceAtLeast(1)) * (midX - 8f)
+                                        val y = size.height - ((cum / maxCum).toFloat() * (size.height - 14f))
+                                        lineTo(x, y)
+                                    }
+                                    lineTo(size.width - 8f, size.height)
+                                    close()
+                                }
+                            } else null
+                            val askFill = Brush.verticalGradient(
+                                listOf(askColor.copy(alpha = 0.36f), askColor.copy(alpha = 0.04f))
+                            )
+                            val curveStroke = Stroke(width = 2.dp.toPx())
+                            onDrawBehind {
+                                bidPath?.let { p ->
+                                    drawPath(path = p, brush = bidFill)
+                                    drawPath(path = p, color = bidColor, style = curveStroke)
+                                }
+                                askPath?.let { p ->
+                                    drawPath(path = p, brush = askFill)
+                                    drawPath(path = p, color = askColor, style = curveStroke)
+                                }
+                                drawLine(
+                                    color = midLineColor,
+                                    start = Offset(midX, 0f),
+                                    end = Offset(midX, size.height),
+                                    strokeWidth = 1.5f
+                                )
+                            }
+                        }
+                )
             }
         }
     }
@@ -376,21 +363,22 @@ fun NativeDexRecentFillsSection(
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+            .appThemeTactileSurface(shape = AppThemeCardShape)
             .testTag("native_dex_recent_fills_card"),
-        shape = AppThemeFlushCardShape,
+        shape = AppThemeCardShape,
         colors = CardDefaults.cardColors(containerColor = SurfaceDark),
         border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(BorderSubtle))
     ) {
-        Column(modifier = Modifier.padding(spacing.cardInternalPadding)) {
-            Text(
-                text = "RECENT ON-CHAIN DEX & HTLC FILLS",
-                color = TextPrimary,
-                fontFamily = RobotoMonoFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp
+        Column(
+            modifier = Modifier.padding(spacing.cardInternalPadding),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Tactile3dSectionHeader(
+                title = "RECENT ON-CHAIN DEX & HTLC FILLS",
+                subtitle = "Live FillOrder (mordr1) & atomic swap executions",
+                iconKind = Mintlayer3dIconKind.DEX_SWAP_BRIDGE,
+                accentColor = MintlayerGreen
             )
-            Spacer(modifier = Modifier.height(6.dp))
             if (recentOnChainFills.isEmpty()) {
                 Text(
                     text = "Listening for live FillOrder (mordr1) and HTLC swap executions on Mintlayer Mainnet.",
