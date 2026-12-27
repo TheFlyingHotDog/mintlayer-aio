@@ -292,12 +292,14 @@ class MainActivity : FragmentActivity() {
             val hasPayload = intent.data != null ||
                 !intent.getStringExtra("alert_wallet_address").isNullOrBlank() ||
                 intent.getBooleanExtra("open_alerts_tab", false) ||
+                intent.getBooleanExtra(EXTRA_OPEN_APP_UPDATE_DIALOG, false) ||
                 intent.hasExtra(com.example.widget.MintlayerAioWidgetProvider.EXTRA_WIDGET_TARGET_NAV_INDEX)
             if (hasPayload) {
                 viewModel.setDeferredLockedIntent(android.content.Intent(intent))
                 intent.data = null
                 intent.removeExtra("alert_wallet_address")
                 intent.removeExtra("open_alerts_tab")
+                intent.removeExtra(EXTRA_OPEN_APP_UPDATE_DIALOG)
                 intent.removeExtra(com.example.widget.MintlayerAioWidgetProvider.EXTRA_WIDGET_TARGET_NAV_INDEX)
                 intent.removeExtra(com.example.widget.MintlayerAioWidgetProvider.EXTRA_WIDGET_TARGET_STAKE_SUBTAB)
                 return
@@ -338,6 +340,15 @@ class MainActivity : FragmentActivity() {
             viewModel.setNavIndex(4)
             return
         }
+        if (intent?.getBooleanExtra(EXTRA_OPEN_APP_UPDATE_DIALOG, false) == true) {
+            intent.removeExtra(EXTRA_OPEN_APP_UPDATE_DIALOG)
+            if (viewModel.appUpdateNotice.value != null) {
+                viewModel.openAppUpdateDialog()
+            } else {
+                viewModel.checkForAppUpdate(force = false, openDialogIfFound = true)
+            }
+            return
+        }
         val widgetTarget = resolveWidgetNavigationTarget(intent)
         if (widgetTarget != null) {
             intent?.removeExtra(com.example.widget.MintlayerAioWidgetProvider.EXTRA_WIDGET_TARGET_NAV_INDEX)
@@ -351,6 +362,7 @@ class MainActivity : FragmentActivity() {
     }
 
     companion object {
+        const val EXTRA_OPEN_APP_UPDATE_DIALOG = "open_app_update_dialog"
         internal const val CAMERA_CAPTURE_LOCK_GRACE_MS = 120_000L
         private val ALLOWED_WIDGET_NAV_TABS = setOf(0, 2, 3, 4, 6)
 

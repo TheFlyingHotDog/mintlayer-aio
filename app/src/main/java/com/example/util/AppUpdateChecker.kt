@@ -21,8 +21,23 @@ data class AppUpdateNotice(
     val releaseName: String = "",
     val summary: String = "",
     val releaseUrl: String = AppUpdateChecker.RELEASES_PAGE_FALLBACK_URL,
-    val publishedAtIso: String? = null
-)
+    val publishedAtIso: String? = null,
+    val releaseNotes: String = "",
+    val apkAssetName: String? = null,
+    val apkDownloadUrl: String? = null,
+    val apkSizeBytes: Long? = null,
+    val apkSha256: String? = null,
+    val checksumsUrl: String? = null
+) {
+    val canInstallInApp: Boolean
+        get() = !apkDownloadUrl.isNullOrBlank() && !apkAssetName.isNullOrBlank()
+}
+
+sealed interface AppUpdateCheckOutcome {
+    data class UpdateAvailable(val notice: AppUpdateNotice) : AppUpdateCheckOutcome
+    data class UpToDate(val installedVersion: String, val checkedAtMs: Long) : AppUpdateCheckOutcome
+    data class NetworkError(val reason: String, val cachedNotice: AppUpdateNotice? = null) : AppUpdateCheckOutcome
+}
 
 /**
  * Lightweight, fail-closed GitHub Releases update checker for Mintlayer AIO
@@ -33,8 +48,10 @@ data class AppUpdateNotice(
  *   over TLS with SSRF-hardened [SharedNetworkPool.publicOnlyDns], bounded response reads,
  *   no redirects, and NO `Origin` header.
  * - Ignores `draft == true`, `prerelease == true`, and tags carrying pre-release suffixes (`-rc1`, etc.).
- * - Strictly validates release URLs to `https://github.com/TheFlyingHotDog/mintlayer-aio/releases/...`.
- * - Never auto-downloads or auto-installs APKs; only surfaces a dismissible in-app notice.
+ * - Strictly validates release URLs to `https://github.com/TheFlyingHotDog/mintlayer-aio/releases/...`
+ *   and asset download URLs to `https://github.com/TheFlyingHotDog/mintlayer-aio/releases/download/...`.
+ * - Never auto-downloads or auto-installs APKs silently without user initiation; in-app updates
+ *   require explicit user confirmation, SHA-256 verification, and matching APK signing certificate.
  */
 object AppUpdateChecker {
     const val GITHUB_REPO_SLUG = "TheFlyingHotDog/mintlayer-aio"
@@ -44,24 +61,42 @@ object AppUpdateChecker {
         "https://github.com/TheFlyingHotDog/mintlayer-aio/releases"
     const val RELEASES_URL_PREFIX =
         "https://github.com/TheFlyingHotDog/mintlayer-aio/releases/"
+    const val RELEASES_DOWNLOAD_URL_PREFIX =
+        "https://github.com/TheFlyingHotDog/mintlayer-aio/releases/download/"
+    val ALLOWED_ASSET_REDIRECT_HOSTS: Set<String> = setOf(
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com"
+    )
     const val CHECK_THROTTLE_MS = 6L * 60L * 60L * 1000L // 6 hours
     val SUPPORTED_RELEASE_APK_ABIS: List<String> = listOf("arm64-v8a", "armeabi-v7a")
     private const val MAX_RESPONSE_BYTES = 256 * 1024
+    private const val MAX_RELEASE_NOTES_CHARS = 8_000
 
     private const val PREFS_NAME = "mintlayer_aio_app_update_prefs"
     private const val KEY_LAST_CHECKED_MS = "last_checked_ms"
     private const val KEY_DISMISSED_TAG = "dismissed_tag"
+    private const val KEY_NOTIFIED_TAG = "notified_tag"
     private const val KEY_CACHED_TAG = "cached_tag"
     private const val KEY_CACHED_INSTALLED = "cached_installed"
     private const val KEY_CACHED_NAME = "cached_name"
     private const val KEY_CACHED_SUMMARY = "cached_summary"
     private const val KEY_CACHED_URL = "cached_url"
     private const val KEY_CACHED_PUBLISHED = "cached_published"
+    private const val KEY_CACHED_RELEASE_NOTES = "cached_release_notes"
+    private const val KEY_CACHED_APK_NAME = "cached_apk_name"
+    private const val KEY_CACHED_APK_URL = "cached_apk_url"
+    private const val KEY_CACHED_APK_SIZE = "cached_apk_size"
+    private const val KEY_CACHED_APK_SHA256 = "cached_apk_sha256"
+    private const val KEY_CACHED_CHECKSUMS_URL = "cached_checksums_url"
 
     private val STRICT_STABLE_SEMVER_RE = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)$", RegexOption.IGNORE_CASE)
     private val INSTALLED_SEMVER_PREFIX_RE = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)(?:[-+].*)?$", RegexOption.IGNORE_CASE)
     private val MARKDOWN_PREFIX_RE = Regex("^[#*\\->`\\s]+")
     private val WHITESPACE_COLLAPSE_RE = Regex("\\s+")
+    private val SHA256_HEX_RE = Regex("^[0-9a-fA-F]{64}$")
+    private val SHA256_SUMS_LINE_RE = Regex("^([0-9a-fA-F]{64})\\s+\\*?(.+)$")
 
     private val updateHttpClient: OkHttpClient by lazy {
         SharedNetworkPool.baseHttpClient.newBuilder()
@@ -81,6 +116,14 @@ object AppUpdateChecker {
             return patch.compareTo(other.patch)
         }
     }
+
+    private data class SelectedReleaseAssets(
+        val apkAssetName: String? = null,
+        val apkDownloadUrl: String? = null,
+        val apkSizeBytes: Long? = null,
+        val apkSha256: String? = null,
+        val checksumsUrl: String? = null
+    )
 
     private fun parseStableRemoteSemver(raw: String?): SemverTriple? {
         val clean = raw?.trim().orEmpty()
@@ -127,7 +170,7 @@ object AppUpdateChecker {
      */
     fun sanitizeReleaseUrl(rawUrl: String?): String {
         val candidate = rawUrl?.trim().orEmpty()
-        if (candidate.isEmpty() || candidate.any { it.isWhitespace() || it.code < 0x20 }) {
+        if (candidate.isEmpty() || candidate.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }) {
             return RELEASES_PAGE_FALLBACK_URL
         }
         val parsed = candidate.toHttpUrlOrNull() ?: return RELEASES_PAGE_FALLBACK_URL
@@ -140,6 +183,146 @@ object AppUpdateChecker {
         } else {
             RELEASES_PAGE_FALLBACK_URL
         }
+    }
+
+    /**
+     * Strictly constrains binary/checksum asset download URLs to
+     * `https://github.com/TheFlyingHotDog/mintlayer-aio/releases/download/...`.
+     */
+    fun sanitizeReleaseDownloadUrl(rawUrl: String?): String? {
+        val candidate = rawUrl?.trim().orEmpty()
+        if (candidate.isEmpty() || candidate.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }) {
+            return null
+        }
+        val parsed = candidate.toHttpUrlOrNull() ?: return null
+        if (!parsed.isHttps || parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) {
+            return null
+        }
+        val canonical = parsed.toString()
+        return if (canonical.startsWith(RELEASES_DOWNLOAD_URL_PREFIX) && canonical.length > RELEASES_DOWNLOAD_URL_PREFIX.length) {
+            canonical
+        } else {
+            null
+        }
+    }
+
+    /**
+     * Strictly validates redirect targets when downloading GitHub release assets so an open
+     * redirect or cleartext downgrade can never leak requests to non-GitHub hosts.
+     */
+    fun isAllowedAssetRedirectUrl(rawUrl: String?): Boolean {
+        val candidate = rawUrl?.trim().orEmpty()
+        if (candidate.isEmpty() || candidate.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }) {
+            return false
+        }
+        val parsed = candidate.toHttpUrlOrNull() ?: return false
+        if (!parsed.isHttps || parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) {
+            return false
+        }
+        val host = parsed.host.lowercase(Locale.ROOT)
+        if (host !in ALLOWED_ASSET_REDIRECT_HOSTS) return false
+        if (host == "github.com") {
+            return parsed.toString().startsWith(RELEASES_DOWNLOAD_URL_PREFIX)
+        }
+        return true
+    }
+
+    /**
+     * Normalizes an optional `"sha256:<hex>"` or raw 64-character hex digest into lowercase hex.
+     */
+    fun normalizeSha256Digest(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val withoutPrefix = if (trimmed.startsWith("sha256:", ignoreCase = true)) {
+            trimmed.substring("sha256:".length).trim()
+        } else {
+            trimmed
+        }
+        return if (SHA256_HEX_RE.matches(withoutPrefix)) {
+            withoutPrefix.lowercase(Locale.ROOT)
+        } else {
+            null
+        }
+    }
+
+    /**
+     * Parses a standard `SHA256SUMS.txt` file and returns the normalized 64-char lowercase hex
+     * digest for [targetAssetName], or `null` if absent or malformed.
+     */
+    fun parseSha256SumsFile(content: String, targetAssetName: String): String? {
+        val expectedFile = targetAssetName.trim().substringAfterLast('/')
+        if (expectedFile.isEmpty()) return null
+        var matchedDigest: String? = null
+        for (rawLine in content.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            val match = SHA256_SUMS_LINE_RE.matchEntire(line) ?: continue
+            val digest = match.groupValues[1].lowercase(Locale.ROOT)
+            val fileToken = match.groupValues[2].trim()
+                .removePrefix("*")
+                .removePrefix("./")
+                .substringAfterLast('/')
+            if (fileToken == expectedFile) {
+                if (matchedDigest != null && matchedDigest != digest) {
+                    return null
+                }
+                matchedDigest = digest
+            }
+        }
+        return matchedDigest
+    }
+
+    fun formatFileSize(bytes: Long?): String {
+        val safe = bytes?.takeIf { it > 0L } ?: return ""
+        return when {
+            safe >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", safe / (1024.0 * 1024.0))
+            safe >= 1024L -> String.format(Locale.US, "%.0f KB", safe / 1024.0)
+            else -> "$safe B"
+        }
+    }
+
+    private fun selectReleaseAssetsForAbi(
+        assetsArray: JSONArray?,
+        deviceAbi: String?
+    ): SelectedReleaseAssets {
+        if (assetsArray == null || assetsArray.length() == 0) return SelectedReleaseAssets()
+        val cleanAbi = deviceAbi?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+        var apkName: String? = null
+        var apkUrl: String? = null
+        var apkSize: Long? = null
+        var apkSha256: String? = null
+        var checksumsUrl: String? = null
+
+        for (i in 0 until assetsArray.length()) {
+            val asset = assetsArray.optJSONObject(i) ?: continue
+            val name = asset.optCleanString("name")
+            if (name.isEmpty()) continue
+            val downloadUrl = sanitizeReleaseDownloadUrl(asset.optCleanString("browser_download_url"))
+                ?: continue
+
+            if (checksumsUrl == null && name.equals("SHA256SUMS.txt", ignoreCase = true)) {
+                checksumsUrl = downloadUrl
+                continue
+            }
+
+            if (apkUrl == null && cleanAbi != null) {
+                val lowerName = name.lowercase(Locale.ROOT)
+                if (lowerName.endsWith(".apk") && lowerName.contains("-$cleanAbi")) {
+                    apkName = name
+                    apkUrl = downloadUrl
+                    apkSize = asset.optLong("size", -1L).takeIf { it > 0L }
+                    apkSha256 = normalizeSha256Digest(asset.optCleanString("digest"))
+                }
+            }
+        }
+
+        return SelectedReleaseAssets(
+            apkAssetName = apkName,
+            apkDownloadUrl = apkUrl,
+            apkSizeBytes = apkSize,
+            apkSha256 = apkSha256,
+            checksumsUrl = checksumsUrl
+        )
     }
 
     private fun extractOneLineSummary(body: String, releaseName: String, tag: String): String {
@@ -166,7 +349,8 @@ object AppUpdateChecker {
      */
     fun parseLatestStableAppReleaseJson(
         jsonBody: String,
-        currentVersion: String
+        currentVersion: String,
+        deviceAbi: String? = resolveRecommendedApkAbi()
     ): AppUpdateNotice? {
         val trimmed = jsonBody.trim()
         if (trimmed.isEmpty()) return null
@@ -196,6 +380,7 @@ object AppUpdateChecker {
                 val body = obj.optCleanString("body")
                 val htmlUrl = sanitizeReleaseUrl(obj.optCleanString("html_url"))
                 val publishedAt = obj.optCleanString("published_at").ifEmpty { null }
+                val assets = selectReleaseAssetsForAbi(obj.optJSONArray("assets"), deviceAbi)
 
                 bestTriple = triple
                 bestNotice = AppUpdateNotice(
@@ -204,7 +389,13 @@ object AppUpdateChecker {
                     releaseName = name.ifEmpty { "Mintlayer AIO $normalizedTag" },
                     summary = extractOneLineSummary(body, name, normalizedTag),
                     releaseUrl = htmlUrl,
-                    publishedAtIso = publishedAt
+                    publishedAtIso = publishedAt,
+                    releaseNotes = body.trim().take(MAX_RELEASE_NOTES_CHARS),
+                    apkAssetName = assets.apkAssetName,
+                    apkDownloadUrl = assets.apkDownloadUrl,
+                    apkSizeBytes = assets.apkSizeBytes,
+                    apkSha256 = assets.apkSha256,
+                    checksumsUrl = assets.checksumsUrl
                 )
             }
         }
@@ -243,6 +434,9 @@ object AppUpdateChecker {
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    fun getLastCheckedAtMs(context: Context): Long =
+        prefs(context).getLong(KEY_LAST_CHECKED_MS, 0L)
+
     fun isDismissed(context: Context, versionTag: String): Boolean {
         val normalized = normalizeVersionTag(versionTag)
         if (normalized.isEmpty()) return false
@@ -264,6 +458,21 @@ object AppUpdateChecker {
             .apply()
     }
 
+    fun hasNotifiedVersion(context: Context, versionTag: String): Boolean {
+        val normalized = normalizeVersionTag(versionTag)
+        if (normalized.isEmpty()) return false
+        val saved = prefs(context).getString(KEY_NOTIFIED_TAG, null)?.trim().orEmpty()
+        return saved.isNotEmpty() && saved.equals(normalized, ignoreCase = true)
+    }
+
+    fun markVersionNotified(context: Context, versionTag: String) {
+        val normalized = normalizeVersionTag(versionTag)
+        if (normalized.isEmpty()) return
+        prefs(context).edit()
+            .putString(KEY_NOTIFIED_TAG, normalized)
+            .apply()
+    }
+
     fun loadCachedNotice(context: Context, ignoreDismissed: Boolean = false): AppUpdateNotice? {
         val p = prefs(context)
         val cachedTag = p.getString(KEY_CACHED_TAG, null)?.trim().orEmpty()
@@ -280,6 +489,12 @@ object AppUpdateChecker {
 
         val normalizedTag = normalizeVersionTag(cachedTag)
         val installedNormalized = normalizeVersionTag(installedRaw).ifEmpty { installedRaw }
+        val apkName = p.getString(KEY_CACHED_APK_NAME, null)?.trim()?.ifEmpty { null }
+        val apkUrl = sanitizeReleaseDownloadUrl(p.getString(KEY_CACHED_APK_URL, null))
+        val apkSize = p.getLong(KEY_CACHED_APK_SIZE, -1L).takeIf { it > 0L }
+        val apkSha256 = normalizeSha256Digest(p.getString(KEY_CACHED_APK_SHA256, null))
+        val checksumsUrl = sanitizeReleaseDownloadUrl(p.getString(KEY_CACHED_CHECKSUMS_URL, null))
+
         return AppUpdateNotice(
             latestVersionTag = normalizedTag,
             installedVersion = installedNormalized,
@@ -287,7 +502,13 @@ object AppUpdateChecker {
                 .ifEmpty { "Mintlayer AIO $normalizedTag" },
             summary = p.getString(KEY_CACHED_SUMMARY, null)?.trim().orEmpty(),
             releaseUrl = sanitizeReleaseUrl(p.getString(KEY_CACHED_URL, null)),
-            publishedAtIso = p.getString(KEY_CACHED_PUBLISHED, null)?.trim()?.ifEmpty { null }
+            publishedAtIso = p.getString(KEY_CACHED_PUBLISHED, null)?.trim()?.ifEmpty { null },
+            releaseNotes = p.getString(KEY_CACHED_RELEASE_NOTES, null)?.trim().orEmpty(),
+            apkAssetName = if (apkUrl != null) apkName else null,
+            apkDownloadUrl = apkUrl,
+            apkSizeBytes = if (apkUrl != null) apkSize else null,
+            apkSha256 = if (apkUrl != null) apkSha256 else null,
+            checksumsUrl = checksumsUrl
         )
     }
 
@@ -300,6 +521,12 @@ object AppUpdateChecker {
             .putString(KEY_CACHED_SUMMARY, notice.summary)
             .putString(KEY_CACHED_URL, sanitizeReleaseUrl(notice.releaseUrl))
             .putString(KEY_CACHED_PUBLISHED, notice.publishedAtIso.orEmpty())
+            .putString(KEY_CACHED_RELEASE_NOTES, notice.releaseNotes.take(MAX_RELEASE_NOTES_CHARS))
+            .putString(KEY_CACHED_APK_NAME, notice.apkAssetName.orEmpty())
+            .putString(KEY_CACHED_APK_URL, sanitizeReleaseDownloadUrl(notice.apkDownloadUrl).orEmpty())
+            .putLong(KEY_CACHED_APK_SIZE, notice.apkSizeBytes ?: -1L)
+            .putString(KEY_CACHED_APK_SHA256, normalizeSha256Digest(notice.apkSha256).orEmpty())
+            .putString(KEY_CACHED_CHECKSUMS_URL, sanitizeReleaseDownloadUrl(notice.checksumsUrl).orEmpty())
             .apply()
     }
 
@@ -311,6 +538,12 @@ object AppUpdateChecker {
             .remove(KEY_CACHED_SUMMARY)
             .remove(KEY_CACHED_URL)
             .remove(KEY_CACHED_PUBLISHED)
+            .remove(KEY_CACHED_RELEASE_NOTES)
+            .remove(KEY_CACHED_APK_NAME)
+            .remove(KEY_CACHED_APK_URL)
+            .remove(KEY_CACHED_APK_SIZE)
+            .remove(KEY_CACHED_APK_SHA256)
+            .remove(KEY_CACHED_CHECKSUMS_URL)
         if (checkedAtMs != null) {
             editor.putLong(KEY_LAST_CHECKED_MS, checkedAtMs)
         }
@@ -318,26 +551,34 @@ object AppUpdateChecker {
     }
 
     /**
-     * Checks GitHub Releases for a newer stable version of Mintlayer AIO.
+     * Checks GitHub Releases for a newer stable version of Mintlayer AIO and distinguishes
+     * [AppUpdateCheckOutcome.UpdateAvailable], [AppUpdateCheckOutcome.UpToDate], and
+     * [AppUpdateCheckOutcome.NetworkError].
      * Throttled to once per [CHECK_THROTTLE_MS] (6 hours) unless [force] is `true`.
-     * Returns `null` when up to date, offline, or the newest release tag has been dismissed.
      */
-    suspend fun checkForUpdate(
+    suspend fun checkForUpdateDetailed(
         context: Context,
         force: Boolean = false,
         ignoreDismissed: Boolean = false,
         httpClient: OkHttpClient? = null,
-        nowMs: Long = System.currentTimeMillis()
-    ): AppUpdateNotice? {
+        nowMs: Long = System.currentTimeMillis(),
+        deviceAbi: String? = resolveRecommendedApkAbi()
+    ): AppUpdateCheckOutcome {
         val appContext = context.applicationContext
         val p = prefs(appContext)
         val lastCheckedMs = p.getLong(KEY_LAST_CHECKED_MS, 0L)
+        val installedVersion = resolveInstalledVersionName(appContext)
+        val installedNormalized = normalizeVersionTag(installedVersion).ifEmpty { installedVersion }
 
         if (!force && lastCheckedMs > 0L && (nowMs - lastCheckedMs) in 0L until CHECK_THROTTLE_MS) {
-            return loadCachedNotice(appContext, ignoreDismissed = ignoreDismissed)
+            val cached = loadCachedNotice(appContext, ignoreDismissed = ignoreDismissed)
+            return if (cached != null) {
+                AppUpdateCheckOutcome.UpdateAvailable(cached)
+            } else {
+                AppUpdateCheckOutcome.UpToDate(installedNormalized, lastCheckedMs)
+            }
         }
 
-        val installedVersion = resolveInstalledVersionName(appContext)
         val client = httpClient ?: updateHttpClient
 
         return withContext(Dispatchers.IO) {
@@ -345,7 +586,7 @@ object AppUpdateChecker {
                 val request = Request.Builder()
                     .url(RELEASES_API_URL)
                     .header("Accept", "application/vnd.github+json")
-                    .header("User-Agent", "Mintlayer-AIO-Android/${installedVersion.ifEmpty { "2.1.20" }}")
+                    .header("User-Agent", "Mintlayer-AIO-Android/${installedVersion.ifEmpty { "2.1.21" }}")
                     .get()
                     .build()
 
@@ -354,27 +595,66 @@ object AppUpdateChecker {
                         if (resp.code == 403 || resp.code == 429) {
                             p.edit().putLong(KEY_LAST_CHECKED_MS, nowMs).apply()
                         }
-                        return@withContext loadCachedNotice(appContext, ignoreDismissed = ignoreDismissed)
+                        return@withContext AppUpdateCheckOutcome.NetworkError(
+                            reason = "GitHub Releases returned HTTP ${resp.code}.",
+                            cachedNotice = loadCachedNotice(appContext, ignoreDismissed = ignoreDismissed)
+                        )
                     }
                     val body = resp.body.readBoundedUtf8(MAX_RESPONSE_BYTES).orEmpty()
-                    val parsed = parseLatestStableAppReleaseJson(body, installedVersion)
+                    val parsed = parseLatestStableAppReleaseJson(
+                        jsonBody = body,
+                        currentVersion = installedVersion,
+                        deviceAbi = deviceAbi
+                    )
                     if (parsed != null) {
                         saveCachedNotice(appContext, parsed, nowMs)
                         if (!ignoreDismissed && isDismissed(appContext, parsed.latestVersionTag)) {
-                            null
+                            AppUpdateCheckOutcome.UpToDate(installedNormalized, nowMs)
                         } else {
-                            parsed
+                            AppUpdateCheckOutcome.UpdateAvailable(parsed)
                         }
                     } else {
                         clearCachedNotice(appContext, checkedAtMs = nowMs)
-                        null
+                        AppUpdateCheckOutcome.UpToDate(installedNormalized, nowMs)
                     }
                 }
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: Exception) {
-                loadCachedNotice(appContext, ignoreDismissed = ignoreDismissed)
+            } catch (e: Exception) {
+                AppUpdateCheckOutcome.NetworkError(
+                    reason = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName,
+                    cachedNotice = loadCachedNotice(appContext, ignoreDismissed = ignoreDismissed)
+                )
             }
+        }
+    }
+
+    /**
+     * Checks GitHub Releases for a newer stable version of Mintlayer AIO.
+     * Throttled to once per [CHECK_THROTTLE_MS] (6 hours) unless [force] is `true`.
+     * Returns `null` when up to date, offline without cache, or the newest release tag is dismissed.
+     */
+    suspend fun checkForUpdate(
+        context: Context,
+        force: Boolean = false,
+        ignoreDismissed: Boolean = false,
+        httpClient: OkHttpClient? = null,
+        nowMs: Long = System.currentTimeMillis(),
+        deviceAbi: String? = resolveRecommendedApkAbi()
+    ): AppUpdateNotice? {
+        return when (
+            val outcome = checkForUpdateDetailed(
+                context = context,
+                force = force,
+                ignoreDismissed = ignoreDismissed,
+                httpClient = httpClient,
+                nowMs = nowMs,
+                deviceAbi = deviceAbi
+            )
+        ) {
+            is AppUpdateCheckOutcome.UpdateAvailable -> outcome.notice
+            is AppUpdateCheckOutcome.NetworkError -> outcome.cachedNotice
+            is AppUpdateCheckOutcome.UpToDate -> null
         }
     }
 }

@@ -162,11 +162,17 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import android.content.Intent
+import com.example.util.AppSelfUpdateState
+import com.example.util.AppSelfUpdater
+import com.example.util.AppUpdateCheckOutcome
 import com.example.util.AppUpdateChecker
 import com.example.util.AppUpdateNotice
 import com.example.util.BoundedLruMap
+import com.example.util.SelfInstallResult
 import com.example.util.SharedNetworkPool
 import com.example.util.readBoundedUtf8
+import java.io.File
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -255,7 +261,7 @@ class MintlayerSurveillanceViewModel internal constructor(
     private val _isSyncingRoadmap = MutableStateFlow(false)
     val isSyncingRoadmap: StateFlow<Boolean> = _isSyncingRoadmap.asStateFlow()
 
-    // Mintlayer AIO App-Update Notice (GitHub Releases stable-only, 6h throttle)
+    // Mintlayer AIO App-Update Notice & Self-Updater (GitHub Releases stable-only, 6h throttle)
     private val _appUpdateNotice = MutableStateFlow<AppUpdateNotice?>(
         AppUpdateChecker.loadCachedNotice(application)
     )
@@ -264,26 +270,298 @@ class MintlayerSurveillanceViewModel internal constructor(
     private val _isCheckingAppUpdate = MutableStateFlow(false)
     val isCheckingAppUpdate: StateFlow<Boolean> = _isCheckingAppUpdate.asStateFlow()
 
-    fun checkForAppUpdate(force: Boolean = false) {
-        if (_isCheckingAppUpdate.value && !force) return
-        viewModelScope.launch {
+    private val _appSelfUpdateState = MutableStateFlow<AppSelfUpdateState>(AppSelfUpdateState.Idle)
+    val appSelfUpdateState: StateFlow<AppSelfUpdateState> = _appSelfUpdateState.asStateFlow()
+
+    private val _isAppUpdateDialogOpen = MutableStateFlow(false)
+    val isAppUpdateDialogOpen: StateFlow<Boolean> = _isAppUpdateDialogOpen.asStateFlow()
+
+    private val _lastAppUpdateCheckStatus = MutableStateFlow<String?>(null)
+    val lastAppUpdateCheckStatus: StateFlow<String?> = _lastAppUpdateCheckStatus.asStateFlow()
+
+    private val _pendingInstallConfirmIntent = MutableStateFlow<Intent?>(null)
+    val pendingInstallConfirmIntent: StateFlow<Intent?> = _pendingInstallConfirmIntent.asStateFlow()
+
+    private var checkAppUpdateJob: Job? = null
+    private var checkAppUpdateSeq: Long = 0L
+    private var appSelfUpdateJob: Job? = null
+
+    fun openAppUpdateDialog() {
+        if (_appUpdateNotice.value != null) {
+            _isAppUpdateDialogOpen.value = true
+        }
+    }
+
+    fun closeAppUpdateDialog() {
+        _isAppUpdateDialogOpen.value = false
+    }
+
+    fun consumePendingInstallConfirmIntent() {
+        _pendingInstallConfirmIntent.value = null
+    }
+
+    fun checkForAppUpdate(force: Boolean = false, openDialogIfFound: Boolean = false) {
+        if (!force && !openDialogIfFound && checkAppUpdateJob?.isActive == true) return
+        val mySeq = ++checkAppUpdateSeq
+        checkAppUpdateJob?.cancel()
+        checkAppUpdateJob = viewModelScope.launch {
             _isCheckingAppUpdate.value = true
             try {
-                val notice = withContext(Dispatchers.IO) {
-                    AppUpdateChecker.checkForUpdate(
+                val outcome = withContext(Dispatchers.IO) {
+                    AppUpdateChecker.checkForUpdateDetailed(
                         context = getApplication(),
-                        force = force
+                        force = force,
+                        ignoreDismissed = force
                     )
                 }
-                _appUpdateNotice.value = notice
+                when (outcome) {
+                    is AppUpdateCheckOutcome.UpdateAvailable -> {
+                        if (force) {
+                            AppUpdateChecker.clearDismissed(getApplication())
+                        }
+                        val previousTag = _appUpdateNotice.value?.latestVersionTag
+                        if (previousTag != null &&
+                            !previousTag.equals(outcome.notice.latestVersionTag, ignoreCase = true) &&
+                            appSelfUpdateJob?.isActive != true
+                        ) {
+                            _appSelfUpdateState.value = AppSelfUpdateState.Idle
+                        }
+                        _appUpdateNotice.value = outcome.notice
+                        _lastAppUpdateCheckStatus.value = "Update available: ${outcome.notice.latestVersionTag}"
+                        if (openDialogIfFound) {
+                            _isAppUpdateDialogOpen.value = true
+                        }
+                    }
+                    is AppUpdateCheckOutcome.UpToDate -> {
+                        _appUpdateNotice.value = null
+                        _lastAppUpdateCheckStatus.value = "Up to date (${outcome.installedVersion})"
+                    }
+                    is AppUpdateCheckOutcome.NetworkError -> {
+                        _appUpdateNotice.value = outcome.cachedNotice
+                        _lastAppUpdateCheckStatus.value = if (outcome.cachedNotice != null) {
+                            "Offline — cached update ${outcome.cachedNotice.latestVersionTag}"
+                        } else {
+                            "Unable to reach GitHub Releases"
+                        }
+                        if (openDialogIfFound && outcome.cachedNotice != null) {
+                            _isAppUpdateDialogOpen.value = true
+                        }
+                    }
+                }
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
             } catch (_: Exception) {
-                // Fail-soft: preserve any cached notice without disturbing startup
+                _lastAppUpdateCheckStatus.value = "Unable to reach GitHub Releases"
             } finally {
-                _isCheckingAppUpdate.value = false
+                if (checkAppUpdateSeq == mySeq) {
+                    _isCheckingAppUpdate.value = false
+                }
             }
         }
+    }
+
+    fun startAppSelfUpdate(notice: AppUpdateNotice, bypassMeteredCheck: Boolean = false) {
+        _appUpdateNotice.value = notice
+        _isAppUpdateDialogOpen.value = true
+
+        val current = _appSelfUpdateState.value
+        if (current is AppSelfUpdateState.Succeeded && current.versionTag == notice.latestVersionTag) {
+            return
+        }
+        if (appSelfUpdateJob?.isActive == true) {
+            return
+        }
+
+        // Reuse an already-downloaded verified APK for the same release tag without re-downloading.
+        val stagedCandidate: Pair<String, String>? = when (current) {
+            is AppSelfUpdateState.ReadyToInstall ->
+                if (current.notice.latestVersionTag == notice.latestVersionTag) {
+                    current.stagedApkPath to current.verifiedSha256
+                } else null
+            is AppSelfUpdateState.PermissionRequired ->
+                if (current.notice.latestVersionTag == notice.latestVersionTag) {
+                    current.stagedApkPath to current.verifiedSha256
+                } else null
+            is AppSelfUpdateState.Failed ->
+                if (current.notice.latestVersionTag == notice.latestVersionTag &&
+                    current.stagedApkPath != null &&
+                    current.verifiedSha256 != null
+                ) {
+                    current.stagedApkPath to current.verifiedSha256
+                } else null
+            else -> null
+        }
+
+        val app = getApplication<Application>()
+        if (stagedCandidate != null) {
+            appSelfUpdateJob = viewModelScope.launch {
+                val exists = withContext(Dispatchers.IO) {
+                    File(stagedCandidate.first).isFile
+                }
+                if (exists) {
+                    installStagedAppUpdateInternal(notice, stagedCandidate.first, stagedCandidate.second)
+                    return@launch
+                }
+                if (!bypassMeteredCheck && AppSelfUpdater.isMeteredNetwork(app)) {
+                    _appSelfUpdateState.value = AppSelfUpdateState.MeteredConfirmation(notice)
+                    return@launch
+                }
+                downloadAndInstallUpdateInternal(app, notice)
+            }
+            return
+        }
+
+        if (!bypassMeteredCheck && AppSelfUpdater.isMeteredNetwork(app)) {
+            _appSelfUpdateState.value = AppSelfUpdateState.MeteredConfirmation(notice)
+            return
+        }
+
+        _appSelfUpdateState.value = AppSelfUpdateState.Downloading(
+            notice = notice,
+            downloadedBytes = 0L,
+            totalBytes = notice.apkSizeBytes ?: -1L
+        )
+        appSelfUpdateJob = viewModelScope.launch {
+            downloadAndInstallUpdateInternal(app, notice)
+        }
+    }
+
+    private suspend fun downloadAndInstallUpdateInternal(app: Application, notice: AppUpdateNotice) {
+        _appSelfUpdateState.value = AppSelfUpdateState.Downloading(
+            notice = notice,
+            downloadedBytes = 0L,
+            totalBytes = notice.apkSizeBytes ?: -1L
+        )
+        try {
+            val downloadResult = AppSelfUpdater.downloadAndVerifyUpdateApk(
+                context = app,
+                notice = notice,
+                onPhaseVerifying = {
+                    _appSelfUpdateState.value = AppSelfUpdateState.Verifying(notice)
+                },
+                onProgress = { read, total ->
+                    _appSelfUpdateState.value = AppSelfUpdateState.Downloading(
+                        notice = notice,
+                        downloadedBytes = read,
+                        totalBytes = total
+                    )
+                }
+            )
+            downloadResult.fold(
+                onSuccess = { staged ->
+                    installStagedAppUpdateInternal(
+                        notice = notice,
+                        stagedPath = staged.apkFile.absolutePath,
+                        verifiedSha256 = staged.verifiedSha256
+                    )
+                },
+                onFailure = { err ->
+                    _appSelfUpdateState.value = AppSelfUpdateState.Failed(
+                        notice = notice,
+                        message = err.message?.takeIf { it.isNotBlank() }
+                            ?: "Failed to download and verify update APK."
+                    )
+                }
+            )
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            _appSelfUpdateState.value = AppSelfUpdateState.Failed(
+                notice = notice,
+                message = e.message?.takeIf { it.isNotBlank() } ?: "Update failed unexpectedly."
+            )
+        }
+    }
+
+    fun confirmMeteredAppSelfUpdate() {
+        val metered = _appSelfUpdateState.value as? AppSelfUpdateState.MeteredConfirmation ?: return
+        startAppSelfUpdate(metered.notice, bypassMeteredCheck = true)
+    }
+
+    fun cancelAppSelfUpdate() {
+        appSelfUpdateJob?.cancel()
+        appSelfUpdateJob = null
+        _pendingInstallConfirmIntent.value = null
+        _appSelfUpdateState.value = AppSelfUpdateState.Idle
+    }
+
+    fun installStagedAppUpdate(notice: AppUpdateNotice, stagedPath: String, verifiedSha256: String) {
+        if (appSelfUpdateJob?.isActive == true) return
+        appSelfUpdateJob = viewModelScope.launch {
+            installStagedAppUpdateInternal(notice, stagedPath, verifiedSha256)
+        }
+    }
+
+    private suspend fun installStagedAppUpdateInternal(
+        notice: AppUpdateNotice,
+        stagedPath: String,
+        verifiedSha256: String
+    ) {
+        val app = getApplication<Application>()
+        if (!AppSelfUpdater.canRequestPackageInstalls(app)) {
+            _appSelfUpdateState.value = AppSelfUpdateState.PermissionRequired(
+                notice = notice,
+                stagedApkPath = stagedPath,
+                verifiedSha256 = verifiedSha256
+            )
+            return
+        }
+
+        _appSelfUpdateState.value = AppSelfUpdateState.Installing(
+            notice = notice,
+            awaitingUserConfirmation = false
+        )
+        val result = AppSelfUpdater.installVerifiedApkViaSession(
+            context = app,
+            apkFile = File(stagedPath),
+            expectedSha256 = verifiedSha256,
+            onPendingUserAction = { confirmIntent ->
+                _appSelfUpdateState.value = AppSelfUpdateState.Installing(
+                    notice = notice,
+                    awaitingUserConfirmation = true
+                )
+                _pendingInstallConfirmIntent.value = confirmIntent
+            }
+        )
+        _appSelfUpdateState.value = when (result) {
+            SelfInstallResult.Success -> AppSelfUpdateState.Succeeded(notice.latestVersionTag)
+            SelfInstallResult.Cancelled -> AppSelfUpdateState.ReadyToInstall(
+                notice = notice,
+                stagedApkPath = stagedPath,
+                verifiedSha256 = verifiedSha256
+            )
+            is SelfInstallResult.Conflict -> AppSelfUpdateState.Failed(
+                notice = notice,
+                message = result.message?.takeIf { it.isNotBlank() }
+                    ?: "Signature conflict with the installed build. Uninstall only after backing up your recovery phrase, or check GitHub Releases.",
+                stagedApkPath = null,
+                verifiedSha256 = null
+            )
+            is SelfInstallResult.Failure -> {
+                val msg = result.message?.takeIf { it.isNotBlank() }
+                    ?: "Android PackageInstaller could not install this update."
+                val keepStaged = !result.stagedApkInvalid &&
+                    withContext(Dispatchers.IO) { File(stagedPath).isFile }
+                AppSelfUpdateState.Failed(
+                    notice = notice,
+                    message = msg,
+                    stagedApkPath = if (keepStaged) stagedPath else null,
+                    verifiedSha256 = if (keepStaged) verifiedSha256 else null
+                )
+            }
+        }
+    }
+
+    fun onResumeAfterInstallPermissionCheck() {
+        if (_isAppLocked.value) return
+        val current = _appSelfUpdateState.value as? AppSelfUpdateState.PermissionRequired ?: return
+        if (AppSelfUpdater.canRequestPackageInstalls(getApplication())) {
+            installStagedAppUpdate(current.notice, current.stagedApkPath, current.verifiedSha256)
+        }
+    }
+
+    internal fun setAppSelfUpdateStateForTest(state: AppSelfUpdateState) {
+        _appSelfUpdateState.value = state
     }
 
     fun dismissAppUpdateNotice(versionTag: String) {
@@ -293,7 +571,15 @@ class MintlayerSurveillanceViewModel internal constructor(
             AppUpdateChecker.normalizeVersionTag(current.latestVersionTag)
                 .equals(AppUpdateChecker.normalizeVersionTag(versionTag), ignoreCase = true)
         ) {
+            if (_appSelfUpdateState.value !is AppSelfUpdateState.Succeeded) {
+                appSelfUpdateJob?.cancel()
+                appSelfUpdateJob = null
+                _pendingInstallConfirmIntent.value = null
+                _appSelfUpdateState.value = AppSelfUpdateState.Idle
+            }
             _appUpdateNotice.value = null
+            _isAppUpdateDialogOpen.value = false
+            MintlayerNotificationHelper.cancelAppUpdateNotification(getApplication())
         }
     }
 
@@ -5417,7 +5703,10 @@ class MintlayerSurveillanceViewModel internal constructor(
         )
         if (autoStartNetworkSync) {
             syncTelemetryCadenceForTab(_currentNavIndex.value)
-            // Non-blocking Mintlayer AIO GitHub Releases app-update check (6h throttle)
+            // Purge stale/orphaned update APKs in background and check GitHub Releases (6h throttle)
+            viewModelScope.launch(Dispatchers.IO) {
+                AppSelfUpdater.purgeStagedUpdateApks(application)
+            }
             checkForAppUpdate(force = false)
             // Trigger initial background sync of Mintlayer Core Releases, Roadmap status & Mainnet Staking Pools
             syncRoadmapAndCoreReleases()
@@ -7474,6 +7763,8 @@ class MintlayerSurveillanceViewModel internal constructor(
 
     override fun onCleared() {
         InAppAuthPromptGuard.clearDeferredLockListenerIfSame(deferredAppLockListener)
+        checkAppUpdateJob?.cancel()
+        appSelfUpdateJob?.cancel()
         poolOpsPollJob?.cancel()
         poolOpsSseJob?.cancel()
         refreshPoolOpsJob?.cancel()
@@ -7484,6 +7775,8 @@ class MintlayerSurveillanceViewModel internal constructor(
 
     internal fun closeForTest() {
         InAppAuthPromptGuard.clearDeferredLockListenerIfSame(deferredAppLockListener)
+        checkAppUpdateJob?.cancel()
+        appSelfUpdateJob?.cancel()
         poolOpsPollJob?.cancel()
         poolOpsSseJob?.cancel()
         refreshPoolOpsJob?.cancel()

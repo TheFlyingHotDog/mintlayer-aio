@@ -12,7 +12,6 @@ import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import okhttp3.ConnectionPool
 import okhttp3.ConnectionSpec
@@ -177,7 +176,8 @@ class BoundedLruSet<E : Any>(
  */
 object MemoryGuardRegistry {
     private val caches = CopyOnWriteArrayList<WeakReference<TrimmableCache>>()
-    private val callbacksInstalled = AtomicBoolean(false)
+    @Volatile
+    private var installedAppContextRef: WeakReference<Context>? = null
     private val lastAutoTrimTimestampMs = AtomicLong(0L)
     private val silentTrimEventsCount = AtomicLong(0L)
 
@@ -245,8 +245,11 @@ object MemoryGuardRegistry {
     }
 
     fun installComponentCallbacks(context: Context) {
-        if (!callbacksInstalled.compareAndSet(false, true)) return
-        val appContext = context.applicationContext
+        val appContext = context.applicationContext ?: return
+        synchronized(this) {
+            if (installedAppContextRef?.get() === appContext) return
+            installedAppContextRef = WeakReference(appContext)
+        }
         appContext.registerComponentCallbacks(object : ComponentCallbacks2 {
             override fun onTrimMemory(level: Int) {
                 @Suppress("DEPRECATION")

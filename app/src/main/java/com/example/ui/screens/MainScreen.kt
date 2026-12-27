@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -100,6 +102,7 @@ import com.example.ui.components.TradingViewChartHubScreen
 import com.example.ui.components.currentCardSpacing
 import com.example.ui.components.openValidatedAppReleaseUrl
 import com.example.ui.components.safeReadClipboardText
+import com.example.ui.dialogs.AppSelfUpdateDialog
 import com.example.ui.dialogs.StakingPoolDetailBottomSheet
 import com.example.ui.dialogs.WalletDetailBottomSheet
 import com.example.ui.theme.ActiveVisualThemeState
@@ -121,6 +124,9 @@ import com.example.ui.theme.WhaleGold
 import com.example.ui.theme.appTheme3dGlossPill
 import com.example.ui.theme.visualThemeAtmosphereBackdrop
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
+import com.example.util.AppSelfUpdateState
+import com.example.util.AppSelfUpdater
+import com.example.util.AppUpdateChecker
 
 data class NavItem(
     val title: String,
@@ -145,6 +151,9 @@ fun MainScreen(
     val telemetryHeartbeat by viewModel.telemetryHeartbeat.collectAsStateWithLifecycle()
     val alerts by viewModel.alerts.collectAsState()
     val appUpdateNotice by viewModel.appUpdateNotice.collectAsState()
+    val appSelfUpdateState by viewModel.appSelfUpdateState.collectAsState()
+    val isAppUpdateDialogOpen by viewModel.isAppUpdateDialogOpen.collectAsState()
+    val pendingInstallConfirmIntent by viewModel.pendingInstallConfirmIntent.collectAsState()
     val isAppLocked by viewModel.isAppLocked.collectAsState()
     val inspectedWallet by viewModel.inspectedWallet.collectAsState()
     val isLoadingWallet by viewModel.isLoadingWallet.collectAsState()
@@ -175,6 +184,19 @@ fun MainScreen(
     var isBackgrounded by remember(lifecycleOwner) { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
 
+    val installUnknownAppsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.onResumeAfterInstallPermissionCheck()
+    }
+
+    LaunchedEffect(pendingInstallConfirmIntent, isAppLocked) {
+        if (isAppLocked) return@LaunchedEffect
+        val confirmIntent = pendingInstallConfirmIntent ?: return@LaunchedEffect
+        viewModel.consumePendingInstallConfirmIntent()
+        runCatching { context.startActivity(confirmIntent) }
+    }
+
     if (currentNavIndex in 0..3 && lastPrimaryHubIndex != currentNavIndex) {
         lastPrimaryHubIndex = currentNavIndex
     }
@@ -183,6 +205,7 @@ fun MainScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> isBackgrounded = false
+                Lifecycle.Event.ON_RESUME -> viewModel.onResumeAfterInstallPermissionCheck()
                 Lifecycle.Event.ON_STOP -> isBackgrounded = true
                 else -> Unit
             }
@@ -362,6 +385,9 @@ fun MainScreen(
                                     notice = notice,
                                     onOpenRelease = { url -> openValidatedAppReleaseUrl(context, url) },
                                     onDismiss = { viewModel.dismissAppUpdateNotice(notice.latestVersionTag) },
+                                    updateState = appSelfUpdateState,
+                                    onInstallInApp = { viewModel.startAppSelfUpdate(notice) },
+                                    onOpenUpdateDialog = { viewModel.openAppUpdateDialog() },
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
@@ -486,6 +512,41 @@ fun MainScreen(
                 // Staking action sheets, and Transaction detail sheets (never disposed by LazyColumn scroll).
                 PoolOpsGlobalDialogsHost(viewModel = viewModel)
                 StakingAndTxGlobalDialogsHost(viewModel = viewModel)
+
+                if (isAppUpdateDialogOpen) {
+                    appUpdateNotice?.let { notice ->
+                        AppSelfUpdateDialog(
+                            notice = notice,
+                            updateState = appSelfUpdateState,
+                            deviceAbi = AppUpdateChecker.resolveRecommendedApkAbi(),
+                            onStartDownload = { viewModel.startAppSelfUpdate(notice) },
+                            onConfirmMeteredDownload = { viewModel.confirmMeteredAppSelfUpdate() },
+                            onCancelDownload = { viewModel.cancelAppSelfUpdate() },
+                            onOpenInstallPermissionSettings = {
+                                runCatching {
+                                    installUnknownAppsLauncher.launch(
+                                        AppSelfUpdater.createInstallUnknownAppsIntent(context.packageName)
+                                    )
+                                }
+                            },
+                            onInstallReadyApk = {
+                                val st = appSelfUpdateState
+                                when {
+                                    st is AppSelfUpdateState.ReadyToInstall ->
+                                        viewModel.installStagedAppUpdate(notice, st.stagedApkPath, st.verifiedSha256)
+                                    st is AppSelfUpdateState.Failed && st.stagedApkPath != null && st.verifiedSha256 != null ->
+                                        viewModel.installStagedAppUpdate(notice, st.stagedApkPath, st.verifiedSha256)
+                                    else -> viewModel.startAppSelfUpdate(notice)
+                                }
+                            },
+                            onReopenInstallPrompt = {
+                                AppSelfUpdater.reopenPendingInstallConfirmation(context)
+                            },
+                            onOpenGitHub = { openValidatedAppReleaseUrl(context, notice.releaseUrl) },
+                            onDismiss = { viewModel.closeAppUpdateDialog() }
+                        )
+                    }
+                }
             }
         }
     }

@@ -6,6 +6,10 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Required for in-app self-updates from official GitHub Releases (exclude both via tools:node="remove"
+         if a separate Google Play .aab distribution flavor is added later). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.ENFORCE_UPDATE_OWNERSHIP" />
 
     <application
         android:allowBackup="false"
@@ -96,6 +100,11 @@
              3rd-party apps from spamming unthrottled widget refresh broadcasts. -->
         <receiver
             android:name=".widget.MintlayerWidgetRefreshReceiver"
+            android:exported="false" />
+
+        <!-- Internal explicit receiver for Android 14+ safe mutable PackageInstaller PendingIntents -->
+        <receiver
+            android:name=".util.AppUpdateInstallStatusReceiver"
             android:exported="false" />
     </application>
 

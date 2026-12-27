@@ -21,17 +21,21 @@ Mintlayer AIO documents its operational tradeoffs transparently rather than over
 - **Background-Readable Companion Token Scope (`PoolOpsVaultStore`):** To support lock-screen home widgets and background `WorkManager` node-health alerts while the phone is locked, `PoolOpsVaultStore` intentionally stores the **read-only (`read:telemetry`)** ML-PoolOps Bearer token under an Android Keystore key with `setUnlockedDeviceRequired(false)` and v3 AAD bound to `nodeId + baseUrl + certFp`. This token cannot sign transactions, unlock wallets, or move funds, and is completely isolated from wallet custody vaults (which require `setUnlockedDeviceRequired(true)` and per-use `CryptoObject` authentication).
 - **Rooted Devices & Same-Device Compromise:** Mintlayer AIO cannot defend against root/kernel-level malware or malicious accessibility services on a compromised Android device.
 
-## 3. Verifying Official Downloads
-Always download compiled APKs from the **Releases** section of this GitHub repository and verify the file's SHA-256 checksum against the `SHA256SUMS.txt` attached to the release before installing:
+## 3. Verifying Official Downloads & In-App Self-Updater
+Always download compiled APKs from the **Releases** section of this GitHub repository (or use the built-in self-updater) and verify the file's SHA-256 checksum against the `SHA256SUMS.txt` attached to the release before installing:
+
+- **Strict Origin & Redirect Allowlist:** The in-app self-updater queries only `https://api.github.com/repos/TheFlyingHotDog/mintlayer-aio/releases?per_page=8` and downloads ABI-matched APKs exclusively from `https://github.com/TheFlyingHotDog/mintlayer-aio/releases/download/...` over TLS 1.2/1.3 with `publicOnlyDns` and manual redirects restricted to official GitHub release asset CDN hosts (`github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`, `github-releases.githubusercontent.com`).
+- **Fail-Closed Checksum, Anti-Downgrade & Signing Verification:** Every APK must pass SHA-256 verification against GitHub's release digest and/or `SHA256SUMS.txt` (failing closed if missing or if the two disagree), ZIP integrity checks, exact package ID match, strictly newer `versionCode`, and exact signing-certificate match against the installed app. Both SHA-256 and archive signature checks are re-run immediately before creating the Android `PackageInstaller.Session` to eliminate TOCTOU tampering.
+- **`REQUEST_INSTALL_PACKAGES` & `ENFORCE_UPDATE_OWNERSHIP` Permissions:** Declared solely to support direct in-app updates from official GitHub Releases via Android's `PackageInstaller.Session` (using an internal non-exported `BroadcastReceiver`). `ENFORCE_UPDATE_OWNERSHIP` is a normal Android 14+ (`API 34+`) install-time permission allowing Mintlayer AIO to claim update ownership for its own updates; on Android 12+ (`API 31+`) devices where Mintlayer AIO owns its updates, Android may waive the confirmation prompt, otherwise the standard OS installer prompt is shown. A separate Google Play `.aab` distribution flavor should exclude both permissions via `tools:node="remove"`.
 
 ```powershell
 # Windows (PowerShell)
-Get-FileHash .\Mintlayer-AIO-v2.1.20-arm64-v8a-Mainnet.apk -Algorithm SHA256
+Get-FileHash .\Mintlayer-AIO-v2.1.21-arm64-v8a-Mainnet.apk -Algorithm SHA256
 ```
 
 ```bash
 # Linux / macOS
-sha256sum Mintlayer-AIO-v2.1.20-arm64-v8a-Mainnet.apk
+sha256sum Mintlayer-AIO-v2.1.21-arm64-v8a-Mainnet.apk
 ```
 
 ## 4. Reporting a Vulnerability

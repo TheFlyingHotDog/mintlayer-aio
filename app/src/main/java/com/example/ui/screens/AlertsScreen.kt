@@ -47,6 +47,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
@@ -55,15 +56,18 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -108,6 +112,7 @@ import com.example.data.model.formatEmbeddedBech32mInText
 import com.example.ui.components.ApiHeartbeatDashboardCard
 import com.example.ui.components.BackgroundAlertDeliverySettingsCard
 import com.example.ui.components.OnChainAlertRulesPanel
+import com.example.ui.components.openValidatedAppReleaseUrl
 import com.example.worker.BackgroundAlertScheduler
 import com.example.ui.components.ExchangeBadge
 import com.example.ui.components.LocalBech32mDisplayMode
@@ -141,6 +146,7 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WhaleGold
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
+import com.example.util.AppUpdateChecker
 
 private enum class AlertsHubViewMode {
     ALERT_RULES,
@@ -908,6 +914,15 @@ fun HeartbeatDashboardScreen(
     val isStreaming by viewModel.isStreaming.collectAsState()
     val poolOpsConfig by viewModel.poolOpsConfig.collectAsState()
     val poolOpsHealth by viewModel.poolOpsHealth.collectAsState()
+    val appUpdateNotice by viewModel.appUpdateNotice.collectAsState()
+    val isCheckingAppUpdate by viewModel.isCheckingAppUpdate.collectAsState()
+    val lastAppUpdateCheckStatus by viewModel.lastAppUpdateCheckStatus.collectAsState()
+    val context = LocalContext.current
+    val installedVersionName = remember(context) {
+        AppUpdateChecker.normalizeVersionTag(AppUpdateChecker.resolveInstalledVersionName(context))
+            .ifEmpty { AppUpdateChecker.resolveInstalledVersionName(context) }
+    }
+    val deviceAbi = remember { AppUpdateChecker.resolveRecommendedApkAbi() }
 
     Column(
         modifier = modifier
@@ -1028,6 +1043,172 @@ fun HeartbeatDashboardScreen(
                         ),
                         modifier = Modifier.testTag("bech32m_format_gear_switch")
                     )
+                }
+            }
+        }
+
+        // 3. Mintlayer AIO Self-Updater (Manual Check + Direct Install / GitHub)
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .appThemeTactileSurface(shape = AppThemeFlushCardShape)
+                .testTag("app_updates_settings_card"),
+            shape = AppThemeFlushCardShape,
+            colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+            border = CardDefaults.outlinedCardBorder().copy(
+                width = AppThemeBorderWidth,
+                brush = SolidColor(NeonCyan.copy(alpha = 0.55f))
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SystemUpdate,
+                        contentDescription = null,
+                        tint = NeonCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "APP UPDATES — MINTLAYER AIO",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = NeonCyan,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        softWrap = true
+                    )
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Installed: $installedVersionName",
+                        color = TextPrimary,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.5.sp
+                    )
+                    if (deviceAbi != null) {
+                        Text(
+                            text = "• ABI: $deviceAbi",
+                            color = TextSecondary,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontSize = 12.5.sp
+                        )
+                    }
+                }
+
+                if (!lastAppUpdateCheckStatus.isNullOrBlank()) {
+                    Text(
+                        text = lastAppUpdateCheckStatus!!,
+                        color = if (appUpdateNotice != null) MintlayerGreen else TextSecondary,
+                        fontSize = 12.5.sp,
+                        softWrap = true
+                    )
+                }
+
+                val notice = appUpdateNotice
+                if (notice != null) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(MintlayerGreen.copy(alpha = 0.18f))
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "New: ${notice.latestVersionTag}",
+                                color = MintlayerGreen,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                        }
+                        if (notice.canInstallInApp) {
+                            Button(
+                                onClick = { viewModel.startAppSelfUpdate(notice) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = NeonCyan,
+                                    contentColor = OnAccentPrimary
+                                ),
+                                modifier = Modifier.testTag("app_updates_card_install_btn")
+                            ) {
+                                Text(
+                                    text = "Install Update",
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { openValidatedAppReleaseUrl(context, notice.releaseUrl) },
+                            modifier = Modifier.testTag("app_updates_card_github_btn")
+                        ) {
+                            Text(
+                                text = "GitHub",
+                                color = TextPrimary,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.5.sp
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = null,
+                                tint = TextPrimary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = { viewModel.checkForAppUpdate(force = true, openDialogIfFound = true) },
+                    enabled = !isCheckingAppUpdate,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SurfaceElevated,
+                        contentColor = NeonCyan
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("app_updates_check_now_btn")
+                ) {
+                    if (isCheckingAppUpdate) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            color = NeonCyan,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Checking GitHub Releases…",
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                    } else {
+                        Text(
+                            text = "Check for Updates",
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                    }
                 }
             }
         }

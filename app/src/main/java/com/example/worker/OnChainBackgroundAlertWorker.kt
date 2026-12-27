@@ -14,6 +14,7 @@ import com.example.poolops.PoolOpsHealthSnapshot
 import com.example.poolops.PoolOpsNodeStatus
 import com.example.poolops.PoolOpsVaultStore
 import com.example.ui.notifications.MintlayerNotificationHelper
+import com.example.util.AppUpdateChecker
 import com.example.util.SharedNetworkPool
 import com.example.util.optCleanString
 import com.example.util.readBoundedUtf8
@@ -100,7 +101,14 @@ class OnChainBackgroundAlertWorker(
             } catch (_: Exception) {
                 ""
             }
-            val combinedStatus = listOf(walletWarmNote, poolOpsOnlyNote)
+            val updateNote = try {
+                runAppUpdateBackgroundCheck(context, allowPushNow)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                ""
+            }
+            val combinedStatus = listOf(walletWarmNote, poolOpsOnlyNote, updateNote)
                 .filter { it.isNotBlank() }
                 .joinToString(" • ")
                 .ifBlank { "No active alert rules enabled" }
@@ -121,6 +129,7 @@ class OnChainBackgroundAlertWorker(
             // Mintlayer / Mempool.space explorer availability so a public API outage never aborts
             // critical local node / pool-health notifications.
             val poolOpsNote = runPoolOpsBackgroundCheck(context, config, allowPushNow)
+            val updateNote = runAppUpdateBackgroundCheck(context, allowPushNow)
 
             // P2-17: Never swallow transient network outages as Result.success() or advance empty checkpoints.
             val totalNetworkOutage = collection.transientFailureCount > 0 && collection.successfulCallCount == 0
@@ -197,6 +206,10 @@ class OnChainBackgroundAlertWorker(
                 if (poolOpsNote.isNotBlank()) {
                     append(" • ")
                     append(poolOpsNote)
+                }
+                if (updateNote.isNotBlank()) {
+                    append(" • ")
+                    append(updateNote)
                 }
             }
             OnChainAlertRuleStore.recordBackgroundRunResult(
@@ -901,6 +914,27 @@ class OnChainBackgroundAlertWorker(
                 }
             }
         }.getOrDefault(emptyList())
+    }
+
+    private suspend fun runAppUpdateBackgroundCheck(
+        context: Context,
+        allowPushNow: Boolean
+    ): String {
+        val notice = try {
+            AppUpdateChecker.checkForUpdate(context, force = false)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            return ""
+        } ?: return ""
+
+        if (allowPushNow && !AppUpdateChecker.hasNotifiedVersion(context, notice.latestVersionTag)) {
+            val posted = MintlayerNotificationHelper.postAppUpdateNotification(context, notice)
+            if (posted) {
+                AppUpdateChecker.markVersionNotified(context, notice.latestVersionTag)
+            }
+        }
+        return "App update ${notice.latestVersionTag} available"
     }
 
     private suspend fun runPoolOpsBackgroundCheck(

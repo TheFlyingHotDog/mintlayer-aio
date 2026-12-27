@@ -27,6 +27,7 @@ import com.example.data.model.VolumeThresholdMode
 import com.example.data.model.WalletLabelType
 import com.example.data.model.WalletScopeMode
 import com.example.ui.theme.ActiveVisualThemeState
+import com.example.util.AppUpdateNotice
 import java.util.Calendar
 import java.util.UUID
 
@@ -78,6 +79,8 @@ object MintlayerNotificationHelper {
     const val CHANNEL_ID_BG_SOUND_ONLY = "mintlayer_onchain_bg_sound_only"
     const val CHANNEL_ID_BG_VIBRATE_ONLY = "mintlayer_onchain_bg_vibrate_only"
     const val CHANNEL_ID_BG_SILENT = "mintlayer_onchain_bg_silent"
+    const val CHANNEL_ID_APP_UPDATES = "mintlayer_aio_app_updates"
+    const val APP_UPDATE_NOTIFICATION_ID = 900_220
 
     fun resolveBackgroundChannelId(soundEnabled: Boolean, vibrateEnabled: Boolean): String {
         return when {
@@ -155,12 +158,22 @@ object MintlayerNotificationHelper {
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             }
 
+            val appUpdatesChannel = NotificationChannel(
+                CHANNEL_ID_APP_UPDATES,
+                "Mintlayer AIO App Updates",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Notifications when a new stable Mintlayer AIO release is published on GitHub."
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+
             manager.createNotificationChannel(highChannel)
             manager.createNotificationChannel(silentChannel)
             manager.createNotificationChannel(bgSoundVibrate)
             manager.createNotificationChannel(bgSoundOnly)
             manager.createNotificationChannel(bgVibrateOnly)
             manager.createNotificationChannel(bgSilent)
+            manager.createNotificationChannel(appUpdatesChannel)
         }
     }
 
@@ -668,6 +681,76 @@ object MintlayerNotificationHelper {
         } catch (_: Exception) {
             false
         }
+    }
+
+    internal fun buildAppUpdateNotification(
+        context: Context,
+        notice: AppUpdateNotice,
+        pendingIntent: PendingIntent? = null
+    ): Notification {
+        val title = "Mintlayer AIO ${notice.latestVersionTag} Available"
+        val content = notice.summary.ifBlank {
+            "Tap to inspect release notes and update directly or via GitHub."
+        }
+        val expanded = buildString {
+            append(content)
+            if (notice.installedVersion.isNotBlank()) {
+                append("\nInstalled: ")
+                append(notice.installedVersion)
+            }
+        }
+        return NotificationCompat.Builder(context, CHANNEL_ID_APP_UPDATES)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle(title)
+            .setContentText(content)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(expanded))
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(NotificationCompat.CATEGORY_EVENT)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .apply { if (pendingIntent != null) setContentIntent(pendingIntent) }
+            .build()
+    }
+
+    fun postAppUpdateNotification(
+        context: Context,
+        notice: AppUpdateNotice
+    ): Boolean {
+        if (!hasNotificationPermission(context)) {
+            return false
+        }
+        ensureNotificationChannels(context)
+
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(MainActivity.EXTRA_OPEN_APP_UPDATE_DIALOG, true)
+        }
+        val pendingIntentFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val notificationId = APP_UPDATE_NOTIFICATION_ID
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            notificationId,
+            intent,
+            pendingIntentFlags
+        )
+
+        val notification = buildAppUpdateNotification(
+            context = context,
+            notice = notice,
+            pendingIntent = pendingIntent
+        )
+        return try {
+            NotificationManagerCompat.from(context).notify(notificationId, notification)
+            true
+        } catch (_: SecurityException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun cancelAppUpdateNotification(context: Context) {
+        runCatching { NotificationManagerCompat.from(context).cancel(APP_UPDATE_NOTIFICATION_ID) }
     }
 
     fun buildSampleTestAlert(
