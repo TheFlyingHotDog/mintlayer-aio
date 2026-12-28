@@ -788,13 +788,13 @@ class ExampleRobolectricTest {
         repository.detectMainnetCounterpartyExchange("mtc1qselfcustodystakingwhale000000000003", 250_000.0)
       )
 
-      // 2. Persisted snapshot cache uses schema v7 to invalidate legacy contaminated snapshots
+      // 2. Persisted snapshot cache uses schema v8 to invalidate legacy contaminated snapshots
       assertEquals(
         "mintlayer_verified_wallet_snapshots_v3",
         com.example.ui.viewmodel.MintlayerSurveillanceViewModel.VERIFIED_WALLET_SNAPSHOTS_PREFS
       )
       assertEquals(
-        7,
+        8,
         com.example.ui.viewmodel.MintlayerSurveillanceViewModel.CURRENT_SNAPSHOT_SCHEMA_VERSION
       )
     } finally {

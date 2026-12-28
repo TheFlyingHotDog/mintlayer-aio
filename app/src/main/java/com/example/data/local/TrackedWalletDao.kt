@@ -35,6 +35,9 @@ interface TrackedWalletDao {
     @Query("UPDATE tracked_wallets SET cachedBalance = :cachedBalance WHERE LOWER(address) = LOWER(:address)")
     suspend fun updateCachedBalance(address: String, cachedBalance: Double)
 
+    @Query("UPDATE tracked_wallets SET cachedBalance = 0.0")
+    suspend fun resetAllCachedBalances()
+
     @Query(
         "UPDATE tracked_wallets SET alertOnWithdrawal = :alertOnWithdrawal, alertOnTrade = :alertOnTrade " +
             "WHERE LOWER(address) = LOWER(:address)"

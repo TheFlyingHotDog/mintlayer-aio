@@ -531,8 +531,13 @@ class MintlayerRepository(
         if (!smartRefreshEnabled) return 60_000L
         val cacheKey = clean.lowercase()
         val cached = onChainWalletCache[cacheKey] ?: lastValidNonZeroWalletCache[cacheKey]
-            ?: getKnownClusterMembers(clean).firstNotNullOfOrNull { member ->
-                onChainWalletCache[member.lowercase()] ?: lastValidNonZeroWalletCache[member.lowercase()]
+            ?: if (!isPoolEntityAddress(clean)) {
+                getKnownClusterMembers(clean).firstNotNullOfOrNull { member ->
+                    if (isPoolEntityAddress(member)) null
+                    else onChainWalletCache[member.lowercase()] ?: lastValidNonZeroWalletCache[member.lowercase()]
+                }
+            } else {
+                null
             }
         if (cached == null) return 30_000L
         val (intervalMs, _) = computeAdaptivePollingProfile(
@@ -1188,6 +1193,31 @@ class MintlayerRepository(
     private val addressToClusterMembersMap = ConcurrentHashMap<String, Set<String>>()
     private val userLinkedDerivedAddresses = ConcurrentHashMap<String, MutableSet<String>>()
 
+    private fun isPoolEntityAddress(address: String?): Boolean {
+        val clean = address?.trim().orEmpty()
+        return clean.startsWith("mpool1", ignoreCase = true) ||
+            clean.startsWith("mpo1", ignoreCase = true)
+    }
+
+    private fun extractCreateStakePoolDecommKey(obj: JSONObject): String {
+        fun JSONObject?.optNonNullTrimmed(key: String): String {
+            if (this == null || !has(key) || isNull(key)) return ""
+            val raw = optString(key, "").trim()
+            return if (raw.equals("null", ignoreCase = true)) "" else raw
+        }
+        val dataObj = obj.optJSONObject("data")
+        return dataObj.optNonNullTrimmed("decommission_key")
+            .ifBlank { dataObj.optNonNullTrimmed("decommission_destination") }
+            .ifBlank { obj.optNonNullTrimmed("decommission_key") }
+            .ifBlank { obj.optNonNullTrimmed("decommission_destination") }
+    }
+
+    suspend fun resetAllTrackedWalletCachedBalances() {
+        withContext(Dispatchers.IO) {
+            trackedWalletDao.resetAllCachedBalances()
+        }
+    }
+
     fun seedVerifiedWalletSummarySnapshot(summary: WalletSummary) {
         val clean = summary.address.trim()
         if (clean.isBlank()) return
@@ -1235,32 +1265,36 @@ class MintlayerRepository(
         val existing = lastValidNonZeroWalletCache[lower]
         val merged = mergeClusterSnapshots(existing, snapshot, clean)
         lastValidNonZeroWalletCache[lower] = merged
-        val memberAddrs = merged.derivedAddresses.map { it.address }
-        registerClusterMembersBidirectionally(clean, memberAddrs, authoritative = summary.isAuthoritativeLiveScan)
-        memberAddrs.forEach { memberAddr ->
-            val mKey = memberAddr.lowercase()
-            val prevMember = lastValidNonZeroWalletCache[mKey]
-            lastValidNonZeroWalletCache[mKey] = mergeClusterSnapshots(prevMember, merged, memberAddr)
+        if (!isPoolEntityAddress(clean)) {
+            val memberAddrs = merged.derivedAddresses.map { it.address }.filterNot { isPoolEntityAddress(it) }
+            registerClusterMembersBidirectionally(clean, memberAddrs, authoritative = summary.isAuthoritativeLiveScan)
+            memberAddrs.forEach { memberAddr ->
+                val mKey = memberAddr.lowercase()
+                val prevMember = lastValidNonZeroWalletCache[mKey]
+                lastValidNonZeroWalletCache[mKey] = mergeClusterSnapshots(prevMember, merged, memberAddr)
+            }
         }
     }
 
     fun resolvePrimaryWalletAddress(address: String): String {
         val clean = address.trim()
-        if (clean.isBlank()) return clean
-        return derivedToPrimaryWalletMap[clean.lowercase()] ?: clean
+        if (clean.isBlank() || isPoolEntityAddress(clean)) return clean
+        val mapped = derivedToPrimaryWalletMap[clean.lowercase()]
+        return if (mapped != null && !isPoolEntityAddress(mapped)) mapped else clean
     }
 
     fun getKnownClusterMembers(address: String): Set<String> {
         val clean = address.trim()
         if (clean.isBlank()) return emptySet()
+        if (isPoolEntityAddress(clean)) return setOf(clean)
         val lower = clean.lowercase()
-        val direct = addressToClusterMembersMap[lower]
+        val direct = addressToClusterMembersMap[lower]?.filterNot { isPoolEntityAddress(it) }?.toSet()
         if (!direct.isNullOrEmpty()) return direct
         val primary = resolvePrimaryWalletAddress(clean)
-        val fromPrimary = addressToClusterMembersMap[primary.lowercase()]
+        val fromPrimary = addressToClusterMembersMap[primary.lowercase()]?.filterNot { isPoolEntityAddress(it) }?.toSet()
         if (!fromPrimary.isNullOrEmpty()) return fromPrimary
-        val userLinked = userLinkedDerivedAddresses[primary.lowercase()].orEmpty()
-        return (setOf(clean, primary) + userLinked).filter { it.isNotBlank() }.toSet()
+        val userLinked = userLinkedDerivedAddresses[primary.lowercase()].orEmpty().filterNot { isPoolEntityAddress(it) }
+        return (setOf(clean, primary) + userLinked).filter { it.isNotBlank() && !isPoolEntityAddress(it) }.toSet()
     }
 
     fun areAddressesInSameHdCluster(addrA: String?, addrB: String?): Boolean {
@@ -1268,6 +1302,7 @@ class MintlayerRepository(
         val cleanA = addrA.trim()
         val cleanB = addrB.trim()
         if (cleanA.equals(cleanB, ignoreCase = true)) return true
+        if (isPoolEntityAddress(cleanA) || isPoolEntityAddress(cleanB)) return false
         if (resolvePrimaryWalletAddress(cleanA).equals(resolvePrimaryWalletAddress(cleanB), ignoreCase = true)) return true
         val membersA = getKnownClusterMembers(cleanA)
         if (membersA.any { it.equals(cleanB, ignoreCase = true) }) return true
@@ -1280,8 +1315,9 @@ class MintlayerRepository(
         allCanonicalAddresses: Collection<String>,
         authoritative: Boolean = false
     ) {
+        if (isPoolEntityAddress(seedAddress)) return
         val unified = (listOf(seedAddress.trim()) + allCanonicalAddresses.map { it.trim() })
-            .filter { it.isNotBlank() }
+            .filter { it.isNotBlank() && !isPoolEntityAddress(it) }
             .distinctBy { it.lowercase() }
         if (unified.isEmpty()) return
 
@@ -1351,7 +1387,10 @@ class MintlayerRepository(
         val cleanDerived = newDerivedAddress.trim()
         if (cleanPrimary.isBlank() || cleanDerived.isBlank()) return
         if (MintlayerNetwork.isTestnetAddress(cleanDerived) || !MintlayerNetwork.isMainnetAddress(cleanDerived)) {
-            throw IllegalArgumentException("Only valid Mintlayer Mainnet addresses (mtc1..., mptc1..., mdelg1..., mpool1...) can be linked to an HD wallet cluster.")
+            throw IllegalArgumentException("Only valid Mintlayer Mainnet addresses (mtc1..., mptc1..., mdelg1...) can be linked to an HD wallet cluster.")
+        }
+        if (isPoolEntityAddress(cleanPrimary) || isPoolEntityAddress(cleanDerived)) {
+            throw IllegalArgumentException("Staking pool IDs (mpool1...) are tracked independently and cannot be merged into an HD wallet cluster.")
         }
         val set = userLinkedDerivedAddresses.getOrPut(cleanPrimary.lowercase()) {
             java.util.Collections.synchronizedSet(linkedSetOf())
@@ -1397,18 +1436,23 @@ class MintlayerRepository(
             val extracted = extractLinkedAddressesFromText(clean)
             val primary = extracted.firstOrNull() ?: clean
             if (MintlayerNetwork.isMainnetAddress(primary) && !MintlayerNetwork.isTestnetAddress(primary)) {
-                if (extracted.size > 1) {
+                val linkableExtras = if (isPoolEntityAddress(primary)) {
+                    emptyList()
+                } else {
+                    extracted.drop(1).filterNot { isPoolEntityAddress(it) }
+                }
+                if (linkableExtras.isNotEmpty()) {
                     val set = userLinkedDerivedAddresses.getOrPut(primary.lowercase()) {
                         java.util.Collections.synchronizedSet(linkedSetOf())
                     }
                     var addedNew = false
-                    extracted.drop(1).forEach { extra ->
+                    linkableExtras.forEach { extra ->
                         if (set.add(extra)) {
                             addedNew = true
                         }
                         derivedToPrimaryWalletMap[extra.lowercase()] = primary
                     }
-                    registerClusterMembersBidirectionally(primary, extracted)
+                    registerClusterMembersBidirectionally(primary, listOf(primary) + linkableExtras)
                     if (addedNew) {
                         onChainWalletCache.remove(primary.lowercase())
                     }
@@ -5701,7 +5745,13 @@ class MintlayerRepository(
 
         val extraFromAddr = extracted.drop(1)
         val extraFromNotes = extractLinkedAddressesFromText(notes).filterNot { it.equals(clean, ignoreCase = true) }
-        val allExtra = (extraFromAddr + extraFromNotes).distinctBy { it.lowercase() }
+        val allExtra = if (isPoolEntityAddress(clean)) {
+            emptyList()
+        } else {
+            (extraFromAddr + extraFromNotes)
+                .filterNot { isPoolEntityAddress(it) }
+                .distinctBy { it.lowercase() }
+        }
         if (allExtra.isNotEmpty()) {
             val set = userLinkedDerivedAddresses.getOrPut(clean.lowercase()) {
                 java.util.Collections.synchronizedSet(linkedSetOf())
@@ -5811,11 +5861,18 @@ class MintlayerRepository(
         userLabeledExchangeWallets.remove(cleanKey)
         userLabeledGenericExchangeNames.remove(cleanKey)
         userLabeledRetailOverrides.remove(cleanKey)
-        userLinkedDerivedAddresses[cleanKey]?.forEach { extra ->
+        val removedExtras = userLinkedDerivedAddresses.remove(cleanKey).orEmpty()
+        removedExtras.forEach { extra ->
             val ek = extra.trim().lowercase()
             userLabeledExchangeWallets.remove(ek)
             userLabeledGenericExchangeNames.remove(ek)
             userLabeledRetailOverrides.remove(ek)
+            if (derivedToPrimaryWalletMap[ek].equals(cleanKey, ignoreCase = true)) {
+                derivedToPrimaryWalletMap.remove(ek)
+            }
+        }
+        derivedToPrimaryWalletMap.entries.removeIf { (_, primary) ->
+            primary.equals(cleanKey, ignoreCase = true)
         }
         reattributeWithdrawalsWithLabeledExchanges()
     }
@@ -5872,15 +5929,20 @@ class MintlayerRepository(
             val extractedAddresses = extractLinkedAddressesFromText(rawInput)
             val normalized = extractedAddresses.firstOrNull() ?: rawInput
 
-            if (extractedAddresses.size > 1) {
+            val linkableFromInput = if (isPoolEntityAddress(normalized)) {
+                emptyList()
+            } else {
+                extractedAddresses.drop(1).filterNot { isPoolEntityAddress(it) }
+            }
+            if (linkableFromInput.isNotEmpty()) {
                 val set = userLinkedDerivedAddresses.getOrPut(normalized.lowercase()) {
                     java.util.Collections.synchronizedSet(linkedSetOf())
                 }
-                val addedAny = extractedAddresses.drop(1).any { extra ->
+                val addedAny = linkableFromInput.any { extra ->
                     derivedToPrimaryWalletMap[extra.lowercase()] = normalized
                     set.add(extra)
                 }
-                registerClusterMembersBidirectionally(normalized, extractedAddresses)
+                registerClusterMembersBidirectionally(normalized, listOf(normalized) + linkableFromInput)
                 if (addedAny) {
                     onChainWalletCache.remove(normalized.lowercase())
                 }
@@ -6149,6 +6211,8 @@ class MintlayerRepository(
         addressNodeSnapshotCache.remove(cacheKey)
         addressDelegationsSnapshotCache.remove(cacheKey)
         delegationJsonCache.remove(cacheKey)
+        poolJsonCache.remove(cacheKey)
+        decommissionedPoolIdsCache.remove(cacheKey)
         prevDelegationIds.forEach { dlgKey ->
             delegationJsonCache.remove(dlgKey)
         }
@@ -6181,12 +6245,20 @@ class MintlayerRepository(
             val existingCache = onChainWalletCache[cacheKey]
             val lockedNonZero = lastValidNonZeroWalletCache[cacheKey]
                 ?: existingCache?.takeIf { it.hasMeaningfulOnChainData() }
-                ?: getKnownClusterMembers(normalized).firstNotNullOfOrNull { member ->
-                    lastValidNonZeroWalletCache[member.lowercase()]
+                ?: if (!isPoolEntityAddress(normalized)) {
+                    getKnownClusterMembers(normalized).firstNotNullOfOrNull { member ->
+                        if (isPoolEntityAddress(member)) null else lastValidNonZeroWalletCache[member.lowercase()]
+                    }
+                } else {
+                    null
                 }
 
-            val linkedFromNotes = extractLinkedAddressesFromText(trackedEntity?.notes)
-                .filterNot { it.equals(normalized, ignoreCase = true) }
+            val linkedFromNotes = if (isPoolEntityAddress(normalized)) {
+                emptyList()
+            } else {
+                extractLinkedAddressesFromText(trackedEntity?.notes)
+                    .filterNot { it.equals(normalized, ignoreCase = true) || isPoolEntityAddress(it) }
+            }
             if (linkedFromNotes.isNotEmpty()) {
                 val set = userLinkedDerivedAddresses.getOrPut(cacheKey) {
                     java.util.Collections.synchronizedSet(linkedSetOf())
@@ -6196,8 +6268,13 @@ class MintlayerRepository(
                     derivedToPrimaryWalletMap[extra.lowercase()] = normalized
                 }
             }
-            val extraSeedAddresses = userLinkedDerivedAddresses[cacheKey]?.toList().orEmpty()
-                .distinctBy { it.lowercase() }
+            val extraSeedAddresses = if (isPoolEntityAddress(normalized)) {
+                emptyList()
+            } else {
+                userLinkedDerivedAddresses[cacheKey]?.toList().orEmpty()
+                    .filterNot { isPoolEntityAddress(it) }
+                    .distinctBy { it.lowercase() }
+            }
 
             val adaptiveCacheTtlMs = if (existingCache != null) {
                 computeAdaptivePollingProfile(
@@ -6301,24 +6378,33 @@ class MintlayerRepository(
             }
 
             onChainWalletCache[cacheKey] = resolvedData
-            val allClusterAddrs = resolvedData.derivedAddresses.map { it.address }
-            registerClusterMembersBidirectionally(
-                seedAddress = normalized,
-                allCanonicalAddresses = allClusterAddrs,
-                authoritative = resolvedData.isAuthoritativeLiveScan
-            )
-            if (resolvedData.isAuthoritativeLiveScan || resolvedData.hasMeaningfulOnChainData()) {
-                lastValidNonZeroWalletCache[cacheKey] = resolvedData
-                allClusterAddrs.forEach { memberAddr ->
-                    val mKey = memberAddr.lowercase()
-                    val existingMemberLock = lastValidNonZeroWalletCache[mKey]
-                    val mergedForMember = mergeClusterSnapshots(
-                        previous = existingMemberLock,
-                        fresh = resolvedData,
-                        searchedAddress = memberAddr
-                    )
-                    lastValidNonZeroWalletCache[mKey] = mergedForMember
-                    onChainWalletCache[mKey] = mergedForMember
+            val isDirectPoolSummary = isPoolEntityAddress(normalized)
+            if (isDirectPoolSummary) {
+                if (resolvedData.isAuthoritativeLiveScan || resolvedData.hasMeaningfulOnChainData()) {
+                    lastValidNonZeroWalletCache[cacheKey] = resolvedData
+                }
+            } else {
+                val allClusterAddrs = resolvedData.derivedAddresses
+                    .map { it.address }
+                    .filterNot { isPoolEntityAddress(it) }
+                registerClusterMembersBidirectionally(
+                    seedAddress = normalized,
+                    allCanonicalAddresses = allClusterAddrs,
+                    authoritative = resolvedData.isAuthoritativeLiveScan
+                )
+                if (resolvedData.isAuthoritativeLiveScan || resolvedData.hasMeaningfulOnChainData()) {
+                    lastValidNonZeroWalletCache[cacheKey] = resolvedData
+                    allClusterAddrs.forEach { memberAddr ->
+                        val mKey = memberAddr.lowercase()
+                        val existingMemberLock = lastValidNonZeroWalletCache[mKey]
+                        val mergedForMember = mergeClusterSnapshots(
+                            previous = existingMemberLock,
+                            fresh = resolvedData,
+                            searchedAddress = memberAddr
+                        )
+                        lastValidNonZeroWalletCache[mKey] = mergedForMember
+                        onChainWalletCache[mKey] = mergedForMember
+                    }
                 }
             }
             resolvedData
@@ -6357,7 +6443,7 @@ class MintlayerRepository(
             listOf(
                 HdDerivedAddressInfo(
                     address = normalized,
-                    roleLabel = "Primary Seed Address",
+                    roleLabel = if (isPoolEntityAddress(normalized)) "Staking Pool Pledge Entity" else "Primary Seed Address",
                     liquidBalanceMl = liquidBalanceMl,
                     lockedBalanceMl = lockedBalanceMl,
                     stakedBalanceMl = stakedBalanceMl,
@@ -6387,21 +6473,23 @@ class MintlayerRepository(
                             cachedBalance = totalControlledMl
                         )
                     }
-                    derivedAddresses.forEach { d ->
-                        val addrLower = d.address.lowercase(Locale.US)
-                        if (addrLower.startsWith("mtc1") ||
-                            addrLower.startsWith("mptc1") ||
-                            addrLower.startsWith("mmtc1") ||
-                            addrLower.startsWith("mstc1") ||
-                            addrLower.startsWith("mpkc1") ||
-                            addrLower.startsWith("mshc1")
-                        ) {
-                            val memberEntity = trackedWalletDao.getWalletDirect(d.address)
-                            if (memberEntity != null && abs(memberEntity.cachedBalance - totalControlledMl) > 0.0001) {
-                                trackedWalletDao.updateCachedBalance(
-                                    address = memberEntity.address,
-                                    cachedBalance = totalControlledMl
-                                )
+                    if (!isPoolEntityAddress(normalized)) {
+                        derivedAddresses.forEach { d ->
+                            val addrLower = d.address.lowercase(Locale.US)
+                            if (addrLower.startsWith("mtc1") ||
+                                addrLower.startsWith("mptc1") ||
+                                addrLower.startsWith("mmtc1") ||
+                                addrLower.startsWith("mstc1") ||
+                                addrLower.startsWith("mpkc1") ||
+                                addrLower.startsWith("mshc1")
+                            ) {
+                                val memberEntity = trackedWalletDao.getWalletDirect(d.address)
+                                if (memberEntity != null && abs(memberEntity.cachedBalance - totalControlledMl) > 0.0001) {
+                                    trackedWalletDao.updateCachedBalance(
+                                        address = memberEntity.address,
+                                        cachedBalance = totalControlledMl
+                                    )
+                                }
                             }
                         }
                     }
@@ -6454,10 +6542,14 @@ class MintlayerRepository(
 
         val hasPoolOperatorPledge = delegations.any { it.isPoolOperatorPledge && !it.isHistoricalUnstaked }
         val derivedCount = derivedAddresses.size
-        val clusterRootAddress = derivedAddresses
-            .minWithOrNull(compareBy<HdDerivedAddressInfo> { it.hopDepth }.thenByDescending { it.txCount })
-            ?.address
-            ?: normalized
+        val clusterRootAddress = if (isPoolEntityAddress(normalized)) {
+            normalized
+        } else {
+            derivedAddresses
+                .minWithOrNull(compareBy<HdDerivedAddressInfo> { it.hopDepth }.thenByDescending { it.txCount })
+                ?.address
+                ?: normalized
+        }
 
         val refinedSubTag = when {
             hasPoolOperatorPledge -> "Verified HD Pool Operator ($derivedCount Addrs)"
@@ -6640,6 +6732,7 @@ class MintlayerRepository(
         val discoveredPoolIds = linkedSetOf<String>()
         val allTxMap = linkedMapOf<String, JSONObject>()
         var hadTransientNodeFailure: Boolean = false
+        var hasAuthoritativePoolResponse: Boolean = false
         var hadAnyFetchedTx: Boolean = false
 
         val realFlowEvents = mutableListOf<WalletCoinFlowEvent>()
@@ -6829,18 +6922,13 @@ class MintlayerRepository(
                 isDirectPoolLookup -> {
                     discoveredPoolIds.add(normalized)
                     val poolJson = fetchPoolJsonCached(normalized)
-                    if (poolJson != null) {
-                        val decommDest = poolJson.optString("decommission_destination", "")
-                        if (decommDest.isNotBlank()) {
-                            addClusterAddress(
-                                addr = decommDest,
-                                role = "Pool Decommission Destination ($normalized)",
-                                hopDepth = 0,
-                                linkedVia = normalized,
-                                direction = "SEED"
-                            )
-                        }
-                    } else if (decommissionedPoolIdsCache[lower] != true) {
+                    if (poolJson != null || decommissionedPoolIdsCache[lower] == true) {
+                        // Direct mpool1... lookups strictly inspect the pool pledge entity itself.
+                        // Do NOT add decommission_destination into clusterAddresses: the isolated Cold
+                        // Decommission Vault may hold unrelated balances/txs that must never bleed into
+                        // the pool summary or cause clusterRootAddress collision.
+                        hasAuthoritativePoolResponse = true
+                    } else {
                         hadTransientNodeFailure = true
                     }
                 }
@@ -6988,7 +7076,6 @@ class MintlayerRepository(
                         var matchedClusterInputAddr = ""
                         val unstakedDlgIds = mutableListOf<String>()
                         var hasVerifiedClusterUnstakeInput = false
-                        var hasClusterPoolDecommInput = false
                         var hasProduceBlockInput = false
                         var hasForeignCapableContractInput = false
                         var hasOrderAccountInput = false
@@ -7002,20 +7089,10 @@ class MintlayerRepository(
                                 if (utxoObj != null) {
                                     when (utxoObj.optString("type", "")) {
                                         "ProduceBlockFromStake" -> hasProduceBlockInput = true
-                                        "Htlc", "CreateOrder" -> hasForeignCapableContractInput = true
-                                        "CreateStakePool" -> {
-                                            val decommKey = utxoObj.optJSONObject("data")?.optString("decommission_key", "")
-                                                ?.ifBlank { utxoObj.optString("decommission_destination", "") }
-                                                ?: ""
-                                            if (decommKey.isNotBlank() && clusterAddresses.containsKey(decommKey.lowercase())) {
-                                                hasClusterPoolDecommInput = true
-                                                if (matchedClusterInputAddr.isBlank()) {
-                                                    matchedClusterInputAddr = clusterAddresses[decommKey.lowercase()] ?: decommKey
-                                                }
-                                            } else {
-                                                hasForeignCapableContractInput = true
-                                            }
-                                        }
+                                        // Pool decommission txs (CreateStakePool input) can combine a Cold Vault
+                                        // decommission signature with a separate fee-payer wallet and/or external
+                                        // payout destination, so never co-spend-link them into an HD cluster.
+                                        "Htlc", "CreateOrder", "CreateStakePool" -> hasForeignCapableContractInput = true
                                         else -> {
                                             val dest = utxoObj.optString("destination", "")
                                                 .ifBlank { utxoObj.optString("spend_destination", "") }
@@ -7118,13 +7195,13 @@ class MintlayerRepository(
                                         }
                                     }
                                     "CreateStakePool" -> {
-                                        val poolId = outObj.optString("pool_id", "")
                                         val dataObj = outObj.optJSONObject("data")
-                                        val decommKey = dataObj?.optString("decommission_key", "")
-                                            ?.ifBlank { outObj.optString("decommission_key", "") } ?: ""
+                                        val poolId = outObj.optString("pool_id", "")
+                                            .ifBlank { dataObj?.optString("pool_id", "") ?: "" }
+                                        val decommKey = extractCreateStakePoolDecommKey(outObj)
                                         val stakerKey = dataObj?.optString("staker", "")
                                             ?.ifBlank { outObj.optString("staker", "") } ?: ""
-                                        if (poolId.isNotBlank()) {
+                                        if (poolId.isNotBlank() || decommKey.isNotBlank()) {
                                             createPoolOutputs.add(Triple(poolId, decommKey, stakerKey))
                                         }
                                     }
@@ -7183,7 +7260,7 @@ class MintlayerRepository(
                             candidateUnstakedDlgIds[candId.lowercase()] = candId
                         }
 
-                        if (isPureWalletTx && (hasStandardClusterUtxoInput || hasVerifiedClusterUnstakeInput || hasClusterPoolDecommInput)) {
+                        if (isPureWalletTx && (hasStandardClusterUtxoInput || hasVerifiedClusterUnstakeInput)) {
                             val anchorAddr = matchedClusterInputAddr.ifBlank {
                                 matchedClusterOutputAddr.ifBlank { normalized }
                             }
@@ -7232,20 +7309,13 @@ class MintlayerRepository(
                                 }
 
                                 if (createPoolOutputs.isNotEmpty() && transferOutputs.size <= 1 && lockOutputs.isEmpty()) {
-                                    createPoolOutputs.forEach { (poolId, decommKey, _) ->
+                                    createPoolOutputs.forEach { (poolId, _, _) ->
                                         if (isDirectPoolLookup && poolId.isNotBlank()) {
                                             discoveredPoolIds.add(poolId)
                                         }
-                                        if (decommKey.isNotBlank() && !isKnownCexAddress(decommKey) && clusterAddresses.size < maxAddresses) {
-                                            addClusterAddress(
-                                                addr = decommKey,
-                                                role = "HD Pool Decommission Destination",
-                                                hopDepth = anchorDepth + 1,
-                                                linkedVia = anchorAddr,
-                                                direction = "STAKING / POOL KEY",
-                                                txHash = txId
-                                            )
-                                        }
+                                        // Do NOT merge CreateStakePool decommission_key into the funding/hot wallet's HD cluster:
+                                        // under Mintlayer / ML-PoolOps custody separation, decommission_key is intentionally an
+                                        // isolated Cold Decommission Vault rather than an HD sibling of the hot staking wallet.
                                     }
                                 }
                             }
@@ -7257,7 +7327,10 @@ class MintlayerRepository(
                                 lockOutputs.isEmpty()
                             ) {
                                 val (changeDest, _) = transferOutputs[0]
-                                if (!isKnownCexAddress(changeDest) && clusterAddresses.size < maxAddresses) {
+                                val matchesPoolDecommDest = createPoolOutputs.any { (_, decommKey, _) ->
+                                    decommKey.isNotBlank() && decommKey.equals(changeDest, ignoreCase = true)
+                                }
+                                if (!isKnownCexAddress(changeDest) && !matchesPoolDecommDest && clusterAddresses.size < maxAddresses) {
                                     addClusterAddress(
                                         addr = changeDest,
                                         role = "HD Staking Change Output",
@@ -7269,8 +7342,10 @@ class MintlayerRepository(
                                 }
                             }
 
-                            // Rule D3b: One or more LockThenTransfer maturity outputs in a pure delegation unstake / pool decommission tx
-                            if ((hasVerifiedClusterUnstakeInput || hasClusterPoolDecommInput) &&
+                            // Rule D3b: One or more LockThenTransfer maturity outputs in a pure delegation unstake tx
+                            // (Excluded for CreateStakePool pool decommission txs because cold decommission can legitimately
+                            // route matured funds to an external payout/main wallet rather than an HD sibling.)
+                            if (hasVerifiedClusterUnstakeInput &&
                                 (walletUtxoInputAddrs.isEmpty() || walletUtxoInputAddrs.all { clusterAddresses.containsKey(it.lowercase()) }) &&
                                 transferOutputs.size <= 1 &&
                                 lockOutputs.isNotEmpty()
@@ -7367,7 +7442,7 @@ class MintlayerRepository(
                     }
                 }
 
-                // Step E: Resolve pools ONLY on direct pool lookup
+                // Step E: Resolve pools ONLY on direct pool lookup (keep decommission_destination isolated)
                 if (isDirectPoolLookup && discoveredPoolIds.isNotEmpty()) {
                     val poolDetails = coroutineScope {
                         discoveredPoolIds.map { poolId ->
@@ -7376,17 +7451,8 @@ class MintlayerRepository(
                             }
                         }.awaitAll().filterNotNull()
                     }
-                    poolDetails.forEach { (poolId, poolJson) ->
-                        val decommDest = poolJson.optString("decommission_destination", "")
-                        if (decommDest.isNotBlank() && clusterAddresses.size < maxAddresses) {
-                            addClusterAddress(
-                                addr = decommDest,
-                                role = "HD Pool Decommission Destination ($poolId)",
-                                hopDepth = 1,
-                                linkedVia = normalized,
-                                direction = "STAKING / POOL KEY"
-                            )
-                        }
+                    if (poolDetails.isNotEmpty()) {
+                        hasAuthoritativePoolResponse = true
                     }
                 }
 
@@ -7628,7 +7694,7 @@ class MintlayerRepository(
                             val htlcRefundKey = htlcInObj?.optString("refund_key", "").orEmpty()
                             val dest = utxoObj.optString("destination", "")
                                 .ifBlank { utxoObj.optString("spend_destination", "") }
-                                .ifBlank { utxoObj.optJSONObject("data")?.optString("decommission_key", "") ?: "" }
+                                .ifBlank { extractCreateStakePoolDecommKey(utxoObj) }
                             val valObj = utxoObj.optJSONObject("value")
                             val isCoinUtxo = isNativeMlCoinValue(valObj, utxoObj)
                             val amt = if (isCoinUtxo) {
@@ -7821,10 +7887,11 @@ class MintlayerRepository(
                                 }
                             }
                             "CreateStakePool" -> {
-                                val poolId = outObj.optString("pool_id", "")
                                 val dataObj = outObj.optJSONObject("data")
-                                val pledgeAmt = parseApiAmount(dataObj?.optJSONObject("amount")) ?: 40_000.0
-                                val decommKey = dataObj?.optString("decommission_key", "") ?: ""
+                                val poolId = outObj.optString("pool_id", "")
+                                    .ifBlank { dataObj?.optString("pool_id", "") ?: "" }
+                                val pledgeAmt = parseApiAmount(dataObj?.optJSONObject("amount") ?: dataObj?.optJSONObject("pledge")) ?: 40_000.0
+                                val decommKey = extractCreateStakePoolDecommKey(outObj)
                                 if (poolId.isNotBlank()) {
                                     createdStakePoolOutputs.add(Triple(poolId, pledgeAmt, decommKey))
                                 }
@@ -8731,23 +8798,15 @@ class MintlayerRepository(
                                         poolStatusLabel = poolStatus
                                     )
                                 )
-                                val dKey = decommDest.lowercase()
-                                if (!clusterAddresses.containsKey(dKey) && clusterAddresses.size < maxAddresses) {
-                                    addClusterAddress(
-                                        addr = decommDest,
-                                        role = "HD Pool Decommission Destination ($poolId)",
-                                        hopDepth = 1,
-                                        linkedVia = normalized,
-                                        direction = "STAKING / POOL KEY"
-                                    )
-                                }
+                                hasAuthoritativePoolResponse = true
+                                val pKey = normalized.lowercase()
                                 if (stakerAtoms != null) {
                                     totalActiveStakedAtoms += stakerAtoms
-                                    perAddressStakedAtoms[dKey] =
-                                        (perAddressStakedAtoms[dKey] ?: BigInteger.ZERO) + stakerAtoms
+                                    perAddressStakedAtoms[pKey] =
+                                        (perAddressStakedAtoms[pKey] ?: BigInteger.ZERO) + stakerAtoms
                                 } else {
                                     totalActiveStakedFallbackMl += stakerBal
-                                    perAddressStakedFallbackMl[dKey] = (perAddressStakedFallbackMl[dKey] ?: 0.0) + stakerBal
+                                    perAddressStakedFallbackMl[pKey] = (perAddressStakedFallbackMl[pKey] ?: 0.0) + stakerBal
                                 }
                             }
                         }
@@ -8931,7 +8990,7 @@ class MintlayerRepository(
 
             val anyTruncatedListing = addressNodes.values.any { it.hasTruncatedApiListing }
             val statusNote: String? = when {
-                addressNodes.isEmpty() || (totalClusterLiquidMl == 0.0 && totalClusterLockedMl == 0.0 && totalClusterStakedMl == 0.0 && !hadAnyFetchedTx && sortedDelegations.isEmpty() && clusterMls01Tokens.isEmpty()) -> {
+                (addressNodes.isEmpty() && !hasAuthoritativePoolResponse) || (totalClusterLiquidMl == 0.0 && totalClusterLockedMl == 0.0 && totalClusterStakedMl == 0.0 && !hadAnyFetchedTx && sortedDelegations.isEmpty() && clusterMls01Tokens.isEmpty()) -> {
                     when {
                         seedNode?.httpStatus == 400 ->
                             "Address not found on the Mintlayer Mainnet Indexer (verify that the full Bech32m mtc1... address and checksum are entered accurately)."
@@ -8962,7 +9021,8 @@ class MintlayerRepository(
             }
 
             val isAuthoritativeScan = !hadTransientNodeFailure &&
-                (addressNodes.values.any { it.httpStatus in 200..299 || it.httpStatus == 400 || it.httpStatus == 404 } ||
+                (hasAuthoritativePoolResponse ||
+                    addressNodes.values.any { it.httpStatus in 200..299 || it.httpStatus == 400 || it.httpStatus == 404 } ||
                     apiVerifiedDelegationIds.isNotEmpty())
 
             val hasAnyLockedOutpoints = addressNodes.values.any { it.lockedCoinOutpoints.isNotEmpty() }

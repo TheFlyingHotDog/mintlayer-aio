@@ -16,6 +16,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
+import com.example.data.local.TrackedWalletEntity
 import com.example.data.model.HdDerivedAddressInfo
 import com.example.data.model.MintlayerBech32mCodec
 import com.example.data.model.MintlayerNetwork
@@ -26,6 +27,7 @@ import com.example.data.model.projectForScope
 import com.example.data.repository.MintlayerRepository
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
+import com.example.worker.OnChainBackgroundAlertWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -753,9 +755,9 @@ class WalletBalanceAndDelegationAccuracyRobolectricTest {
             .commit()
 
         val vm = MintlayerSurveillanceViewModel(app)
-        assertEquals(7, MintlayerSurveillanceViewModel.CURRENT_SNAPSHOT_SCHEMA_VERSION)
+        assertEquals(8, MintlayerSurveillanceViewModel.CURRENT_SNAPSHOT_SCHEMA_VERSION)
         assertFalse(
-            "Startup migration must wipe pre-v7 legacy wallet snapshots",
+            "Startup migration must wipe pre-v8 legacy wallet snapshots",
             vm.verifiedSummariesFlow.value.containsKey(contaminatedAddr.lowercase())
         )
         assertEquals(
@@ -846,6 +848,635 @@ class WalletBalanceAndDelegationAccuracyRobolectricTest {
                 MintlayerNetwork.atomsToDecimalMl("125012345678901")!!,
                 1e-11
             )
+        } finally {
+            repo.close()
+            scope.cancel()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `PoolOps hot wallet CreateStakePool, self-delegation, and direct mpool1 lookup never absorb or overwrite isolated Cold Decommission wallet balance`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        app.getSharedPreferences(MintlayerSurveillanceViewModel.VERIFIED_WALLET_SNAPSHOTS_PREFS, Context.MODE_PRIVATE)
+            .edit().clear().commit()
+
+        val db = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+
+        val hotWallet = testBech32m("mtc", 101)
+        val hotChangeWallet = testBech32m("mtc", 102)
+        val coldDecommWallet = testBech32m("mtc", 103)
+        val poolId = testBech32m("mpool", 104)
+        val selfDlgId = testBech32m("mdelg", 105)
+
+        val dao = db.trackedWalletDao()
+        dao.insertWallet(
+            TrackedWalletEntity(
+                address = hotWallet,
+                nickname = "PoolOps Hot Wallet",
+                category = "Staking Pool",
+                notes = "PC hot staking wallet",
+                cachedBalance = 0.0
+            )
+        )
+        dao.insertWallet(
+            TrackedWalletEntity(
+                address = coldDecommWallet,
+                nickname = "PoolOps Cold Decommission Dest",
+                category = "Staking Pool",
+                notes = "Cold storage destination for decommissioned pool pledges",
+                cachedBalance = 0.0
+            )
+        )
+        dao.insertWallet(
+            TrackedWalletEntity(
+                address = poolId,
+                nickname = "PoolOps Mainnet Pool",
+                category = "Staking Pool",
+                notes = "Operated stake pool",
+                cachedBalance = 0.0
+            )
+        )
+        dao.insertWallet(
+            TrackedWalletEntity(
+                address = selfDlgId,
+                nickname = "PoolOps Self-Delegation",
+                category = "Staking Pool",
+                notes = "Self-delegation slot",
+                cachedBalance = 0.0
+            )
+        )
+
+        val routes = ConcurrentHashMap<String, Pair<Int, String>>()
+
+        // Hot wallet just received 12,345 ML transfer + holds 55 ML staking change on hotChangeWallet
+        routes["/api/v2/address/$hotWallet"] = 200 to """
+            {
+              "coin_balance": {"atoms": "1234500000000000", "decimal": "12345"},
+              "locked_coin_balance": {"atoms": "0", "decimal": "0"},
+              "transaction_history": ["tx_create_poolops_pool", "tx_hot_deposit"]
+            }
+        """.trimIndent()
+        routes["/api/v2/address/$hotWallet/delegations"] = 200 to """
+            [
+              {
+                "delegation_id": "$selfDlgId",
+                "pool_id": "$poolId",
+                "balance": {"atoms": "500000000000000", "decimal": "5000"}
+              }
+            ]
+        """.trimIndent()
+
+        routes["/api/v2/address/$hotChangeWallet"] = 200 to """
+            {
+              "coin_balance": {"atoms": "5500000000000", "decimal": "55"},
+              "locked_coin_balance": {"atoms": "0", "decimal": "0"},
+              "transaction_history": ["tx_create_poolops_pool"]
+            }
+        """.trimIndent()
+
+        // Isolated Cold Decommission Vault has 0 ML spendable and 0 ML locked; tx_create_poolops_pool references it as decommission_key
+        routes["/api/v2/address/$coldDecommWallet"] = 200 to """
+            {
+              "coin_balance": {"atoms": "0", "decimal": "0"},
+              "locked_coin_balance": {"atoms": "0", "decimal": "0"},
+              "transaction_history": ["tx_create_poolops_pool"]
+            }
+        """.trimIndent()
+        routes["/api/v2/address/$coldDecommWallet/delegations"] = 200 to "[]"
+
+        routes["/api/v2/delegation/$selfDlgId"] = 200 to """
+            {
+              "delegation_id": "$selfDlgId",
+              "pool_id": "$poolId",
+              "spend_destination": "$hotWallet",
+              "balance": {"atoms": "500000000000000", "decimal": "5000"}
+            }
+        """.trimIndent()
+
+        routes["/api/v2/pool/$poolId"] = 200 to """
+            {
+              "pool_id": "$poolId",
+              "pledge": {"atoms": "4000000000000000", "decimal": "40000"},
+              "staker_balance": {"atoms": "4000000000000000", "decimal": "40000"},
+              "delegations_balance": {"atoms": "500000000000000", "decimal": "5000"},
+              "balance": {"atoms": "4500000000000000", "decimal": "45000"},
+              "margin_ratio_per_thousand": "50",
+              "cost_per_block": {"atoms": "0", "decimal": "0"},
+              "decommission_destination": "$coldDecommWallet",
+              "staker": "$hotWallet"
+            }
+        """.trimIndent()
+
+        routes["/api/v2/transaction/tx_create_poolops_pool"] = 200 to """
+            {
+              "id": "tx_create_poolops_pool",
+              "confirmations": "1000",
+              "timestamp": 1735000000,
+              "fee": {"atoms": "10000000000", "decimal": "0.1"},
+              "inputs": [
+                {"utxo": {"destination": "$hotWallet", "value": {"amount": {"atoms": "4005510000000000", "decimal": "40055.1"}}}}
+              ],
+              "outputs": [
+                {
+                  "type": "CreateStakePool",
+                  "pool_id": "$poolId",
+                  "data": {
+                    "decommission_key": "$coldDecommWallet",
+                    "staker": "$hotWallet",
+                    "pledge": {"atoms": "4000000000000000", "decimal": "40000"}
+                  }
+                },
+                {
+                  "type": "Transfer",
+                  "destination": "$hotChangeWallet",
+                  "value": {"amount": {"atoms": "5500000000000", "decimal": "55"}}
+                }
+              ]
+            }
+        """.trimIndent()
+
+        routes["/api/v2/transaction/tx_hot_deposit"] = 200 to """
+            {
+              "id": "tx_hot_deposit",
+              "confirmations": "3",
+              "timestamp": 1735099000,
+              "fee": {"atoms": "5000000000", "decimal": "0.05"},
+              "inputs": [
+                {"utxo": {"destination": "${testBech32m("mtc", 109)}", "value": {"amount": {"atoms": "1234505000000000", "decimal": "12345.05"}}}}
+              ],
+              "outputs": [
+                {
+                  "type": "Transfer",
+                  "destination": "$hotWallet",
+                  "value": {"amount": {"atoms": "1234500000000000", "decimal": "12345"}}
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val repo = MintlayerRepository(
+            trackedWalletDao = dao,
+            scope = scope,
+            autoStartSimulation = false,
+            httpClientOverride = buildMockApiClient(routes)
+        )
+        val vm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+
+        try {
+            // 1. Scan PoolOps Hot Wallet
+            val hotSummary = repo.getWalletSummary(hotWallet)
+            vm.storeAndPersistVerifiedSummary(hotWallet, hotSummary)
+
+            val hotClusterAddrs = hotSummary.derivedAddresses.map { it.address.lowercase() }.toSet()
+            assertTrue("Hot wallet cluster must include hotWallet", hotWallet.lowercase() in hotClusterAddrs)
+            assertTrue("Hot wallet cluster must still discover its own staking change output", hotChangeWallet.lowercase() in hotClusterAddrs)
+            assertFalse(
+                "Hot wallet CreateStakePool scan MUST NOT absorb external Cold Decommission key into its HD cluster",
+                coldDecommWallet.lowercase() in hotClusterAddrs
+            )
+            assertFalse(
+                "Hot wallet and Cold Decommission wallet must NOT be linked in the same HD cluster",
+                repo.areAddressesInSameHdCluster(hotWallet, coldDecommWallet)
+            )
+            assertEquals(12400.0, hotSummary.liquidBalanceMl, 0.001)
+            assertEquals(5000.0, hotSummary.stakedBalanceMl, 0.001)
+            assertEquals(
+                "Scanning hot wallet MUST NOT overwrite Cold Decommission Room cachedBalance",
+                0.0,
+                dao.getWalletDirect(coldDecommWallet)!!.cachedBalance,
+                0.0001
+            )
+            assertFalse(
+                "Scanning hot wallet MUST NOT populate Cold Decommission entry in verifiedSummariesFlow",
+                vm.verifiedSummariesFlow.value.containsKey(coldDecommWallet.lowercase())
+            )
+
+            // 2. Scan Self-Delegation (mdelg1... -> spend_destination = hotWallet)
+            val dlgSummary = repo.getWalletSummary(selfDlgId)
+            vm.storeAndPersistVerifiedSummary(selfDlgId, dlgSummary)
+            assertEquals("Self-delegation scan must report its 5,000 ML stake", 5000.0, dlgSummary.stakedBalanceMl, 0.001)
+            assertEquals("Self-delegation scan must report hotWallet cluster liquid ML", 12400.0, dlgSummary.liquidBalanceMl, 0.001)
+            assertFalse(
+                "Self-delegation scan MUST NOT absorb Cold Decommission key",
+                dlgSummary.derivedAddresses.any { it.address.equals(coldDecommWallet, ignoreCase = true) }
+            )
+            assertEquals(
+                "Scanning self-delegation MUST NOT overwrite Cold Decommission Room cachedBalance",
+                0.0,
+                dao.getWalletDirect(coldDecommWallet)!!.cachedBalance,
+                0.0001
+            )
+
+            // 3. Scan Cold Decommission wallet itself -> must report exact 0.0 ML
+            val coldSummaryBeforePool = repo.getWalletSummary(coldDecommWallet)
+            vm.storeAndPersistVerifiedSummary(coldDecommWallet, coldSummaryBeforePool)
+            assertEquals(0.0, coldSummaryBeforePool.totalControlledMl, 0.0001)
+            assertEquals(listOf(coldDecommWallet), coldSummaryBeforePool.derivedAddresses.map { it.address })
+
+            // 4. Direct mpool1... lookup MUST display pool pledge under mpool1... without contaminating Cold Decommission wallet
+            val poolSummary = repo.getWalletSummary(poolId)
+            vm.storeAndPersistVerifiedSummary(poolId, poolSummary)
+            assertTrue("Direct mpool1 lookup must be marked authoritative", poolSummary.isAuthoritativeLiveScan)
+            assertEquals("Direct mpool1 lookup must still report operator pledge", 40000.0, poolSummary.stakedBalanceMl, 0.001)
+            assertEquals("Direct mpool1 lookup must keep clusterRootAddress equal to poolId", poolId, poolSummary.clusterRootAddress)
+            assertEquals(
+                "Direct mpool1 delegation entry must retain decommission_destination for UI display",
+                coldDecommWallet,
+                poolSummary.delegations.single().spendDestination
+            )
+            assertFalse(
+                "Direct mpool1 derivedAddresses MUST NOT absorb Cold Decommission wallet",
+                poolSummary.derivedAddresses.any { it.address.equals(coldDecommWallet, ignoreCase = true) }
+            )
+            assertFalse(
+                "Direct mpool1 lookup MUST NOT bidirectionally bind poolId to Cold Decommission wallet",
+                repo.areAddressesInSameHdCluster(poolId, coldDecommWallet)
+            )
+            assertEquals(
+                "Direct mpool1 lookup MUST NOT overwrite Cold Decommission Room cachedBalance",
+                0.0,
+                dao.getWalletDirect(coldDecommWallet)!!.cachedBalance,
+                0.0001
+            )
+            assertEquals(
+                "Direct mpool1 lookup MUST NOT overwrite Cold Decommission verifiedSummariesFlow total",
+                0.0,
+                vm.verifiedSummariesFlow.value[coldDecommWallet.lowercase()]?.totalControlledMl ?: -1.0,
+                0.0001
+            )
+            val coldSummaryAfterPool = repo.getWalletSummary(coldDecommWallet)
+            assertEquals(
+                "Cold Decommission cache must stay isolated at 0.0 ML after mpool1 lookup",
+                0.0,
+                coldSummaryAfterPool.totalControlledMl,
+                0.0001
+            )
+
+            // 5. Cold restart persistence round-trip: restoring mpool1 snapshot must NOT overwrite Cold Decommission summary
+            vm.persistVerifiedWalletSnapshotToPrefsNow(coldSummaryAfterPool)
+            vm.persistVerifiedWalletSnapshotToPrefsNow(poolSummary)
+            val restartedVm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+            try {
+                assertEquals(
+                    "Restored mpool1 snapshot must keep its 40,000 ML pledge",
+                    40000.0,
+                    restartedVm.verifiedSummariesFlow.value[poolId.lowercase()]?.stakedBalanceMl ?: 0.0,
+                    0.001
+                )
+                assertEquals(
+                    "Restored mpool1 snapshot MUST NOT overwrite Cold Decommission summary on cold restart",
+                    0.0,
+                    restartedVm.verifiedSummariesFlow.value[coldDecommWallet.lowercase()]?.totalControlledMl ?: -1.0,
+                    0.0001
+                )
+
+                // 6. Force-refreshing mpool1 must NOT evict or overwrite Cold Decommission summary
+                val forceRefreshedPool = repo.forceRefreshWalletSummary(poolId)
+                restartedVm.storeAndPersistVerifiedSummary(poolId, forceRefreshedPool)
+                assertEquals(
+                    "Force-refreshing mpool1 MUST preserve Cold Decommission summary at 0.0 ML",
+                    0.0,
+                    restartedVm.verifiedSummariesFlow.value[coldDecommWallet.lowercase()]?.totalControlledMl ?: -1.0,
+                    0.0001
+                )
+            } finally {
+                restartedVm.closeForTest()
+            }
+
+            // 7. Upgrade migration: legacy v7 contaminated snapshot is auto-purged on startup
+            val snapPrefs = app.getSharedPreferences(
+                MintlayerSurveillanceViewModel.VERIFIED_WALLET_SNAPSHOTS_PREFS,
+                Context.MODE_PRIVATE
+            )
+            snapPrefs.edit()
+                .clear()
+                .putInt("snapshot_schema_version", 7)
+                .putString(
+                    "snap_${coldDecommWallet.lowercase()}",
+                    JSONObject().apply {
+                        put("address", coldDecommWallet)
+                        put("liquidBalanceMl", 12400.0)
+                        put("stakedBalanceMl", 0.0)
+                        put("totalControlledMl", 12400.0)
+                        put("delegations", JSONArray())
+                    }.toString()
+                )
+                .commit()
+            val upgradedVm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+            try {
+                assertFalse(
+                    "Startup migration to schema v8 must purge legacy v7 contaminated Cold Decommission snapshot",
+                    upgradedVm.verifiedSummariesFlow.value.containsKey(coldDecommWallet.lowercase())
+                )
+                assertEquals(
+                    MintlayerSurveillanceViewModel.CURRENT_SNAPSHOT_SCHEMA_VERSION,
+                    snapPrefs.getInt("snapshot_schema_version", 0)
+                )
+            } finally {
+                upgradedVm.closeForTest()
+            }
+        } finally {
+            vm.closeForTest()
+            repo.close()
+            scope.cancel()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `audit hardening blocks pool watchdog note linking, reverse cold-to-pool bleed, pool deletion eviction, decomm payout bleed, v8 Room cache reset, and worker CreateStakePool false alert`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+
+        val hotWallet = testBech32m("mtc", 121)
+        val coldDecommWallet = testBech32m("mtc", 122)
+        val externalPayoutWallet = testBech32m("mtc", 123)
+        val poolId = testBech32m("mpool", 124)
+
+        val routes = ConcurrentHashMap<String, Pair<Int, String>>()
+
+        // Cold Decommission holds 777 ML liquid of its own AND decommissioned a pool routing LockThenTransfer to externalPayoutWallet
+        routes["/api/v2/address/$coldDecommWallet"] = 200 to """
+            {
+              "coin_balance": {"atoms": "77700000000000", "decimal": "777"},
+              "locked_coin_balance": {"atoms": "0", "decimal": "0"},
+              "transaction_history": ["tx_create_pool_alt", "tx_decomm_to_external"]
+            }
+        """.trimIndent()
+        routes["/api/v2/address/$coldDecommWallet/delegations"] = 200 to "[]"
+
+        routes["/api/v2/address/$externalPayoutWallet"] = 200 to """
+            {
+              "coin_balance": {"atoms": "999900000000000", "decimal": "9999"},
+              "locked_coin_balance": {"atoms": "4000000000000000", "decimal": "40000"},
+              "transaction_history": ["tx_decomm_to_external"]
+            }
+        """.trimIndent()
+
+        routes["/api/v2/address/$hotWallet"] = 200 to """
+            {
+              "coin_balance": {"atoms": "200000000000000", "decimal": "2000"},
+              "locked_coin_balance": {"atoms": "0", "decimal": "0"},
+              "transaction_history": ["tx_create_pool_alt"]
+            }
+        """.trimIndent()
+
+        routes["/api/v2/pool/$poolId"] = 200 to """
+            {
+              "pool_id": "$poolId",
+              "pledge": {"atoms": "4000000000000000", "decimal": "40000"},
+              "staker_balance": {"atoms": "4000000000000000", "decimal": "40000"},
+              "delegations_balance": {"atoms": "0", "decimal": "0"},
+              "balance": {"atoms": "4000000000000000", "decimal": "40000"},
+              "margin_ratio_per_thousand": "25",
+              "cost_per_block": {"atoms": "0", "decimal": "0"},
+              "decommission_destination": "$coldDecommWallet",
+              "staker": "$hotWallet"
+            }
+        """.trimIndent()
+
+        // CreateStakePool with top-level decommission_destination and a Transfer matching coldDecommWallet (tests Rule D3a guard too)
+        val createPoolTxStr = """
+            {
+              "id": "tx_create_pool_alt",
+              "confirmations": "500",
+              "timestamp": 1735100000,
+              "fee": {"atoms": "10000000000", "decimal": "0.1"},
+              "inputs": [
+                {"utxo": {"destination": "$hotWallet", "value": {"amount": {"atoms": "4050010000000000", "decimal": "40500.1"}}}}
+              ],
+              "outputs": [
+                {
+                  "type": "CreateStakePool",
+                  "pool_id": "$poolId",
+                  "decommission_destination": "$coldDecommWallet",
+                  "staker": "$hotWallet"
+                },
+                {
+                  "type": "Transfer",
+                  "destination": "$coldDecommWallet",
+                  "value": {"type": "Coin", "amount": {"atoms": "50000000000000", "decimal": "500"}}
+                }
+              ]
+            }
+        """.trimIndent()
+        routes["/api/v2/transaction/tx_create_pool_alt"] = 200 to createPoolTxStr
+
+        // Pool decommission tx spending CreateStakePool UTXO (with explicit JSON null decommission_key)
+        // AND co-spending a hotWallet fee UTXO while routing LockThenTransfer to externalPayoutWallet
+        routes["/api/v2/transaction/tx_decomm_to_external"] = 200 to """
+            {
+              "id": "tx_decomm_to_external",
+              "confirmations": "20",
+              "timestamp": 1735200000,
+              "fee": {"atoms": "5000000000", "decimal": "0.05"},
+              "inputs": [
+                {
+                  "utxo": {
+                    "type": "CreateStakePool",
+                    "data": {"decommission_key": null, "decommission_destination": "$coldDecommWallet"}
+                  }
+                },
+                {
+                  "utxo": {
+                    "type": "Transfer",
+                    "destination": "$hotWallet",
+                    "value": {"type": "Coin", "amount": {"atoms": "100000000000", "decimal": "1"}}
+                  }
+                }
+              ],
+              "outputs": [
+                {
+                  "type": "LockThenTransfer",
+                  "destination": "$externalPayoutWallet",
+                  "value": {"type": "Coin", "amount": {"atoms": "4000000000000000", "decimal": "40000"}}
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val dao = db.trackedWalletDao()
+        val repo = MintlayerRepository(
+            trackedWalletDao = dao,
+            scope = scope,
+            autoStartSimulation = false,
+            httpClientOverride = buildMockApiClient(routes)
+        )
+
+        try {
+            // 1. CRITICAL #1: Saving mpool1 with Pool Watchdog note mentioning coldDecommWallet MUST NOT link them
+            repo.saveTrackedWallet(
+                address = poolId,
+                nickname = "Watched Pool",
+                category = "Staking Pool",
+                notes = "Standalone Pool Watchdog • Margin 2.50% • Cost/Blk 0.0 ML • Op $coldDecommWallet"
+            )
+            repo.saveTrackedWallet(
+                address = coldDecommWallet,
+                nickname = "PoolOps Cold Decommission Dest",
+                category = "Staking Pool",
+                notes = "Cold storage destination"
+            )
+            assertEquals(coldDecommWallet, repo.resolvePrimaryWalletAddress(coldDecommWallet))
+            assertFalse(
+                "Pool Watchdog note referencing coldDecommWallet MUST NOT merge poolId and coldDecommWallet",
+                repo.areAddressesInSameHdCluster(poolId, coldDecommWallet)
+            )
+            assertFalse(
+                "getKnownClusterMembers(coldDecommWallet) MUST NOT include poolId",
+                repo.getKnownClusterMembers(coldDecommWallet).any { it.equals(poolId, ignoreCase = true) }
+            )
+
+            // Reject manual linkDerivedAddressToWallet involving pool IDs
+            var rejectedPoolLink = false
+            try {
+                repo.linkDerivedAddressToWallet(hotWallet, poolId)
+            } catch (_: IllegalArgumentException) {
+                rejectedPoolLink = true
+            }
+            assertTrue("linkDerivedAddressToWallet must reject mpool1 targets", rejectedPoolLink)
+
+            // 2. HIGH #3: Direct mpool1 lookup MUST NOT pull coldDecommWallet's 777 ML liquid into mpool1
+            val poolSummary = repo.getWalletSummary(poolId)
+            assertEquals("mpool1 liquid must be 0.0 ML (no reverse bleed from Cold Vault's 777 ML)", 0.0, poolSummary.liquidBalanceMl, 0.001)
+            assertEquals("mpool1 staked must be exact 40,000 ML pledge", 40000.0, poolSummary.stakedBalanceMl, 0.001)
+            assertEquals("mpool1 totalControlledMl must be strictly 40,000 ML", 40000.0, poolSummary.totalControlledMl, 0.001)
+            assertEquals("mpool1 clusterRootAddress must be poolId", poolId, poolSummary.clusterRootAddress)
+
+            // 3. Rule D3a guard: hotWallet CreateStakePool tx with Transfer to decommission_destination MUST NOT absorb coldDecommWallet
+            val hotSummary = repo.getWalletSummary(hotWallet)
+            assertEquals("hotWallet must keep strictly its own 2,000 ML liquid", 2000.0, hotSummary.liquidBalanceMl, 0.001)
+            assertFalse(
+                "hotWallet MUST NOT absorb coldDecommWallet even via single Transfer matching decommission_destination",
+                hotSummary.derivedAddresses.any { it.address.equals(coldDecommWallet, ignoreCase = true) }
+            )
+
+            // 4. MEDIUM #5: CreateStakePool input decommission with co-spent hotWallet fee UTXO + LockThenTransfer to externalPayoutWallet
+            // MUST NOT absorb either hotWallet (Rule D1) or externalPayoutWallet (Rule D3b) into Cold Vault cluster
+            val coldSummary = repo.getWalletSummary(coldDecommWallet)
+            assertEquals("coldDecommWallet must keep strictly its own 777 ML", 777.0, coldSummary.liquidBalanceMl, 0.001)
+            assertFalse(
+                "Pool decommission LockThenTransfer to external payout address MUST NOT absorb externalPayoutWallet into Cold Vault cluster",
+                coldSummary.derivedAddresses.any { it.address.equals(externalPayoutWallet, ignoreCase = true) }
+            )
+            assertFalse(
+                "Pool decommission co-spent hotWallet fee UTXO MUST NOT absorb hotWallet into Cold Vault cluster",
+                coldSummary.derivedAddresses.any { it.address.equals(hotWallet, ignoreCase = true) }
+            )
+
+            // 5. HIGH #2: Removing mpool1 from watchlist (even if legacy poolSummary carried coldDecommWallet in derivedAddresses)
+            // MUST NOT evict coldDecommWallet's verified summary (await async removal completion!)
+            val vm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+            try {
+                val legacyStylePoolSummaryWithColdMember = poolSummary.copy(
+                    derivedAddresses = poolSummary.derivedAddresses + HdDerivedAddressInfo(
+                        address = coldDecommWallet,
+                        roleLabel = "Legacy Pool Decommission Destination"
+                    )
+                )
+                vm.storeAndPersistVerifiedSummary(coldDecommWallet, coldSummary)
+                vm.storeAndPersistVerifiedSummary(poolId, legacyStylePoolSummaryWithColdMember)
+                assertEquals(777.0, vm.verifiedSummariesFlow.value[coldDecommWallet.lowercase()]?.totalControlledMl ?: 0.0, 0.001)
+                assertTrue(vm.verifiedSummariesFlow.value.containsKey(poolId.lowercase()))
+                vm.removeTrackedWallet(poolId)
+                var poolRemoved = false
+                repeat(80) {
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                    if (!vm.verifiedSummariesFlow.value.containsKey(poolId.lowercase())) {
+                        poolRemoved = true
+                        return@repeat
+                    }
+                    Thread.sleep(25L)
+                }
+                assertTrue("Expected poolId to be purged from verifiedSummariesFlow asynchronously", poolRemoved)
+                assertEquals(
+                    "Removing mpool1 must NOT evict Cold Decommission summary from verifiedSummariesFlow",
+                    777.0,
+                    vm.verifiedSummariesFlow.value[coldDecommWallet.lowercase()]?.totalControlledMl ?: -1.0,
+                    0.001
+                )
+            } finally {
+                vm.closeForTest()
+            }
+
+            // 6. MEDIUM #6: Background alert worker must NOT emit hot wallet's change amount on Cold Decommission key for CreateStakePool
+            val hotChangeOnlyCreatePoolTx = JSONObject(
+                """
+                {
+                  "id": "tx_create_pool_hot_change",
+                  "inputs": [
+                    {"utxo": {"destination": "$hotWallet", "value": {"type": "Coin", "amount": {"atoms": "9000010000000000", "decimal": "90000.1"}}}}
+                  ],
+                  "outputs": [
+                    {
+                      "type": "CreateStakePool",
+                      "pool_id": "$poolId",
+                      "data": {"decommission_key": "$coldDecommWallet", "staker": "$hotWallet"}
+                    },
+                    {
+                      "type": "Transfer",
+                      "destination": "$hotWallet",
+                      "value": {"type": "Coin", "amount": {"atoms": "5000000000000000", "decimal": "50000"}}
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+            val (bgAmt, bgLabel) = OnChainBackgroundAlertWorker.computeMintlayerTxAmountForAddress(
+                hotChangeOnlyCreatePoolTx,
+                coldDecommWallet
+            )
+            assertEquals("Background worker must NOT attribute hot wallet's 50,000 ML change to Cold Decommission key", 0.0, bgAmt, 0.0001)
+            assertEquals("Pool Decommission Key", bgLabel)
+
+            // 7. HIGH #4: Upgrade from v7 -> v8 clears stale Room cachedBalance on AppDatabase
+            val appDb = AppDatabase.getDatabase(app)
+            appDb.trackedWalletDao().insertWallet(
+                TrackedWalletEntity(
+                    address = coldDecommWallet,
+                    nickname = "PoolOps Cold Decommission Dest",
+                    category = "Staking Pool",
+                    cachedBalance = 12400.0
+                )
+            )
+            val upgradePrefs = app.getSharedPreferences(
+                MintlayerSurveillanceViewModel.VERIFIED_WALLET_SNAPSHOTS_PREFS,
+                Context.MODE_PRIVATE
+            )
+            upgradePrefs.edit().clear().putInt("snapshot_schema_version", 7).commit()
+
+            val upgradingVm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+            try {
+                // Wait briefly for IO schemaUpgradeCacheResetJob to flush and clear durable pending flag
+                var cleared = false
+                repeat(80) {
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                    val row = appDb.trackedWalletDao().getWalletDirect(coldDecommWallet)
+                    val flagCleared = !upgradePrefs.getBoolean(
+                        MintlayerSurveillanceViewModel.KEY_PENDING_ROOM_BALANCE_RESET_V8,
+                        false
+                    )
+                    if (row != null && row.cachedBalance == 0.0 && flagCleared) {
+                        cleared = true
+                        return@repeat
+                    }
+                    Thread.sleep(25L)
+                }
+                assertTrue(
+                    "Upgrading from schema v7 -> v8 must reset stale Room cachedBalance to 0.0 and clear durable pending flag",
+                    cleared
+                )
+            } finally {
+                upgradingVm.closeForTest()
+                appDb.trackedWalletDao().deleteWallet(coldDecommWallet)
+            }
         } finally {
             repo.close()
             scope.cancel()

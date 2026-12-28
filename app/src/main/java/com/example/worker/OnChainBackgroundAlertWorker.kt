@@ -647,56 +647,12 @@ class OnChainBackgroundAlertWorker(
     ): Pair<Double, String>? {
         val body = getMintlayerApiV2Body("transaction", txId, stats = stats) ?: return null
         return runCatching {
-            val obj = JSONObject(body)
-            var inMl = BigDecimal.ZERO
-            var outMl = BigDecimal.ZERO
-            var totalOutMl = BigDecimal.ZERO
-            val inputs = obj.optJSONArray("inputs")
-            if (inputs != null) {
-                for (i in 0 until inputs.length()) {
-                    val u = inputs.optJSONObject(i)?.optJSONObject("utxo") ?: continue
-                    val vObj = u.optJSONObject("value")
-                    val vType = vObj?.optCleanString("type", "Coin").orEmpty().ifBlank { "Coin" }
-                    if (!vType.equals("Coin", ignoreCase = true)) continue
-                    val amt = parseCoinAmountBigDecimal(vObj?.optJSONObject("amount") ?: u.optJSONObject("amount"))
-                    if (u.optCleanString("destination").equals(address, ignoreCase = true)) {
-                        inMl = inMl.add(amt)
-                    }
-                }
-            }
-            val outputs = obj.optJSONArray("outputs")
-            if (outputs != null) {
-                for (i in 0 until outputs.length()) {
-                    val o = outputs.optJSONObject(i) ?: continue
-                    val vObj = o.optJSONObject("value")
-                    val vType = vObj?.optCleanString("type", "Coin").orEmpty().ifBlank { "Coin" }
-                    if (!vType.equals("Coin", ignoreCase = true)) continue
-                    val amt = parseCoinAmountBigDecimal(vObj?.optJSONObject("amount") ?: o.optJSONObject("amount"))
-                    totalOutMl = totalOutMl.add(amt)
-                    if (o.optCleanString("destination").equals(address, ignoreCase = true)) {
-                        outMl = outMl.add(amt)
-                    }
-                }
-            }
-            when {
-                inMl > BigDecimal.ZERO && inMl >= outMl -> inMl.subtract(outMl).max(BigDecimal.ZERO).toDouble() to "Sent"
-                outMl > inMl -> outMl.subtract(inMl).toDouble() to "Received"
-                else -> totalOutMl.toDouble() to "Transaction"
-            }
+            computeMintlayerTxAmountForAddress(JSONObject(body), address)
         }.getOrNull()
     }
 
-    private fun parseCoinAmountBigDecimal(amtObj: JSONObject?): BigDecimal {
-        if (amtObj == null) return BigDecimal.ZERO
-        amtObj.optCleanString("decimal").toBigDecimalOrNull()?.let {
-            return if (it >= BigDecimal.ZERO) it else BigDecimal.ZERO
-        }
-        amtObj.optCleanString("atoms").toBigDecimalOrNull()?.let { atoms ->
-            if (atoms < BigDecimal.ZERO) return BigDecimal.ZERO
-            return atoms.divide(ATOMS_PER_ML_BD, 11, RoundingMode.DOWN)
-        }
-        return BigDecimal.ZERO
-    }
+    private fun parseCoinAmountBigDecimal(amtObj: JSONObject?): BigDecimal =
+        parseCoinAmountBigDecimalStatic(amtObj)
 
     private fun parseCoinAmountObj(amtObj: JSONObject?): Double = parseCoinAmountBigDecimal(amtObj).toDouble()
 
@@ -1216,6 +1172,71 @@ class OnChainBackgroundAlertWorker(
          *   actually resolved; unseen txs beyond [maxDetailCalls] or whose detail fetch failed are
          *   omitted so they stay unseen and are evaluated with real amounts on the next run.
          */
+        internal fun computeMintlayerTxAmountForAddress(
+            obj: JSONObject,
+            address: String
+        ): Pair<Double, String> {
+            var inMl = BigDecimal.ZERO
+            var outMl = BigDecimal.ZERO
+            var totalOutMl = BigDecimal.ZERO
+            var referencedOnlyAsPoolDecommKey = false
+            val inputs = obj.optJSONArray("inputs")
+            if (inputs != null) {
+                for (i in 0 until inputs.length()) {
+                    val u = inputs.optJSONObject(i)?.optJSONObject("utxo") ?: continue
+                    val vObj = u.optJSONObject("value")
+                    val vType = vObj?.optCleanString("type", "Coin").orEmpty().ifBlank { "Coin" }
+                    if (!vType.equals("Coin", ignoreCase = true)) continue
+                    val amt = parseCoinAmountBigDecimalStatic(vObj?.optJSONObject("amount") ?: u.optJSONObject("amount"))
+                    if (u.optCleanString("destination").equals(address, ignoreCase = true)) {
+                        inMl = inMl.add(amt)
+                    }
+                }
+            }
+            val outputs = obj.optJSONArray("outputs")
+            if (outputs != null) {
+                for (i in 0 until outputs.length()) {
+                    val o = outputs.optJSONObject(i) ?: continue
+                    if (o.optCleanString("type").equals("CreateStakePool", ignoreCase = true)) {
+                        val dataObj = o.optJSONObject("data")
+                        val decommKey = dataObj?.optCleanString("decommission_key").orEmpty()
+                            .ifBlank { dataObj?.optCleanString("decommission_destination").orEmpty() }
+                            .ifBlank { o.optCleanString("decommission_key") }
+                            .ifBlank { o.optCleanString("decommission_destination") }
+                        if (decommKey.equals(address, ignoreCase = true)) {
+                            referencedOnlyAsPoolDecommKey = true
+                        }
+                    }
+                    val vObj = o.optJSONObject("value")
+                    val vType = vObj?.optCleanString("type", "Coin").orEmpty().ifBlank { "Coin" }
+                    if (!vType.equals("Coin", ignoreCase = true)) continue
+                    val amt = parseCoinAmountBigDecimalStatic(vObj?.optJSONObject("amount") ?: o.optJSONObject("amount"))
+                    totalOutMl = totalOutMl.add(amt)
+                    if (o.optCleanString("destination").equals(address, ignoreCase = true)) {
+                        outMl = outMl.add(amt)
+                    }
+                }
+            }
+            return when {
+                inMl > BigDecimal.ZERO && inMl >= outMl -> inMl.subtract(outMl).max(BigDecimal.ZERO).toDouble() to "Sent"
+                outMl > inMl -> outMl.subtract(inMl).toDouble() to "Received"
+                referencedOnlyAsPoolDecommKey -> 0.0 to "Pool Decommission Key"
+                else -> totalOutMl.toDouble() to "Transaction"
+            }
+        }
+
+        private fun parseCoinAmountBigDecimalStatic(amtObj: JSONObject?): BigDecimal {
+            if (amtObj == null) return BigDecimal.ZERO
+            amtObj.optCleanString("decimal").toBigDecimalOrNull()?.let {
+                return if (it >= BigDecimal.ZERO) it else BigDecimal.ZERO
+            }
+            amtObj.optCleanString("atoms").toBigDecimalOrNull()?.let { atoms ->
+                if (atoms < BigDecimal.ZERO) return BigDecimal.ZERO
+                return atoms.divide(ATOMS_PER_ML_BD, 11, RoundingMode.DOWN)
+            }
+            return BigDecimal.ZERO
+        }
+
         internal fun resolveAddressTxSamples(
             address: String,
             txIds: List<String>,
