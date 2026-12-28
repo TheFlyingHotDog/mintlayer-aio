@@ -11,6 +11,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -32,8 +33,11 @@ import com.example.ui.components.PoolOpsAutopilotHarvestStrip
 import com.example.ui.components.PoolOpsFleetLuckBanner
 import com.example.ui.components.PoolOpsLiveEventsSection
 import com.example.ui.components.PoolOpsPoolRowCard
+import com.example.ui.components.PoolOpsPoolsAlertTone
+import com.example.ui.components.PoolOpsPoolsSection
 import com.example.ui.components.formatAutopilotCountdownLabel
 import com.example.ui.components.formatBlockLuckSummary
+import com.example.ui.components.summarizePoolOpsPools
 import com.example.ui.theme.MyApplicationTheme
 import com.example.widget.MintlayerAioWidgetProvider
 import com.example.widget.MintlayerAioWidgetStore
@@ -441,5 +445,229 @@ class PoolOpsMonitorAndWidgetUpgradesTest {
             putExtra(MintlayerAioWidgetProvider.EXTRA_WIDGET_TARGET_NAV_INDEX, 99)
         }
         assertNull(MainActivity.resolveWidgetNavigationTarget(invalidNav))
+    }
+
+    @Test
+    fun upgrade7_summarizePoolOpsPools_sanitizesNonFiniteTelemetryAndRanksAlertSeverity() {
+        val mixedPools = listOf(
+            PoolOpsPoolSnapshot(
+                poolId = "mpool1qalpha00000000000000000000000000000000000000000000",
+                poolName = "Alpha Pool",
+                role = "OPERATED",
+                totalStakedMl = 600_000.0,
+                saturationPercent = 108.4,
+                blocksProduced24h = 2,
+                rewardsEarned24hMl = 120.5,
+                healthFlags = listOf("NEAR_SATURATION", "OVERSATURATED")
+            ),
+            PoolOpsPoolSnapshot(
+                poolId = "mpool1qbeta000000000000000000000000000000000000000000000",
+                poolName = "Beta Pool",
+                role = "OPERATED",
+                totalStakedMl = Double.NaN,
+                saturationPercent = 91.2,
+                blocksProduced24h = 1,
+                rewardsEarned24hMl = Double.POSITIVE_INFINITY,
+                healthFlags = listOf("NEAR_SATURATION", "LOW_PEERS")
+            ),
+            PoolOpsPoolSnapshot(
+                poolId = "mpool1qgamma00000000000000000000000000000000000000000000",
+                poolName = "Gamma Watched",
+                role = "WATCHED",
+                isDecommissioned = true,
+                statusLabel = "UNBONDING_LOCK",
+                unbondingBlocksRemaining = 1_200L,
+                totalStakedMl = -10.0,
+                saturationPercent = Double.POSITIVE_INFINITY,
+                blocksProduced24h = 0,
+                rewardsEarned24hMl = -5.0,
+                healthFlags = listOf("DECOMMISSIONED", "UNBONDING")
+            ),
+            PoolOpsPoolSnapshot(
+                poolId = "mpool1qdelta00000000000000000000000000000000000000000000",
+                poolName = "Delta Pool",
+                role = "OPERATED",
+                totalStakedMl = 100_000.0,
+                saturationPercent = -5.0,
+                blocksProduced24h = 0,
+                rewardsEarned24hMl = 10.0
+            )
+        )
+
+        val summary = summarizePoolOpsPools(mixedPools)
+        assertEquals(4, summary.totalPools)
+        assertEquals(3, summary.operatedCount)
+        assertEquals(1, summary.watchedCount)
+        assertEquals(700_000.0, summary.totalStakedMl, 0.001)
+        assertEquals(3, summary.blocks24h)
+        assertEquals(130.5, summary.rewards24hMl, 0.001)
+        assertEquals(108.4, summary.maxSaturationPct, 0.001)
+        assertEquals(1, summary.oversaturatedCount)
+        assertEquals(1, summary.nearSaturationCount)
+        assertEquals(1, summary.unbondingCount)
+        assertEquals(1, summary.decommissionedCount)
+        // Companion-redundant NEAR_SATURATION / OVERSATURATED / DECOMMISSIONED / UNBONDING flags must not double-count;
+        // only Beta Pool's separate LOW_PEERS flag counts as an additional flagged pool.
+        assertEquals(1, summary.healthFlagPoolCount)
+        assertEquals(PoolOpsPoolsAlertTone.CRITICAL, summary.alertTone)
+
+        val redundantFlagsOnlySummary = summarizePoolOpsPools(
+            listOf(
+                PoolOpsPoolSnapshot(
+                    poolId = "mpool1qnearonly00000000000000000000000000000000000000000",
+                    poolName = "Near Sat Companion Pool",
+                    saturationPercent = 90.0,
+                    healthFlags = listOf("NEAR_SATURATION")
+                )
+            )
+        )
+        assertEquals(0, redundantFlagsOnlySummary.healthFlagPoolCount)
+        assertEquals(1, redundantFlagsOnlySummary.nearSaturationCount)
+        assertEquals(PoolOpsPoolsAlertTone.WARNING, redundantFlagsOnlySummary.alertTone)
+
+        val warningSummary = summarizePoolOpsPools(
+            listOf(
+                PoolOpsPoolSnapshot(
+                    poolId = "mpool1qwarn000000000000000000000000000000000000000000000",
+                    poolName = "Near Sat Pool",
+                    saturationPercent = 88.5
+                )
+            )
+        )
+        assertEquals(PoolOpsPoolsAlertTone.WARNING, warningSummary.alertTone)
+        assertEquals(1, warningSummary.nearSaturationCount)
+
+        val healthySummary = summarizePoolOpsPools(
+            listOf(
+                PoolOpsPoolSnapshot(
+                    poolId = "mpool1qok00000000000000000000000000000000000000000000000",
+                    poolName = "Healthy Pool",
+                    totalStakedMl = 250_000.0,
+                    saturationPercent = 41.7
+                )
+            )
+        )
+        assertEquals(PoolOpsPoolsAlertTone.NORMAL, healthySummary.alertTone)
+        assertEquals(41.7, healthySummary.maxSaturationPct, 0.001)
+    }
+
+    @Test
+    fun upgrade8a_poolOpsPoolsSection_defaultsExpandedForUpToTwoPools_andCollapsesOnToggle() {
+        val pools = listOf(
+            PoolOpsPoolSnapshot(
+                poolId = "mpool1qpool100000000000000000000000000000000000000000000",
+                poolName = "Pool One",
+                totalStakedMl = 450_000.0,
+                saturationPercent = 75.0,
+                blocksProduced24h = 1,
+                rewardsEarned24hMl = 55.0
+            ),
+            PoolOpsPoolSnapshot(
+                poolId = "mpool1qpool200000000000000000000000000000000000000000000",
+                poolName = "Pool Two",
+                totalStakedMl = 300_000.0,
+                saturationPercent = 50.0,
+                blocksProduced24h = 2,
+                rewardsEarned24hMl = 110.0
+            )
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    PoolOpsPoolsSection(pools = pools, hideBalances = false)
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithText("OPERATED & MONITORED POOLS (2)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("HIDE").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("poolops_pool_row_${pools[0].poolId}").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("poolops_pool_row_${pools[1].poolId}").assertIsDisplayed()
+        assertEquals(
+            0,
+            composeTestRule.onAllNodesWithTag("poolops_pools_collapsed_summary").fetchSemanticsNodes().size
+        )
+
+        // Collapse via header toggle
+        composeTestRule.onNodeWithTag("poolops_pools_toggle_btn").performClick()
+        composeTestRule.onNodeWithText("SHOW").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("poolops_pools_collapsed_summary").assertIsDisplayed()
+        composeTestRule.onNodeWithText("750,000 ML • 2 pools", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("All healthy • Max sat 75.0%", substring = true).assertIsDisplayed()
+        assertEquals(
+            0,
+            composeTestRule.onAllNodesWithTag("poolops_pool_row_${pools[0].poolId}").fetchSemanticsNodes().size
+        )
+    }
+
+    @Test
+    fun upgrade8b_poolOpsPoolsSection_autoCollapsesAboveTwo_masksHiddenBalances_andExpandsOnTap() {
+        val pools = listOf(
+            PoolOpsPoolSnapshot(
+                poolId = "mpool1qover100000000000000000000000000000000000000000000",
+                poolName = "Pool Alpha",
+                role = "OPERATED",
+                totalStakedMl = 1_450_000.0,
+                saturationPercent = 112.4,
+                blocksProduced24h = 2,
+                rewardsEarned24hMl = 220.4
+            ),
+            PoolOpsPoolSnapshot(
+                poolId = "mpool1qnorm200000000000000000000000000000000000000000000",
+                poolName = "Pool Beta",
+                role = "OPERATED",
+                totalStakedMl = 500_000.0,
+                saturationPercent = 83.3,
+                blocksProduced24h = 1,
+                rewardsEarned24hMl = 100.0
+            ),
+            PoolOpsPoolSnapshot(
+                poolId = "mpool1qwatch30000000000000000000000000000000000000000000",
+                poolName = "Pool Gamma",
+                role = "WATCHED",
+                totalStakedMl = 500_000.0,
+                saturationPercent = 83.3,
+                blocksProduced24h = 0,
+                rewardsEarned24hMl = 0.0
+            )
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    PoolOpsPoolsSection(pools = pools, hideBalances = true)
+                }
+            }
+        }
+
+        // Auto-collapsed when > 2 pools, masking balances while surfacing oversat alert
+        composeTestRule.onNodeWithText("SHOW").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("poolops_pools_collapsed_summary").assertIsDisplayed()
+        composeTestRule.onNodeWithText("•••• ML • 3 pools (2 op / 1 watched)", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("24h: 3 blk (+•••• ML)", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("1 oversat", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Tap to expand").assertIsDisplayed()
+        composeTestRule.onNodeWithText("2,450,000", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("320.4", substring = true).assertDoesNotExist()
+        assertEquals(
+            0,
+            composeTestRule.onAllNodesWithTag("poolops_pool_row_${pools[0].poolId}").fetchSemanticsNodes().size
+        )
+
+        // Tap collapsed summary card -> expands all 3 pool rows
+        composeTestRule.onNodeWithTag("poolops_pools_collapsed_summary").performClick()
+        composeTestRule.onNodeWithText("HIDE").assertIsDisplayed()
+        assertEquals(
+            0,
+            composeTestRule.onAllNodesWithTag("poolops_pools_collapsed_summary").fetchSemanticsNodes().size
+        )
+        composeTestRule.onNodeWithTag("poolops_pool_row_${pools[0].poolId}").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("poolops_pool_row_${pools[1].poolId}").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("poolops_pool_row_${pools[2].poolId}").performScrollTo().assertIsDisplayed()
+
+        // Tap header toggle -> collapses back
+        composeTestRule.onNodeWithTag("poolops_pools_toggle_btn").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("poolops_pools_collapsed_summary").performScrollTo().assertIsDisplayed()
     }
 }

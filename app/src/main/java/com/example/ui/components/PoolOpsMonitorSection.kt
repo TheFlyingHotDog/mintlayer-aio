@@ -32,6 +32,8 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Lock
@@ -67,6 +69,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -651,28 +654,19 @@ fun PoolOpsMonitorHost(
                     }
                 }
 
-                // Operated & Watched Pools from PoolOps
+                // Operated & Watched Pools from PoolOps (collapsible; auto-collapses when > 2 items)
                 if (effectivePools.isNotEmpty()) {
                     HorizontalDivider(color = BorderSubtle.copy(alpha = 0.7f))
-                    Text(
-                        text = "OPERATED & MONITORED POOLS (${effectivePools.size})",
-                        color = NeonCyan,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.5.sp
+                    PoolOpsPoolsSection(
+                        pools = effectivePools,
+                        hideBalances = hideBalances,
+                        currentChainHeight = liveChainHeight,
+                        observedBlockTimeSec = countdownBlockTimeSec,
+                        nowMs = liveNowMs,
+                        elapsedSinceAnchorSec = unbondingElapsedSec,
+                        anchorMs = unbondingAnchorMs,
+                        onInspectPool = { poolId -> viewModel.lookupExplorerEntity(poolId) }
                     )
-                    effectivePools.forEach { pool ->
-                        PoolOpsPoolRowCard(
-                            pool = pool,
-                            hideBalances = hideBalances,
-                            currentChainHeight = liveChainHeight,
-                            observedBlockTimeSec = countdownBlockTimeSec,
-                            nowMs = liveNowMs,
-                            elapsedSinceAnchorSec = unbondingElapsedSec,
-                            anchorMs = unbondingAnchorMs,
-                            onInspectPool = { poolId -> viewModel.lookupExplorerEntity(poolId) }
-                        )
-                    }
                 }
 
                 // Unbonding / Unstaking Delegations from PoolOps (collapsible; auto-collapses when > 2 items)
@@ -2296,6 +2290,270 @@ internal fun PoolOpsAutopilotHarvestStrip(
             fontSize = 10.5.sp,
             softWrap = true
         )
+    }
+}
+
+internal const val POOLOPS_POOLS_AUTO_COLLAPSE_THRESHOLD = 2
+
+internal enum class PoolOpsPoolsAlertTone {
+    NORMAL,
+    WARNING,
+    CRITICAL
+}
+
+internal data class PoolOpsPoolsCollapsedSummary(
+    val totalPools: Int,
+    val operatedCount: Int,
+    val watchedCount: Int,
+    val totalStakedMl: Double,
+    val blocks24h: Int,
+    val rewards24hMl: Double,
+    val maxSaturationPct: Double,
+    val oversaturatedCount: Int,
+    val nearSaturationCount: Int,
+    val unbondingCount: Int,
+    val decommissionedCount: Int,
+    val healthFlagPoolCount: Int,
+    val alertTone: PoolOpsPoolsAlertTone
+)
+
+internal fun summarizePoolOpsPools(pools: List<PoolOpsPoolSnapshot>): PoolOpsPoolsCollapsedSummary {
+    val operatedCount = pools.count { it.role.equals("OPERATED", ignoreCase = true) }
+    val watchedCount = (pools.size - operatedCount).coerceAtLeast(0)
+    val totalStakedMl = pools.sumOf { p ->
+        p.totalStakedMl.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+    }
+    val blocks24h = pools.sumOf { it.blocksProduced24h.coerceAtLeast(0) }
+    val rewards24hMl = pools.sumOf { p ->
+        p.rewardsEarned24hMl.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+    }
+    val activeSats = pools
+        .filter { !it.isDecommissioned }
+        .map { p -> p.saturationPercent.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0 }
+    val maxSaturationPct = activeSats.maxOrNull() ?: 0.0
+    val oversaturatedCount = activeSats.count { it >= 100.0 }
+    val nearSaturationCount = activeSats.count { it >= 85.0 && it < 100.0 }
+    val unbondingCount = pools.count { it.isUnbonding }
+    val decommissionedCount = pools.count { it.isDecommissioned }
+    val healthFlagPoolCount = pools.count { p ->
+        val satPct = p.saturationPercent.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        p.healthFlags.any { raw ->
+            val flag = raw.trim().uppercase(Locale.US)
+            if (flag.isEmpty()) return@any false
+            if (p.isDecommissioned && flag == "DECOMMISSIONED") return@any false
+            if (p.isUnbonding && flag == "UNBONDING") return@any false
+            if (!p.isDecommissioned && satPct >= 85.0 && (flag == "NEAR_SATURATION" || flag == "OVERSATURATED")) {
+                return@any false
+            }
+            true
+        }
+    }
+    val hasCriticalFlag = pools.any { p ->
+        p.healthFlags.any { f ->
+            f.contains("DECOMM", ignoreCase = true) || f.contains("DISABLED", ignoreCase = true)
+        }
+    }
+    val alertTone = when {
+        decommissionedCount > 0 || unbondingCount > 0 || oversaturatedCount > 0 || hasCriticalFlag ->
+            PoolOpsPoolsAlertTone.CRITICAL
+        nearSaturationCount > 0 || healthFlagPoolCount > 0 ->
+            PoolOpsPoolsAlertTone.WARNING
+        else ->
+            PoolOpsPoolsAlertTone.NORMAL
+    }
+    return PoolOpsPoolsCollapsedSummary(
+        totalPools = pools.size,
+        operatedCount = operatedCount,
+        watchedCount = watchedCount,
+        totalStakedMl = totalStakedMl,
+        blocks24h = blocks24h,
+        rewards24hMl = rewards24hMl,
+        maxSaturationPct = maxSaturationPct,
+        oversaturatedCount = oversaturatedCount,
+        nearSaturationCount = nearSaturationCount,
+        unbondingCount = unbondingCount,
+        decommissionedCount = decommissionedCount,
+        healthFlagPoolCount = healthFlagPoolCount,
+        alertTone = alertTone
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PoolOpsPoolsSection(
+    pools: List<PoolOpsPoolSnapshot>,
+    hideBalances: Boolean = false,
+    currentChainHeight: Long = 0L,
+    observedBlockTimeSec: Double = 120.0,
+    nowMs: Long = System.currentTimeMillis(),
+    elapsedSinceAnchorSec: Long = 0L,
+    anchorMs: Long? = null,
+    onInspectPool: ((String) -> Unit)? = null,
+    initialExpanded: Boolean? = null,
+    autoCollapseThreshold: Int = POOLOPS_POOLS_AUTO_COLLAPSE_THRESHOLD,
+    modifier: Modifier = Modifier
+) {
+    if (pools.isEmpty()) return
+    val defaultExpanded = initialExpanded ?: (pools.size <= autoCollapseThreshold)
+    var userExpandedOverride by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val isExpanded = userExpandedOverride ?: defaultExpanded
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("poolops_pools_section"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 40.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .clickable { userExpandedOverride = !isExpanded }
+                .padding(vertical = 2.dp)
+                .testTag("poolops_pools_toggle_btn"),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "OPERATED & MONITORED POOLS (${pools.size})",
+                color = NeonCyan,
+                fontFamily = RobotoMonoFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.5.sp,
+                softWrap = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp)
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(NeonCyan.copy(alpha = 0.14f))
+                    .border(1.dp, NeonCyan.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 7.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = if (isExpanded) "HIDE" else "SHOW",
+                    color = NeonCyan,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 10.5.sp
+                )
+                Icon(
+                    imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (isExpanded) "Collapse operated and monitored pools" else "Expand operated and monitored pools",
+                    tint = NeonCyan,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+
+        if (!isExpanded) {
+            val summary = remember(pools) { summarizePoolOpsPools(pools) }
+            val accentColor = when (summary.alertTone) {
+                PoolOpsPoolsAlertTone.CRITICAL -> FieryRed
+                PoolOpsPoolsAlertTone.WARNING -> WhaleGold
+                PoolOpsPoolsAlertTone.NORMAL -> NeonCyan
+            }
+            val roleBreakdown = if (summary.operatedCount > 0 && summary.watchedCount > 0) {
+                " (${summary.operatedCount} op / ${summary.watchedCount} watched)"
+            } else {
+                ""
+            }
+            val countLabel = "${summary.totalPools} pool${if (summary.totalPools == 1) "" else "s"}$roleBreakdown"
+            val primaryLine = when {
+                hideBalances -> "•••• ML • $countLabel"
+                summary.totalStakedMl > 0.0 -> "${String.format(Locale.US, "%,.0f", summary.totalStakedMl)} ML • $countLabel"
+                else -> countLabel
+            }
+            val rewardsStr = if (hideBalances) {
+                "•••• ML"
+            } else {
+                "${String.format(Locale.US, "%,.1f", summary.rewards24hMl)} ML"
+            }
+            val alertParts = buildList {
+                if (summary.oversaturatedCount > 0) add("${summary.oversaturatedCount} oversat")
+                if (summary.nearSaturationCount > 0) add("${summary.nearSaturationCount} near sat")
+                if (summary.unbondingCount > 0) add("${summary.unbondingCount} unbonding")
+                if (summary.decommissionedCount > 0) add("${summary.decommissionedCount} decomm")
+                if (summary.healthFlagPoolCount > 0) add("${summary.healthFlagPoolCount} flagged")
+            }
+            val statusLine = when {
+                alertParts.isNotEmpty() -> alertParts.joinToString(" • ")
+                summary.maxSaturationPct > 0.0 -> "All healthy • Max sat ${String.format(Locale.US, "%.1f%%", summary.maxSaturationPct)}"
+                else -> "All healthy"
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(accentColor.copy(alpha = 0.11f))
+                    .border(1.dp, accentColor.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                    .clickable { userExpandedOverride = true }
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .testTag("poolops_pools_collapsed_summary"),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = primaryLine,
+                        color = TextPrimary,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        softWrap = true,
+                        modifier = Modifier.padding(end = 8.dp)
+                    )
+                    Text(
+                        text = "24h: ${summary.blocks24h} blk (+$rewardsStr)",
+                        color = TextSecondary,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 11.sp
+                    )
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = statusLine,
+                        color = accentColor,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(end = 8.dp)
+                    )
+                    Text(
+                        text = "Tap to expand",
+                        color = TextMuted,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 10.5.sp
+                    )
+                }
+            }
+        } else {
+            pools.forEach { pool ->
+                PoolOpsPoolRowCard(
+                    pool = pool,
+                    hideBalances = hideBalances,
+                    currentChainHeight = currentChainHeight,
+                    observedBlockTimeSec = observedBlockTimeSec,
+                    nowMs = nowMs,
+                    elapsedSinceAnchorSec = elapsedSinceAnchorSec,
+                    anchorMs = anchorMs,
+                    onInspectPool = onInspectPool
+                )
+            }
+        }
     }
 }
 
