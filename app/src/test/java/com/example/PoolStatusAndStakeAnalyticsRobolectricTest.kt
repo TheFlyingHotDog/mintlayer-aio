@@ -383,6 +383,23 @@ class PoolStatusAndStakeAnalyticsRobolectricTest {
         composeTestRule.onNodeWithTag("market_analytics_screen")
             .performScrollToNode(hasTestTag("stake_analytics_supply_nakamoto_card"))
         composeTestRule.onNodeWithTag("stake_analytics_supply_nakamoto_card").assertIsDisplayed()
+        // Provable-accuracy regression check: never display stale CEX misnomer or unverified network-wide maturity slice
+        assertTrue(
+            composeTestRule.onAllNodesWithText("Native DEX Locked (mordr1 Orders)", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        )
+        assertTrue(
+            composeTestRule.onAllNodesWithText("Unstaked Liquid Supply (Ex-Staked)", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        )
+        assertTrue(
+            composeTestRule.onAllNodesWithText("CEX Liquid Order-Book Float", substring = true)
+                .fetchSemanticsNodes().isEmpty()
+        )
+        assertTrue(
+            composeTestRule.onAllNodesWithText("Maturity Lock Cooldown", substring = true)
+                .fetchSemanticsNodes().isEmpty()
+        )
 
         composeTestRule.onNodeWithTag("market_analytics_screen")
             .performScrollToNode(hasTestTag("stake_analytics_concentration_apy_card"))

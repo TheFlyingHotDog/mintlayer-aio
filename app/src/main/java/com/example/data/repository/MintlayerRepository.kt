@@ -5081,11 +5081,14 @@ class MintlayerRepository(
             } else {
                 cur.circulatingSupplyMl
             }
+            val resolvedBurned = burnedMl ?: cur.burnedSupplyMl
+            val updatedTotal = maxOf(updatedCirculating + resolvedBurned, cur.totalSupplyMl)
             cur.copy(
-                burnedSupplyMl = burnedMl ?: cur.burnedSupplyMl,
+                burnedSupplyMl = resolvedBurned,
                 stakedSupplyMl = stakedMl ?: cur.stakedSupplyMl,
                 premintedSupplyMl = premintedMl ?: cur.premintedSupplyMl,
                 circulatingSupplyMl = updatedCirculating,
+                totalSupplyMl = updatedTotal,
                 marketCapUsd = cur.price * updatedCirculating,
                 indexerSynced = true,
                 network = NetworkType.MAINNET

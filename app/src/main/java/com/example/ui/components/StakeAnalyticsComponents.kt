@@ -1,7 +1,6 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,11 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.BarChart
-import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -33,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -56,8 +52,8 @@ import com.example.ui.theme.PurpleAccent
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.AppThemeFlushCardShape
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WhaleGold
 import com.example.ui.theme.appThemeTactileSurface
@@ -126,7 +122,7 @@ fun SupplyAndNakamotoDecentralizationCard(
                             softWrap = true
                         )
                         Text(
-                            text = "Mainnet PoS supply lockup, Maturity Lock cooldown & Nakamoto consensus resilience",
+                            text = "Mainnet API v2 verified PoS supply lockup, Native DEX liquidity & Nakamoto resilience",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                             fontSize = 13.5.sp,
@@ -154,11 +150,14 @@ fun SupplyAndNakamotoDecentralizationCard(
                 }
             }
 
-            // 4-Slice Supply Bar
-            val stakedW = summary.stakedShareOfCirculatingPercent.toFloat().coerceAtLeast(3f)
-            val selfW = summary.selfCustodyLiquidSharePercent.toFloat().coerceAtLeast(2f)
-            val cexW = summary.cexReserveSharePercent.toFloat().coerceAtLeast(2f)
-            val matW = summary.maturityLockedSharePercent.toFloat().coerceAtLeast(2f)
+            // Strictly provable Mainnet API v2 Supply Breakdown (Staked + Unstaked Liquid + Native DEX mordr1 = 100% Circulating)
+            val safeCirc = summary.circulatingSupplyMl.coerceAtLeast(1.0)
+            val stakedMl = summary.stakedSupplyMl.coerceIn(0.0, safeCirc)
+            val dexLockedMl = summary.cexReserveLiquidMl.coerceIn(0.0, (safeCirc - stakedMl).coerceAtLeast(0.0))
+            val unstakedLiquidMl = (safeCirc - stakedMl - dexLockedMl).coerceAtLeast(0.0)
+            val stakedPct = ((stakedMl / safeCirc) * 100.0).coerceIn(0.0, 100.0)
+            val unstakedPct = ((unstakedLiquidMl / safeCirc) * 100.0).coerceIn(0.0, 100.0)
+            val dexPct = ((dexLockedMl / safeCirc) * 100.0).coerceIn(0.0, 100.0)
 
             Column(
                 modifier = Modifier
@@ -175,36 +174,48 @@ fun SupplyAndNakamotoDecentralizationCard(
                         .clip(RoundedCornerShape(6.dp))
                         .background(ObsidianBackground)
                 ) {
-                    Box(Modifier.weight(stakedW).fillMaxHeight().background(MintlayerGreen))
-                    Box(Modifier.weight(selfW).fillMaxHeight().background(NeonCyan))
-                    Box(Modifier.weight(cexW).fillMaxHeight().background(FieryRed))
-                    Box(Modifier.weight(matW).fillMaxHeight().background(WhaleGold))
+                    if (stakedPct > 0.0) {
+                        Box(Modifier.weight(stakedPct.toFloat()).fillMaxHeight().background(MintlayerGreen))
+                    }
+                    if (unstakedPct > 0.0) {
+                        Box(Modifier.weight(unstakedPct.toFloat()).fillMaxHeight().background(NeonCyan))
+                    }
+                    if (dexPct > 0.0) {
+                        Box(Modifier.weight(dexPct.toFloat().coerceAtLeast(0.5f)).fillMaxHeight().background(WhaleGold))
+                    }
                 }
 
                 SupplySliceRow(
                     dotColor = MintlayerGreen,
                     label = "Staked (Operator Pledge + Delegations)",
-                    mlValue = "${formatMlCompact(summary.stakedSupplyMl)} ML",
-                    pctValue = "${String.format(Locale.US, "%.1f%%", summary.stakedShareOfCirculatingPercent)} Circ."
+                    mlValue = "${formatMlCompact(stakedMl)} ML",
+                    pctValue = "${String.format(Locale.US, "%.1f%%", stakedPct)} Circ."
                 )
                 SupplySliceRow(
                     dotColor = NeonCyan,
-                    label = "Self-Custody Liquid UTXOs (mtc1)",
-                    mlValue = "${formatMlCompact(summary.selfCustodyLiquidMl)} ML",
-                    pctValue = "${String.format(Locale.US, "%.1f%%", summary.selfCustodyLiquidSharePercent)} Circ."
-                )
-                SupplySliceRow(
-                    dotColor = FieryRed,
-                    label = "CEX Liquid Order-Book Float",
-                    mlValue = "${formatMlCompact(summary.cexReserveLiquidMl)} ML",
-                    pctValue = "${String.format(Locale.US, "%.1f%%", summary.cexReserveSharePercent)} Circ."
+                    label = "Unstaked Liquid Supply (Ex-Staked)",
+                    mlValue = "${formatMlCompact(unstakedLiquidMl)} ML",
+                    pctValue = "${String.format(Locale.US, "%.1f%%", unstakedPct)} Circ."
                 )
                 SupplySliceRow(
                     dotColor = WhaleGold,
-                    label = "Maturity Lock Cooldown (~7,200 Blocks)",
-                    mlValue = "${formatMlCompact(summary.maturityLockedEstimateMl)} ML",
-                    pctValue = "${String.format(Locale.US, "%.2f%%", summary.maturityLockedSharePercent)} Circ."
+                    label = "Native DEX Locked (mordr1 Orders)",
+                    mlValue = "${formatMlCompact(dexLockedMl)} ML",
+                    pctValue = if (dexLockedMl > 0.0) {
+                        "${String.format(Locale.US, "%.2f%%", dexPct)} Circ."
+                    } else {
+                        "Live API v2"
+                    }
                 )
+                if (summary.burnedSupplyMl > 0.0) {
+                    Text(
+                        text = "Burned (excluded from circulating): ${formatMlCompact(summary.burnedSupplyMl)} ML • Mainnet API v2",
+                        color = TextMuted,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 11.5.sp,
+                        softWrap = true
+                    )
+                }
             }
 
             // Nakamoto Consensus Safety Metrics
@@ -254,7 +265,6 @@ fun PoolConcentrationAndApyChartCard(
     modifier: Modifier = Modifier
 ) {
     val spacing = currentCardSpacing()
-    val bech32mMode = LocalBech32mDisplayMode.current
     val items = summary.topPoolConcentrations
 
     Surface(
@@ -270,14 +280,13 @@ fun PoolConcentrationAndApyChartCard(
             modifier = Modifier.padding(spacing.cardInternalPadding),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Default.BarChart,
-                    contentDescription = null,
-                    tint = NeonCyan,
-                    modifier = Modifier.size(20.dp)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Mintlayer3dIconBadge(
+                    kind = Mintlayer3dIconKind.HOLOGRAPHIC_CHARTS,
+                    badgeSize = 36.dp,
+                    iconSize = 20.dp,
+                    accentColor = NeonCyan
                 )
-                Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "TOP POOL STAKE CONCENTRATION & APY TIERS",
@@ -288,9 +297,9 @@ fun PoolConcentrationAndApyChartCard(
                         softWrap = true
                     )
                     Text(
-                        text = "Total ML staked per Staking Pool (bars) vs Net Delegator APY curve (gold line)",
+                        text = "Total ML staked per Staking Pool (bars) vs Net Delegator APY curve (green line)",
                         color = TextSecondary,
-                        fontSize = 14.sp,
+                        fontSize = 13.5.sp,
                         softWrap = true
                     )
                 }
@@ -298,7 +307,11 @@ fun PoolConcentrationAndApyChartCard(
 
             if (items.isNotEmpty()) {
                 val maxStake = items.maxOf { it.stakedMl }.coerceAtLeast(1.0)
-                val maxApy = 22.0
+                val maxApy = (items.maxOf { it.effectiveApyPercent } * 1.15).coerceAtLeast(5.0)
+                val chartGreen = MintlayerGreen
+                val chartCyan = NeonCyan
+                val chartGold = WhaleGold
+                val chartRed = FieryRed
 
                 Column(
                     modifier = Modifier
@@ -309,60 +322,68 @@ fun PoolConcentrationAndApyChartCard(
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Canvas(
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(136.dp)
                             .testTag("pool_concentration_apy_canvas")
-                    ) {
-                        val count = items.size
-                        val slotW = size.width / count.toFloat()
-                        val barW = (slotW * 0.56f).coerceAtMost(42.dp.toPx())
-                        val chartH = size.height - 8.dp.toPx()
-                        val apyPath = Path()
+                            .drawWithCache {
+                                val count = items.size
+                                val slotW = size.width / count.toFloat()
+                                val barW = (slotW * 0.56f).coerceAtMost(42.dp.toPx())
+                                val chartH = size.height - 8.dp.toPx()
+                                val cornerR = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                                val lineStroke = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
+                                val dotRadius = 4.dp.toPx()
+                                val apyPath = Path()
+                                val barRects = ArrayList<Triple<Offset, Size, Color>>(count)
+                                val dotCenters = ArrayList<Pair<Offset, Color>>(count)
 
-                        items.forEachIndexed { idx, pool ->
-                            val centerX = slotW * idx + slotW / 2f
-                            val barRatio = (pool.stakedMl / maxStake).toFloat().coerceIn(0.05f, 1f)
-                            val barH = chartH * barRatio
-                            val barColor = when {
-                                pool.isDecommissioned -> FieryRed.copy(alpha = 0.7f)
-                                pool.saturationPercent >= 85.0 -> WhaleGold.copy(alpha = 0.85f)
-                                else -> NeonCyan.copy(alpha = 0.8f)
+                                items.forEachIndexed { idx, pool ->
+                                    val centerX = slotW * idx + slotW / 2f
+                                    val barRatio = (pool.stakedMl / maxStake).toFloat().coerceIn(0.05f, 1f)
+                                    val barH = chartH * barRatio
+                                    val barColor = when {
+                                        pool.isDecommissioned -> chartRed.copy(alpha = 0.7f)
+                                        pool.saturationPercent >= 85.0 -> chartGold.copy(alpha = 0.85f)
+                                        else -> chartCyan.copy(alpha = 0.8f)
+                                    }
+                                    barRects.add(
+                                        Triple(
+                                            Offset(centerX - barW / 2f, size.height - barH),
+                                            Size(barW, barH),
+                                            barColor
+                                        )
+                                    )
+                                    val apyY = size.height - (chartH * (pool.effectiveApyPercent / maxApy).toFloat().coerceIn(0.03f, 0.96f))
+                                    if (idx == 0) {
+                                        apyPath.moveTo(centerX, apyY)
+                                    } else {
+                                        apyPath.lineTo(centerX, apyY)
+                                    }
+                                    dotCenters.add(
+                                        Offset(centerX, apyY) to if (pool.isDecommissioned) chartRed else chartGold
+                                    )
+                                }
+
+                                onDrawBehind {
+                                    barRects.forEach { (topLeft, rectSize, color) ->
+                                        drawRoundRect(
+                                            color = color,
+                                            topLeft = topLeft,
+                                            size = rectSize,
+                                            cornerRadius = cornerR
+                                        )
+                                    }
+                                    if (items.size >= 2) {
+                                        drawPath(path = apyPath, color = chartGreen, style = lineStroke)
+                                    }
+                                    dotCenters.forEach { (center, color) ->
+                                        drawCircle(color = color, radius = dotRadius, center = center)
+                                    }
+                                }
                             }
-                            drawRoundRect(
-                                color = barColor,
-                                topLeft = Offset(centerX - barW / 2f, size.height - barH),
-                                size = Size(barW, barH),
-                                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-                            )
-
-                            val apyY = size.height - (chartH * (pool.effectiveApyPercent / maxApy).toFloat().coerceIn(0.03f, 0.96f))
-                            if (idx == 0) {
-                                apyPath.moveTo(centerX, apyY)
-                            } else {
-                                apyPath.lineTo(centerX, apyY)
-                            }
-                        }
-
-                        if (items.size >= 2) {
-                            drawPath(
-                                path = apyPath,
-                                color = MintlayerGreen,
-                                style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
-                            )
-                        }
-
-                        items.forEachIndexed { idx, pool ->
-                            val centerX = slotW * idx + slotW / 2f
-                            val apyY = size.height - (chartH * (pool.effectiveApyPercent / maxApy).toFloat().coerceIn(0.03f, 0.96f))
-                            drawCircle(
-                                color = if (pool.isDecommissioned) FieryRed else WhaleGold,
-                                radius = 4.dp.toPx(),
-                                center = Offset(centerX, apyY)
-                            )
-                        }
-                    }
+                    )
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -448,8 +469,8 @@ fun PoolConcentrationAndApyChartCard(
             summary.apyTierBuckets.forEach { tier ->
                 val tierColor = when {
                     tier.avgApyPercent <= 0.0 -> FieryRed
-                    tier.avgApyPercent >= 19.2 -> MintlayerGreen
-                    tier.avgApyPercent >= 18.4 -> NeonCyan
+                    tier.tierLabel.startsWith("Prime", ignoreCase = true) -> MintlayerGreen
+                    tier.tierLabel.startsWith("Standard", ignoreCase = true) -> NeonCyan
                     else -> WhaleGold
                 }
                 FlowRow(

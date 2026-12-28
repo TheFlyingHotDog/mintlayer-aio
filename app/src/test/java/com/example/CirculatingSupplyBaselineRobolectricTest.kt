@@ -50,6 +50,7 @@ class CirculatingSupplyBaselineRobolectricTest {
             repo.applyMintlayerCoinStatisticsJson(mintlayerStatsJson)
 
             assertEquals(401_250_000.0, repo.marketOverview.value.circulatingSupplyMl, 0.01)
+            assertEquals(401_254_800.0, repo.marketOverview.value.totalSupplyMl, 0.01)
             assertEquals(191_250_000.0, repo.marketOverview.value.stakedSupplyMl, 0.01)
             assertEquals(210_000_000.0, repo.marketOverview.value.unstakedFloatSupplyMl, 0.01)
 

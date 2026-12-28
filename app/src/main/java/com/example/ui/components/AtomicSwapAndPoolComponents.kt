@@ -142,7 +142,7 @@ fun StakingPoolLeaderboardAndCalculatorCard(
     var autoCompound by remember { mutableStateOf(true) }
 
     val activePool = pools.getOrNull(selectedPoolIndex) ?: pools.firstOrNull()
-    val netApyDecimal = (activePool?.effectiveApyPercent ?: 19.4) / 100.0
+    val netApyDecimal = (activePool?.effectiveApyPercent ?: 0.0) / 100.0
 
     val projectedRewardMl = remember(stakeAmountMl, netApyDecimal, horizonDays, autoCompound) {
         val years = horizonDays / 365.0
@@ -223,7 +223,11 @@ fun StakingPoolLeaderboardAndCalculatorCard(
                         border = BorderStroke(0.5.dp, MintlayerGreen.copy(alpha = 0.5f))
                     ) {
                         Text(
-                            text = String.format(Locale.US, "%.2f%% NET APY", activePool?.effectiveApyPercent ?: 19.4),
+                            text = if (activePool != null) {
+                                String.format(Locale.US, "%.2f%% NET APY", activePool.effectiveApyPercent)
+                            } else {
+                                "SYNCING APY…"
+                            },
                             color = MintlayerGreen,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Black,

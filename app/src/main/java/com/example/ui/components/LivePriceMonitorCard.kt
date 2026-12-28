@@ -112,7 +112,7 @@ fun LivePriceMonitorCard(
             // Header: Live Price Monitor + Set Price Alert + Refresh
             Tactile3dSectionHeader(
                 title = "LIVE PRICE MONITOR",
-                subtitle = "Real-time ML/USD, BTC parity & 24h range",
+                subtitle = "Real-time ML/USD, BTC parity & 24h volume",
                 iconKind = Mintlayer3dIconKind.HOLOGRAPHIC_CHARTS,
                 accentColor = NeonCyan,
                 titleColor = NeonCyan,
@@ -267,15 +267,20 @@ fun LivePriceMonitorCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val rangeText = if (market.low24h > 0.0 && market.high24h > 0.0) {
-                    "$${String.format(Locale.US, "%.5f", market.low24h)} – $${String.format(Locale.US, "%.5f", market.high24h)}"
+                val volText = if (market.volume24hUsd > 0.0) {
+                    "$${formatCompactUsd(market.volume24hUsd)}"
                 } else {
-                    "Tracking live"
+                    "Syncing…"
+                }
+                val sessionRangeSubtext = if (market.low24h > 0.0 && market.high24h > market.low24h) {
+                    "Session: $${String.format(Locale.US, "%.5f", market.low24h)} – $${String.format(Locale.US, "%.5f", market.high24h)}"
+                } else {
+                    "CoinGecko live 24h volume"
                 }
                 PriceStatTile(
-                    label = "24H RANGE (USD)",
-                    value = rangeText,
-                    subtext = "24h Vol: $${formatCompactUsd(market.volume24hUsd)}",
+                    label = "24H VOLUME (USD)",
+                    value = volText,
+                    subtext = sessionRangeSubtext,
                     accent = TextPrimary,
                     modifier = Modifier.weight(1f)
                 )
