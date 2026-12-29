@@ -787,6 +787,12 @@ class MintlayerSurveillanceViewModel internal constructor(
     private val _inspectedExplorerEntity = MutableStateFlow<ExplorerEntityResult?>(null)
     val inspectedExplorerEntity: StateFlow<ExplorerEntityResult?> = _inspectedExplorerEntity.asStateFlow()
 
+    private var explorerLookupJob: Job? = null
+    private val explorerLookupSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    internal var explorerTabEnteredAtUptimeMs: Long = 0L
+    internal var explorerTabSwitchTapGuardMs: Long = 350L
+    internal var explorerUptimeClockMs: () -> Long = { android.os.SystemClock.uptimeMillis() }
+
     private val _nonCustodialVaultProfile = MutableStateFlow<NonCustodialVaultProfile?>(
         walletVaultManager.loadProfile()
     )
@@ -1487,11 +1493,18 @@ class MintlayerSurveillanceViewModel internal constructor(
     val tradeHubSubTab: StateFlow<Int> = _tradeHubSubTab.asStateFlow()
 
     fun setTradeHubSubTab(tab: Int) {
-        _tradeHubSubTab.value = tab.coerceIn(0, 2)
+        val clean = tab.coerceIn(0, 2)
+        if (clean != _tradeHubSubTab.value) {
+            clearExplorerEntityOverlay()
+        }
+        _tradeHubSubTab.value = clean
     }
 
     fun setStakeHubSubTab(tab: Int) {
         val clean = tab.coerceIn(0, 1)
+        if (clean != _stakeHubSubTab.value) {
+            clearExplorerEntityOverlay()
+        }
         _stakeHubSubTab.value = clean
         if (clean == 1) {
             syncAllPoolOperatorWallets()
@@ -2203,6 +2216,8 @@ class MintlayerSurveillanceViewModel internal constructor(
 
     fun receivePoolOpsPairingDeepLink(uriString: String, fromExternalOrigin: Boolean = false) {
         if (uriString.isNotBlank()) {
+            clearExplorerEntityOverlay()
+            explorerTabEnteredAtUptimeMs = 0L
             _pendingPoolOpsPairFromExternalOrigin.value = fromExternalOrigin
             _pendingPoolOpsPairUri.value = uriString.trim()
             _currentNavIndex.value = 2
@@ -2225,6 +2240,8 @@ class MintlayerSurveillanceViewModel internal constructor(
             } else {
                 req
             }
+            clearExplorerEntityOverlay()
+            explorerTabEnteredAtUptimeMs = 0L
             _pendingColdDecommFromExternalOrigin.value = fromExternalOrigin
             _pendingColdDecommission.value = sanitizedReq
             _poolOpsStatusMessage.value = "Loaded cold-decommission request for ${sanitizedReq.poolId.take(16)}…"
@@ -4655,40 +4672,74 @@ class MintlayerSurveillanceViewModel internal constructor(
         }
     }
 
+    private fun isWithinExplorerTabSwitchTapGuard(): Boolean {
+        val enteredAt = explorerTabEnteredAtUptimeMs
+        if (enteredAt <= 0L) return false
+        val elapsedMs = explorerUptimeClockMs() - enteredAt
+        return elapsedMs in 0L until explorerTabSwitchTapGuardMs
+    }
+
+    private fun clearExplorerEntityOverlay() {
+        explorerLookupSeq.incrementAndGet()
+        explorerLookupJob?.cancel()
+        explorerLookupJob = null
+        _isSearchingExplorerEntity.value = false
+        _explorerSearchError.value = null
+        _inspectedExplorerEntity.value = null
+    }
+
     fun lookupExplorerEntity(rawQuery: String) {
         val trimmed = rawQuery.trim()
         if (trimmed.isEmpty()) return
-        viewModelScope.launch {
+        val seq = explorerLookupSeq.incrementAndGet()
+        explorerLookupJob?.cancel()
+        explorerLookupJob = viewModelScope.launch {
             _isSearchingExplorerEntity.value = true
             _explorerSearchError.value = null
-            val result = blockExplorerEngine.lookupUniversalEntity(
-                rawQuery = trimmed,
-                ownWalletSnapshot = _nonCustodialSnapshot.value
-            )
-            _isSearchingExplorerEntity.value = false
-            result.onSuccess { entity ->
-                when (entity) {
-                    is ExplorerEntityResult.Transaction -> {
-                        _inspectedExplorerEntity.value = null
-                        _inspectedTxDetail.value = entity.tx
+            try {
+                val result = blockExplorerEngine.lookupUniversalEntity(
+                    rawQuery = trimmed,
+                    ownWalletSnapshot = _nonCustodialSnapshot.value
+                )
+                if (explorerLookupSeq.get() != seq) return@launch
+                result.onSuccess { entity ->
+                    when (entity) {
+                        is ExplorerEntityResult.Transaction -> {
+                            _inspectedExplorerEntity.value = null
+                            _inspectedTxDetail.value = entity.tx
+                        }
+                        else -> {
+                            _inspectedExplorerEntity.value = entity
+                        }
                     }
-                    else -> {
-                        _inspectedExplorerEntity.value = entity
-                    }
+                }.onFailure { err ->
+                    _explorerSearchError.value = err.message ?: "Unable to resolve Mainnet entity."
                 }
-            }.onFailure { err ->
-                _explorerSearchError.value = err.message ?: "Unable to resolve Mainnet entity."
+            } finally {
+                if (explorerLookupSeq.get() == seq) {
+                    _isSearchingExplorerEntity.value = false
+                }
             }
         }
     }
 
     fun inspectExplorerBlock(block: ExplorerBlockSummary) {
+        if (isWithinExplorerTabSwitchTapGuard()) return
+        explorerLookupSeq.incrementAndGet()
+        explorerLookupJob?.cancel()
+        explorerLookupJob = null
+        _isSearchingExplorerEntity.value = false
         _explorerSearchError.value = null
         _inspectedExplorerEntity.value = ExplorerEntityResult.Block(block)
     }
 
+    fun inspectExplorerMempoolTx(rawTxId: String) {
+        if (isWithinExplorerTabSwitchTapGuard()) return
+        lookupExplorerEntity(rawTxId)
+    }
+
     fun dismissExplorerEntity() {
-        _inspectedExplorerEntity.value = null
+        clearExplorerEntityOverlay()
     }
 
     // =========================================================================
@@ -8281,6 +8332,10 @@ class MintlayerSurveillanceViewModel internal constructor(
 
     fun setNavIndex(index: Int) {
         val previousIndex = _currentNavIndex.value
+        if (index != previousIndex) {
+            clearExplorerEntityOverlay()
+            explorerTabEnteredAtUptimeMs = if (index == 3) explorerUptimeClockMs() else 0L
+        }
         if (index != 1 && _isChartFullScreen.value) {
             _isChartFullScreen.value = false
         }
@@ -8322,6 +8377,9 @@ class MintlayerSurveillanceViewModel internal constructor(
 
     fun setWalletsHubSubTab(tab: Int) {
         val nextTab = tab.coerceIn(0, 1)
+        if (nextTab != _walletsHubSubTab.value) {
+            clearExplorerEntityOverlay()
+        }
         _walletsHubSubTab.value = nextTab
         if (nextTab == 0) {
             refreshNonCustodialWalletIfStale()
@@ -8343,7 +8401,14 @@ class MintlayerSurveillanceViewModel internal constructor(
     }
 
     fun setIntelHubSubTab(tab: Int) {
+        val previousSubTab = _intelHubSubTab.value
         val cleanTab = tab.coerceIn(0, 2)
+        if (cleanTab != previousSubTab) {
+            clearExplorerEntityOverlay()
+            if (_currentNavIndex.value == 3 && cleanTab == 0) {
+                explorerTabEnteredAtUptimeMs = explorerUptimeClockMs()
+            }
+        }
         _intelHubSubTab.value = cleanTab
         syncTelemetryCadenceForTab(_currentNavIndex.value)
         if (cleanTab == 2 && System.currentTimeMillis() - _coreNodeReleaseInfo.value.lastSyncedTimestamp > 30_000L) {
@@ -8365,6 +8430,8 @@ class MintlayerSurveillanceViewModel internal constructor(
     }
 
     fun openStakingPoolsAnalyticsHub() {
+        clearExplorerEntityOverlay()
+        explorerTabEnteredAtUptimeMs = 0L
         _intelHubSubTab.value = 0
         _intelAnalyticsSection.value = 3
         _currentNavIndex.value = 2

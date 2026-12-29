@@ -1,17 +1,30 @@
 package com.example
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
+import com.example.ui.components.LocalGlobalModalsMounted
+import com.example.ui.components.StakingAndTxGlobalDialogsHost
+import com.example.ui.screens.MainScreen
+import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
 import com.example.data.model.ExchangeFlow
 import com.example.data.model.ExchangeType
 import com.example.data.model.FlowType
@@ -294,5 +307,248 @@ class MobileBlockExplorerPhase5Test {
             composeTestRule.onAllNodesWithText("PREVIOUS BLOCK", substring = true, ignoreCase = true)
                 .fetchSemanticsNodes().isNotEmpty()
         )
+    }
+
+    @Test
+    fun explorerSearchCardStaysCompactAndKeepsInspectButtonFullWidthOnNarrowPhone() {
+        val poolId = deterministicBech32m("mpool", byteLen = 32, seed = 91)
+        val block = ExplorerBlockSummary(
+            height = 761167L,
+            blockId = "11646784213327c26bc184dc74689530f3f7814e0948dea4b236aba234ac4bc2",
+            previousBlockId = "bbbb111122223333444455556666777788889999aaaabbbbccccddddeeeeffff",
+            merkleRoot = "cccc111122223333444455556666777788889999aaaabbbbccccddddeeeeffff",
+            timestampMs = System.currentTimeMillis() - 60_000L,
+            minerPoolId = poolId,
+            rewardDestination = deterministicBech32m("mtc", byteLen = 21, seed = 92),
+            txCount = 0,
+            totalFeeAtoms = BigInteger.ZERO
+        )
+        val pulse = ExplorerChainPulse(
+            tipHeight = 761167L,
+            tipBlockId = block.blockId,
+            latestBlockTimestampMs = block.timestampMs,
+            circulatingSupplyMl = 519_380_000.0,
+            stakedSupplyMl = 174_960_000.0,
+            burnedSupplyMl = 4935.0,
+            mempoolPendingCount = 0
+        )
+
+        var measuredDensity = 1f
+        composeTestRule.setContent {
+            val baseDensity = LocalDensity.current
+            measuredDensity = baseDensity.density
+            CompositionLocalProvider(
+                LocalDensity provides Density(density = baseDensity.density, fontScale = 1.15f)
+            ) {
+                MyApplicationTheme {
+                    Column(
+                        modifier = Modifier
+                            .width(240.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        MobileBlockExplorerPanel(
+                            pulse = pulse,
+                            recentBlocks = listOf(block),
+                            mempoolTxs = emptyList(),
+                            isLoadingPulse = false,
+                            isSearchingEntity = false,
+                            searchError = null,
+                            onRefreshExplorer = {},
+                            onSubmitLookup = {},
+                            onSelectBlock = {},
+                            onSelectMempoolTxId = {}
+                        )
+                    }
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val searchCardBounds = composeTestRule.onNodeWithTag("explorer_search_card", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val inspectBtnBounds = composeTestRule.onNodeWithTag("explorer_lookup_btn", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+
+        val searchCardHeightDp = searchCardBounds.height / measuredDensity
+        val inspectBtnWidthDp = inspectBtnBounds.width / measuredDensity
+        val inspectBtnHeightDp = inspectBtnBounds.height / measuredDensity
+
+        assertTrue(
+            "INSPECT button must stay un-crushed (>= 48dp) even on ultra-narrow screens; got ${inspectBtnWidthDp}dp",
+            inspectBtnWidthDp >= 48f
+        )
+        assertTrue(
+            "INSPECT button must stay inside the search card bounds",
+            inspectBtnBounds.right <= searchCardBounds.right + 1f
+        )
+        assertTrue(
+            "INSPECT button must stay single-line compact (<= 48dp) without vertical letter wrapping; got ${inspectBtnHeightDp}dp",
+            inspectBtnHeightDp <= 48f
+        )
+        assertTrue(
+            "BLOCK EXPLORER search card must remain compact (<= 215dp) with zero bottom empty void; got ${searchCardHeightDp}dp",
+            searchCardHeightDp <= 215f
+        )
+
+        // Non-empty search query displays query kind chip without crushing INSPECT or bloating card height
+        composeTestRule.onNodeWithTag("explorer_universal_search_input").performTextInput("761167")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("explorer_query_kind_chip").assertIsDisplayed()
+        val chipInspectBounds = composeTestRule.onNodeWithTag("explorer_lookup_btn", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "INSPECT button must stay un-crushed with query chip visible; got ${chipInspectBounds.width / measuredDensity}dp",
+            chipInspectBounds.width / measuredDensity >= 48f
+        )
+        assertTrue(
+            "INSPECT button must stay single-line with query chip visible; got ${chipInspectBounds.height / measuredDensity}dp",
+            chipInspectBounds.height / measuredDensity <= 48f
+        )
+    }
+
+    @Test
+    fun mainBottomNavAcceptsRealisticFingerMoveJitterDuringTap() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val vm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+        try {
+            vm.setNavIndex(0)
+            composeTestRule.setContent {
+                MyApplicationTheme {
+                    MainScreen(viewModel = vm)
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            // Simulate a real touchscreen tap with slight digitizer MOVE jitter between DOWN and UP
+            composeTestRule.onNodeWithTag("nav_feed").performTouchInput {
+                down(center)
+                moveBy(Offset(2f, 2f))
+                up()
+            }
+            composeTestRule.waitForIdle()
+            assertEquals("Explorer tab tap with MOVE jitter must switch to navIndex 3", 3, vm.currentNavIndex.value)
+
+            composeTestRule.onNodeWithTag("nav_staking").performTouchInput {
+                down(center)
+                moveBy(Offset(-2f, 3f))
+                up()
+            }
+            composeTestRule.waitForIdle()
+            assertEquals("Stake tab tap with MOVE jitter must switch to navIndex 2", 2, vm.currentNavIndex.value)
+        } finally {
+            vm.closeForTest()
+        }
+    }
+
+    @Test
+    fun explorerTabSwitchClearsStaleEntityAndGuardsAgainstAccidentalImmediateBlockTap() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val vm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+        try {
+            var fakeNowMs = 10_000L
+            vm.explorerUptimeClockMs = { fakeNowMs }
+            val block = ExplorerBlockSummary(
+                height = 761167L,
+                blockId = "11646784213327c26bc184dc74689530f3f7814e0948dea4b236aba234ac4bc2",
+                previousBlockId = "bbbb111122223333444455556666777788889999aaaabbbbccccddddeeeeffff",
+                merkleRoot = "cccc111122223333444455556666777788889999aaaabbbbccccddddeeeeffff",
+                timestampMs = 1_766_980_925_000L,
+                minerPoolId = deterministicBech32m("mpool", byteLen = 32, seed = 91),
+                rewardDestination = deterministicBech32m("mtc", byteLen = 21, seed = 92),
+                txCount = 0,
+                totalFeeAtoms = BigInteger.ZERO
+            )
+
+            // 1. Switching from Wallet (0) -> Explorer (3) arms the 350ms accidental-tap guard
+            vm.setNavIndex(0)
+            fakeNowMs = 20_000L
+            vm.setNavIndex(3)
+            assertEquals(null, vm.inspectedExplorerEntity.value)
+
+            // Immediate accidental tap on a recent block or mempool row within 350ms must be ignored
+            fakeNowMs = 20_120L
+            vm.inspectExplorerBlock(block)
+            assertEquals(
+                "Accidental recent-block tap within 350ms of entering Explorer must be ignored",
+                null,
+                vm.inspectedExplorerEntity.value
+            )
+            vm.inspectExplorerMempoolTx("11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff")
+            assertFalse(
+                "Accidental mempool-row tap within 350ms of entering Explorer must not launch a lookup",
+                vm.isSearchingExplorerEntity.value
+            )
+
+            // Intentional tap after 350ms opens the block sheet cleanly
+            fakeNowMs = 20_400L
+            vm.inspectExplorerBlock(block)
+            assertEquals(ExplorerEntityResult.Block(block), vm.inspectedExplorerEntity.value)
+
+            // 2. Switching away to Stake (2) clears the active Explorer sheet so it cannot replay on return
+            fakeNowMs = 21_000L
+            vm.setNavIndex(2)
+            assertEquals(
+                "Leaving Explorer must clear inspectedExplorerEntity so stale popups never replay",
+                null,
+                vm.inspectedExplorerEntity.value
+            )
+            assertEquals(null, vm.explorerSearchError.value)
+
+            // 3. Returning to Explorer (3) stays clear with zero phantom popup
+            fakeNowMs = 22_000L
+            vm.setNavIndex(3)
+            assertEquals(null, vm.inspectedExplorerEntity.value)
+
+            // 4. Switching between BLOCK EXPLORER and CORE RELEASES clears active entity and re-arms guard
+            fakeNowMs = 22_500L
+            vm.inspectExplorerBlock(block)
+            assertEquals(ExplorerEntityResult.Block(block), vm.inspectedExplorerEntity.value)
+            vm.setIntelHubSubTab(2)
+            assertEquals(null, vm.inspectedExplorerEntity.value)
+            fakeNowMs = 23_000L
+            vm.setIntelHubSubTab(0)
+            fakeNowMs = 23_100L
+            vm.inspectExplorerBlock(block)
+            assertEquals(null, vm.inspectedExplorerEntity.value)
+            fakeNowMs = 23_500L
+            vm.inspectExplorerBlock(block)
+            assertEquals(ExplorerEntityResult.Block(block), vm.inspectedExplorerEntity.value)
+
+            // 5. PoolOps pairing deep link & Stake sub-tab switches clear active Explorer overlay
+            vm.receivePoolOpsPairingDeepLink("mintlayeraio://pair-poolops?host=127.0.0.1&port=3000&token=abc")
+            assertEquals(null, vm.inspectedExplorerEntity.value)
+            assertEquals(2, vm.currentNavIndex.value)
+            vm.clearPendingPoolOpsPairUri()
+
+            fakeNowMs = 24_000L
+            vm.inspectExplorerBlock(block)
+            assertEquals(ExplorerEntityResult.Block(block), vm.inspectedExplorerEntity.value)
+            vm.setStakeHubSubTab(0)
+            assertEquals(null, vm.inspectedExplorerEntity.value)
+
+            // 6. Global host mounts ExplorerEntityDetailSheet once when LocalGlobalModalsMounted = true
+            composeTestRule.setContent {
+                MyApplicationTheme {
+                    CompositionLocalProvider(LocalGlobalModalsMounted provides true) {
+                        StakingAndTxGlobalDialogsHost(viewModel = vm)
+                    }
+                }
+            }
+            fakeNowMs = 25_000L
+            vm.inspectExplorerBlock(block)
+            composeTestRule.waitForIdle()
+            assertEquals(
+                1,
+                composeTestRule.onAllNodesWithTag("explorer_entity_detail_sheet").fetchSemanticsNodes().size
+            )
+            vm.dismissExplorerEntity()
+            composeTestRule.waitForIdle()
+            assertEquals(
+                0,
+                composeTestRule.onAllNodesWithTag("explorer_entity_detail_sheet").fetchSemanticsNodes().size
+            )
+        } finally {
+            vm.closeForTest()
+        }
     }
 }

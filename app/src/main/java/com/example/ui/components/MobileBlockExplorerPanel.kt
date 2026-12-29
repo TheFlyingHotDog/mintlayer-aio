@@ -60,6 +60,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.ExchangeFlow
@@ -174,14 +175,15 @@ fun MobileBlockExplorerPanel(
             modifier = Modifier
                 .fillMaxWidth()
                 .appThemeTactileSurface(shape = AppThemeCardShape, accentColor = NeonCyan)
+                .testTag("explorer_search_card")
         ) {
             Column(
-                modifier = Modifier.padding(spacing.cardInternalPadding),
-                verticalArrangement = Arrangement.spacedBy(spacing.sectionSpacing)
+                modifier = Modifier.padding(horizontal = spacing.cardInternalPadding, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Tactile3dSectionHeader(
                     title = "BLOCK EXPLORER",
-                    subtitle = "Lookup blocks, txs, mtc1, mpool1, mdelg1, mmltk1 & mordr1",
+                    subtitle = "Blocks, txs, addresses, pools & orders",
                     iconKind = Mintlayer3dIconKind.RADAR_EXPLORER,
                     accentColor = NeonCyan,
                     trailing = {
@@ -206,9 +208,11 @@ fun MobileBlockExplorerPanel(
                     onValueChange = { searchInput = it },
                     placeholder = {
                         Text(
-                            "Block #, tx_id, mtc1, mpool1, mdelg1, mmltk1, mordr1…",
+                            "Block #, tx_id, mtc1, mpool1, mdelg1…",
                             color = TextMuted,
-                            fontSize = 12.sp
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     },
                     singleLine = true,
@@ -268,33 +272,42 @@ fun MobileBlockExplorerPanel(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (searchInput.isNotBlank()) {
-                        val chipColor = if (classification.isValid) MintlayerGreen else FieryRed
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(chipColor.copy(alpha = 0.16f))
-                                .border(1.dp, chipColor, RoundedCornerShape(6.dp))
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                                .testTag("explorer_query_kind_chip")
-                        ) {
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (searchInput.isNotBlank()) {
+                            val chipColor = if (classification.isValid) MintlayerGreen else FieryRed
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(chipColor.copy(alpha = 0.16f))
+                                    .border(1.dp, chipColor, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    .testTag("explorer_query_kind_chip")
+                            ) {
+                                Text(
+                                    text = "${classification.kind.shortBadge} • ${if (classification.isValid) "VALID" else "CHECK FORMAT"}",
+                                    color = chipColor,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else {
                             Text(
-                                text = "${classification.kind.shortBadge} • ${if (classification.isValid) "VALID" else "CHECK FORMAT"}",
-                                color = chipColor,
-                                fontFamily = RobotoMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.sp
+                                text = "mtc1 • mpool1 • mdelg1 • mmltk1 • mordr1",
+                                color = TextMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                    } else {
-                        Text(
-                            text = "Supports mtc1 • mpool1 • mdelg1 • mmltk1 • mordr1 • tx • block",
-                            color = TextMuted,
-                            fontSize = 11.sp
-                        )
                     }
 
                     Tactile3dButton(
@@ -310,7 +323,14 @@ fun MobileBlockExplorerPanel(
                             CircularProgressIndicator(color = OnAccentPrimary, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                         } else {
                             Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Text("INSPECT", fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Black, fontSize = 12.sp)
+                            Text(
+                                text = "INSPECT",
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
                 }
@@ -625,9 +645,6 @@ fun MobileBlockExplorerHost(
     val isLoadingPulse by viewModel.isLoadingExplorerPulse.collectAsState()
     val isSearching by viewModel.isSearchingExplorerEntity.collectAsState()
     val searchError by viewModel.explorerSearchError.collectAsState()
-    val activeEntity by viewModel.inspectedExplorerEntity.collectAsState()
-    val inspectedTx by viewModel.inspectedTxDetail.collectAsState()
-    val market by viewModel.marketOverview.collectAsState()
 
     LaunchedEffect(Unit) {
         if (pulse.tipHeight == 0L) {
@@ -645,29 +662,31 @@ fun MobileBlockExplorerHost(
         onRefreshExplorer = { viewModel.refreshBlockExplorerNow() },
         onSubmitLookup = { query -> viewModel.lookupExplorerEntity(query) },
         onSelectBlock = { block -> viewModel.inspectExplorerBlock(block) },
-        onSelectMempoolTxId = { txId -> viewModel.lookupExplorerEntity(txId) },
+        onSelectMempoolTxId = { txId -> viewModel.inspectExplorerMempoolTx(txId) },
         modifier = modifier
     )
 
-    activeEntity?.let { entity ->
-        ExplorerEntityDetailSheet(
-            entity = entity,
-            onDismiss = { viewModel.dismissExplorerEntity() },
-            onInspectTx = { tx ->
-                viewModel.dismissExplorerEntity()
-                viewModel.inspectTransactionDetail(tx)
-            },
-            onLookupQuery = { nextQuery ->
-                viewModel.lookupExplorerEntity(nextQuery)
-            },
-            onOpenWalletTracker = { addr ->
-                viewModel.dismissExplorerEntity()
-                viewModel.openWalletInLiveTracker(addr)
-            }
-        )
-    }
-
     if (!LocalGlobalModalsMounted.current) {
+        val activeEntity by viewModel.inspectedExplorerEntity.collectAsState()
+        val inspectedTx by viewModel.inspectedTxDetail.collectAsState()
+        val market by viewModel.marketOverview.collectAsState()
+        activeEntity?.let { entity ->
+            ExplorerEntityDetailSheet(
+                entity = entity,
+                onDismiss = { viewModel.dismissExplorerEntity() },
+                onInspectTx = { tx ->
+                    viewModel.dismissExplorerEntity()
+                    viewModel.inspectTransactionDetail(tx)
+                },
+                onLookupQuery = { nextQuery ->
+                    viewModel.lookupExplorerEntity(nextQuery)
+                },
+                onOpenWalletTracker = { addr ->
+                    viewModel.dismissExplorerEntity()
+                    viewModel.openWalletInLiveTracker(addr)
+                }
+            )
+        }
         val hideBalances by viewModel.hideBalances.collectAsState()
         inspectedTx?.let { detail ->
             TransactionDetailBottomSheet(

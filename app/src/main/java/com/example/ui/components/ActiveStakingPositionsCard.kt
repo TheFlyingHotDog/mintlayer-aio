@@ -42,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.example.ui.dialogs.ExplorerEntityDetailSheet
 import com.example.ui.dialogs.StakingActionBottomSheet
 import com.example.ui.dialogs.TransactionDetailBottomSheet
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
@@ -922,8 +923,9 @@ fun ActiveStakingPositionsHost(
 }
 
 /**
- * Root-mounted host for `StakingActionBottomSheet` and `TransactionDetailBottomSheet` so they
- * never get disposed when scrolled down inside a `LazyColumn` (P1-19).
+ * Root-mounted host for `StakingActionBottomSheet`, `ExplorerEntityDetailSheet`, and
+ * `TransactionDetailBottomSheet` so they never get disposed when scrolled down inside a
+ * `LazyColumn` or stranded when invoked from another hub tab (P1-19).
  */
 @Composable
 fun StakingAndTxGlobalDialogsHost(
@@ -934,6 +936,7 @@ fun StakingAndTxGlobalDialogsHost(
     val btcSnapshot by viewModel.bitcoinSnapshot.collectAsState()
     val market by viewModel.marketOverview.collectAsState()
     val activeSheetRequest by viewModel.activeStakingSheetRequest.collectAsState()
+    val activeExplorerEntity by viewModel.inspectedExplorerEntity.collectAsState()
     val inspectedTx by viewModel.inspectedTxDetail.collectAsState()
     val hideBalances by viewModel.hideBalances.collectAsState()
 
@@ -980,6 +983,24 @@ fun StakingAndTxGlobalDialogsHost(
                     onResult = cb,
                     unlockedCipher = unlockedCipher
                 )
+            }
+        )
+    }
+
+    activeExplorerEntity?.let { entity ->
+        ExplorerEntityDetailSheet(
+            entity = entity,
+            onDismiss = { viewModel.dismissExplorerEntity() },
+            onInspectTx = { tx ->
+                viewModel.dismissExplorerEntity()
+                viewModel.inspectTransactionDetail(tx)
+            },
+            onLookupQuery = { nextQuery ->
+                viewModel.lookupExplorerEntity(nextQuery)
+            },
+            onOpenWalletTracker = { addr ->
+                viewModel.dismissExplorerEntity()
+                viewModel.openWalletInLiveTracker(addr)
             }
         )
     }
