@@ -154,6 +154,49 @@ data class PoolOpsAnomalyItem(
     val poolId: String = ""
 )
 
+data class PoolOpsRedistributionTransfer(
+    val id: String = "",
+    val timestamp: String = "",
+    val direction: String = "auto_fill_in", // harvest_out | auto_fill_in
+    val poolLabel: String = "",
+    val amountMl: Double = 0.0,
+    val txHash: String = ""
+)
+
+data class PoolOpsRewardStrategyTelemetry(
+    val mode: String = "sweep_to_wallet", // sweep_to_wallet | hold_and_accumulate | auto_fill_pools
+    val launchBehavior: String = "manual_hold", // auto_launch | manual_hold
+    val autoFillPhase: String = "accumulating_next_pool", // filling_pool | accumulating_next_pool | saturated_at_cap | paused
+    val autoFillPoolSelection: String = "lowest_saturation", // lowest_saturation | selected_pool
+    val autoFillTargetSaturationPct: Double = 100.0,
+    val autoFillTargetCapMl: Double = 0.0,
+    val autoFillActivePoolId: String = "",
+    val autoFillActivePoolLabel: String = "",
+    val autoFillActivePoolSaturationPct: Double? = null,
+    val autoFillRemainingToTargetMl: Double = 0.0,
+    val autoFillTotalFleetRemainingMl: Double = 0.0,
+    val autoFillMinBatchMl: Double = 100.0,
+    val harvestThresholdMl: Double = 0.0,
+    val autoFillTotalStakedMl: Double = 0.0,
+    val autoFillLastStakedAt: String = "",
+    val autoFillStatusSummary: String = "",
+    val nextPoolNumber: Int = 1,
+    val nextPoolReserveMl: Double = 0.0,
+    val nextPoolRequiredMl: Double = 40_025.0,
+    val nextPoolProgressPct: Double = 0.0,
+    val readyToLaunchPool: Boolean = false,
+    val stagingSpendableMl: Double = 0.0,
+    val flowHarvestedOutMl: Double = 0.0,
+    val flowHarvestedOutCount: Int = 0,
+    val flowLastHarvestOutAt: String = "",
+    val flowMaturingHarvestMl: Double = 0.0,
+    val flowMaturingHarvestCount: Int = 0,
+    val flowNextMaturingBlocks: Long? = null,
+    val flowAutoFilledInMl: Double = 0.0,
+    val flowAutoFilledInCount: Int = 0,
+    val flowRecentTransfers: List<PoolOpsRedistributionTransfer> = emptyList()
+)
+
 data class PoolOpsCompanionTelemetry(
     val nodeDaemonReachable: Boolean = false,
     val walletDaemonReachable: Boolean = false,
@@ -162,6 +205,7 @@ data class PoolOpsCompanionTelemetry(
     val networkPulse: PoolOpsNetworkPulseTelemetry = PoolOpsNetworkPulseTelemetry(),
     val fleetYield: PoolOpsFleetYieldTelemetry = PoolOpsFleetYieldTelemetry(),
     val harvestQueue: PoolOpsHarvestQueueTelemetry = PoolOpsHarvestQueueTelemetry(),
+    val rewardStrategy: PoolOpsRewardStrategyTelemetry? = null,
     val rpcIndexer: PoolOpsRpcIndexerTelemetry = PoolOpsRpcIndexerTelemetry(),
     val pcSafety: PoolOpsPcSafetyTelemetry = PoolOpsPcSafetyTelemetry(),
     val anomalies: List<PoolOpsAnomalyItem> = emptyList()
@@ -349,7 +393,14 @@ data class PoolOpsPoolSnapshot(
     val unbondingBlocksRemaining: Long = 0L,
     val unbondingTotalBlocks: Long = 7_200L,
     val unbondingUnlockHeight: Long? = null,
-    val unbondingEtaSeconds: Long = 0L
+    val unbondingEtaSeconds: Long = 0L,
+    val isAutoFillTarget: Boolean = false,
+    val harvestedOutMl: Double = 0.0,
+    val lastHarvestOutAt: String = "",
+    val maturingOutMl: Double = 0.0,
+    val autoFilledInMl: Double = 0.0,
+    val lastAutoFillInAt: String = "",
+    val netAutoFillFlowMl: Double = 0.0
 ) {
     val isUnbonding: Boolean
         get() = statusLabel.equals("UNBONDING_LOCK", ignoreCase = true) ||

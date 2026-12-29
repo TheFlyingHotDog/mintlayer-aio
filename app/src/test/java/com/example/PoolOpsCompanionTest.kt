@@ -423,4 +423,160 @@ class PoolOpsCompanionTest {
 
         assertNull(PoolOpsLanDiscovery.parseDiscoveryReply("""{"proto":"OTHER","node_id":"x"}""", "192.168.1.50"))
     }
+
+    @Test
+    fun rewardStrategyAndPerPoolAutoFillFlow_parseAndFallbackCleanly() {
+        val healthWithAutoFillJson = """
+            {
+              "schema_version": 1,
+              "timestamp_ms": 1796200000000,
+              "node_id": "ml-staker-01",
+              "network": "mainnet",
+              "status": "HEALTHY",
+              "sync": { "is_synced": true, "best_block_height": 792180, "peer_count": 24 },
+              "staking": { "staking_enabled": true, "active_pools_operated": 11 },
+              "telemetry": {
+                "node_daemon_reachable": true,
+                "wallet_daemon_reachable": true,
+                "reward_strategy": {
+                  "mode": "auto_fill_pools",
+                  "launch_behavior": "manual_hold",
+                  "auto_fill_phase": "filling_pool",
+                  "auto_fill_pool_selection": "lowest_saturation",
+                  "auto_fill_target_saturation_pct": 100.0,
+                  "auto_fill_target_cap_ml": 599990.0,
+                  "auto_fill_min_batch_ml": 500.0,
+                  "harvest_threshold_ml": 100.0,
+                  "auto_fill_active_pool_id": "mpool1qtarget05",
+                  "auto_fill_active_pool_label": "Pool #05",
+                  "auto_fill_active_pool_saturation_pct": 88.4,
+                  "auto_fill_remaining_to_target_ml": 69600.0,
+                  "auto_fill_total_fleet_remaining_ml": 69600.0,
+                  "auto_fill_total_staked_ml": 12400.0,
+                  "auto_fill_last_staked_at": "2026-12-11T17:20:00.000Z",
+                  "next_pool_number": 12,
+                  "next_pool_reserve_ml": 4200.0,
+                  "next_pool_required_ml": 40025.0,
+                  "next_pool_progress_pct": 10.5,
+                  "ready_to_launch_pool": false,
+                  "staging_spendable_ml": 850.25,
+                  "flow_harvested_out_ml": 15200.0,
+                  "flow_harvested_out_count": 14,
+                  "flow_last_harvest_out_at": "2026-12-11T17:55:00.000Z",
+                  "flow_maturing_harvest_ml": 1950.0,
+                  "flow_maturing_harvest_count": 2,
+                  "flow_next_maturing_blocks": 3120,
+                  "flow_auto_filled_in_ml": 12400.0,
+                  "flow_auto_filled_in_count": 9,
+                  "flow_recent_transfers": [
+                    {
+                      "id": "tx-in-1",
+                      "direction": "auto_fill_in",
+                      "timestamp": "2026-12-11T17:20:00.000Z",
+                      "pool_label": "Pool #05",
+                      "amount_ml": 1500.0,
+                      "tx_hash": "aaa111"
+                    },
+                    {
+                      "id": "tx-out-1",
+                      "direction": "harvest_out",
+                      "timestamp": "2026-12-11T16:10:00.000Z",
+                      "pool_label": "Pool #02",
+                      "amount_ml": 620.5,
+                      "tx_hash": "bbb222"
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val parsed = PoolOpsCompanionClient.parseHealthJson(healthWithAutoFillJson, latencyMs = 11L)
+        val rs = parsed.telemetry?.rewardStrategy
+        assertNotNull("Expected reward_strategy telemetry to be parsed", rs)
+        assertEquals("auto_fill_pools", rs!!.mode)
+        assertEquals("filling_pool", rs.autoFillPhase)
+        assertEquals("lowest_saturation", rs.autoFillPoolSelection)
+        assertEquals("Pool #05", rs.autoFillActivePoolLabel)
+        assertEquals(88.4, rs.autoFillActivePoolSaturationPct!!, 0.01)
+        assertEquals(69600.0, rs.autoFillRemainingToTargetMl, 0.01)
+        assertEquals(12400.0, rs.autoFillTotalStakedMl, 0.01)
+        assertEquals(850.25, rs.stagingSpendableMl, 0.01)
+        assertEquals(15200.0, rs.flowHarvestedOutMl, 0.01)
+        assertEquals(14, rs.flowHarvestedOutCount)
+        assertEquals(1950.0, rs.flowMaturingHarvestMl, 0.01)
+        assertEquals(2, rs.flowMaturingHarvestCount)
+        assertEquals(3120L, rs.flowNextMaturingBlocks)
+        assertEquals(12400.0, rs.flowAutoFilledInMl, 0.01)
+        assertEquals(9, rs.flowAutoFilledInCount)
+        assertEquals(2, rs.flowRecentTransfers.size)
+        assertEquals("auto_fill_in", rs.flowRecentTransfers[0].direction)
+        assertEquals("Pool #05", rs.flowRecentTransfers[0].poolLabel)
+        assertEquals(1500.0, rs.flowRecentTransfers[0].amountMl, 0.01)
+        assertEquals("harvest_out", rs.flowRecentTransfers[1].direction)
+        assertEquals(620.5, rs.flowRecentTransfers[1].amountMl, 0.01)
+
+        // Legacy payload without reward_strategy returns null cleanly
+        val legacyHealthJson = """
+            {
+              "schema_version": 1,
+              "timestamp_ms": 1796200000000,
+              "node_id": "legacy",
+              "status": "HEALTHY",
+              "telemetry": { "node_daemon_reachable": true }
+            }
+        """.trimIndent()
+        assertNull(PoolOpsCompanionClient.parseHealthJson(legacyHealthJson, latencyMs = 5L).telemetry?.rewardStrategy)
+
+        // Per-pool additive flow fields + legacy fallback
+        val poolsPayloadJson = """
+            {
+              "schema_version": 1,
+              "pools": [
+                {
+                  "pool_id": "mpool1qtarget05",
+                  "pool_name": "Pool #05",
+                  "role": "OPERATED",
+                  "is_auto_fill_target": true,
+                  "harvested_out_ml": 0.0,
+                  "maturing_out_ml": 0.0,
+                  "auto_filled_in_ml": 12400.0,
+                  "last_auto_fill_in_at": "2026-12-11T17:20:00.000Z",
+                  "net_auto_fill_flow_ml": 12400.0
+                },
+                {
+                  "pool_id": "mpool1qsource02",
+                  "pool_name": "Pool #02",
+                  "role": "OPERATED",
+                  "is_auto_fill_target": false,
+                  "harvested_out_ml": 4800.5,
+                  "last_harvest_out_at": "2026-12-11T16:10:00.000Z",
+                  "maturing_out_ml": 950.0,
+                  "auto_filled_in_ml": 0.0,
+                  "net_auto_fill_flow_ml": -4800.5
+                },
+                {
+                  "pool_id": "mpool1qlegacy",
+                  "pool_name": "Legacy Pool",
+                  "role": "OPERATED"
+                }
+              ]
+            }
+        """.trimIndent()
+        val pools = PoolOpsCompanionClient.parsePoolsPayloadJson(poolsPayloadJson).pools
+        assertEquals(3, pools.size)
+        assertTrue(pools[0].isAutoFillTarget)
+        assertEquals(12400.0, pools[0].autoFilledInMl, 0.01)
+        assertEquals("2026-12-11T17:20:00.000Z", pools[0].lastAutoFillInAt)
+        assertEquals(12400.0, pools[0].netAutoFillFlowMl, 0.01)
+
+        assertFalse(pools[1].isAutoFillTarget)
+        assertEquals(4800.5, pools[1].harvestedOutMl, 0.01)
+        assertEquals(950.0, pools[1].maturingOutMl, 0.01)
+        assertEquals(-4800.5, pools[1].netAutoFillFlowMl, 0.01)
+
+        assertFalse(pools[2].isAutoFillTarget)
+        assertEquals(0.0, pools[2].harvestedOutMl, 0.001)
+        assertEquals(0.0, pools[2].autoFilledInMl, 0.001)
+    }
 }

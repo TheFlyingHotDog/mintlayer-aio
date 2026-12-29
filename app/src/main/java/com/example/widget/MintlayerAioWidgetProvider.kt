@@ -109,6 +109,23 @@ data class MintlayerWidgetSnapshot(
     val lastHarvestAtMs: Long = 0L,
     val nextAutopilotSyncAtMs: Long = 0L,
     val totalAutoHarvestedMl: Double = 0.0,
+    // PoolOps 2b: Auto-Fill & Reward Redistribution Flow
+    val rewardStrategyMode: String = "",
+    val autoFillPhase: String = "",
+    val autoFillPoolSelection: String = "",
+    val autoFillTargetSaturationPct: Double = 100.0,
+    val autoFillActivePoolLabel: String = "",
+    val autoFillActivePoolSaturationPct: Double = 0.0,
+    val autoFillRemainingToTargetMl: Double = 0.0,
+    val autoFillTotalStakedMl: Double = 0.0,
+    val autoFillLastStakedAtMs: Long = 0L,
+    val autoFillHarvestedOutMl: Double = 0.0,
+    val autoFillLastHarvestOutAtMs: Long = 0L,
+    val autoFillMaturingHarvestMl: Double = 0.0,
+    val autoFillNextMaturingBlocks: Long = -1L,
+    val autoFillStagingSpendableMl: Double = 0.0,
+    val autoFillNextPoolNumber: Int = 1,
+    val autoFillNextPoolProgressPct: Double = 0.0,
     // PoolOps 3: RPC & Indexer Telemetry
     val walletRpcLastLatencyMs: Long = -1L,
     val walletRpcAvgLatencyMs: Long = -1L,
@@ -222,6 +239,22 @@ object MintlayerAioWidgetStore {
             lastHarvestAtMs = ext?.optLong("h_ts", 0L) ?: 0L,
             nextAutopilotSyncAtMs = ext?.optLong("h_sync_at", 0L) ?: 0L,
             totalAutoHarvestedMl = ext?.optDouble("h_tot", 0.0)?.safeFinite() ?: 0.0,
+            rewardStrategyMode = ext?.optString("rs_mode", "").orEmpty(),
+            autoFillPhase = ext?.optString("af_phase", "").orEmpty(),
+            autoFillPoolSelection = ext?.optString("af_sel", "").orEmpty(),
+            autoFillTargetSaturationPct = ext?.optDouble("af_tgt_pct", 100.0)?.safeFinite(100.0) ?: 100.0,
+            autoFillActivePoolLabel = ext?.optString("af_pool", "").orEmpty(),
+            autoFillActivePoolSaturationPct = ext?.optDouble("af_sat", 0.0)?.safeFinite() ?: 0.0,
+            autoFillRemainingToTargetMl = ext?.optDouble("af_rem", 0.0)?.safeFinite() ?: 0.0,
+            autoFillTotalStakedMl = ext?.optDouble("af_in", 0.0)?.safeFinite() ?: 0.0,
+            autoFillLastStakedAtMs = ext?.optLong("af_in_ts", 0L) ?: 0L,
+            autoFillHarvestedOutMl = ext?.optDouble("af_out", 0.0)?.safeFinite() ?: 0.0,
+            autoFillLastHarvestOutAtMs = ext?.optLong("af_out_ts", 0L) ?: 0L,
+            autoFillMaturingHarvestMl = ext?.optDouble("af_lock", 0.0)?.safeFinite() ?: 0.0,
+            autoFillNextMaturingBlocks = ext?.optLong("af_lock_blk", -1L) ?: -1L,
+            autoFillStagingSpendableMl = ext?.optDouble("af_stg", 0.0)?.safeFinite() ?: 0.0,
+            autoFillNextPoolNumber = ext?.optInt("af_next_p", 1) ?: 1,
+            autoFillNextPoolProgressPct = ext?.optDouble("af_next_pct", 0.0)?.safeFinite() ?: 0.0,
             walletRpcLastLatencyMs = ext?.optLong("rpc_last", -1L) ?: -1L,
             walletRpcAvgLatencyMs = ext?.optLong("rpc_avg", -1L) ?: -1L,
             walletRpcErrorCount = ext?.optInt("rpc_err", 0) ?: 0,
@@ -298,6 +331,22 @@ object MintlayerAioWidgetStore {
             put("h_ts", snapshot.lastHarvestAtMs)
             put("h_sync_at", snapshot.nextAutopilotSyncAtMs)
             put("h_tot", snapshot.totalAutoHarvestedMl.safeFinite())
+            put("rs_mode", snapshot.rewardStrategyMode)
+            put("af_phase", snapshot.autoFillPhase)
+            put("af_sel", snapshot.autoFillPoolSelection)
+            put("af_tgt_pct", snapshot.autoFillTargetSaturationPct.safeFinite(100.0))
+            put("af_pool", snapshot.autoFillActivePoolLabel)
+            put("af_sat", snapshot.autoFillActivePoolSaturationPct.safeFinite())
+            put("af_rem", snapshot.autoFillRemainingToTargetMl.safeFinite())
+            put("af_in", snapshot.autoFillTotalStakedMl.safeFinite())
+            put("af_in_ts", snapshot.autoFillLastStakedAtMs)
+            put("af_out", snapshot.autoFillHarvestedOutMl.safeFinite())
+            put("af_out_ts", snapshot.autoFillLastHarvestOutAtMs)
+            put("af_lock", snapshot.autoFillMaturingHarvestMl.safeFinite())
+            put("af_lock_blk", snapshot.autoFillNextMaturingBlocks)
+            put("af_stg", snapshot.autoFillStagingSpendableMl.safeFinite())
+            put("af_next_p", snapshot.autoFillNextPoolNumber)
+            put("af_next_pct", snapshot.autoFillNextPoolProgressPct.safeFinite())
             put("rpc_last", snapshot.walletRpcLastLatencyMs)
             put("rpc_avg", snapshot.walletRpcAvgLatencyMs)
             put("rpc_err", snapshot.walletRpcErrorCount)
@@ -866,7 +915,7 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
             pushToAllWidgets(appCtx, next)
         }
 
-        private fun clearPoolOpsFields(base: MintlayerWidgetSnapshot): MintlayerWidgetSnapshot {
+        internal fun clearPoolOpsFields(base: MintlayerWidgetSnapshot): MintlayerWidgetSnapshot {
             return base.copy(
                 poolOpsLabel = "",
                 poolOpsStatus = "",
@@ -902,6 +951,22 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                 lastHarvestAtMs = 0L,
                 nextAutopilotSyncAtMs = 0L,
                 totalAutoHarvestedMl = 0.0,
+                rewardStrategyMode = "",
+                autoFillPhase = "",
+                autoFillPoolSelection = "",
+                autoFillTargetSaturationPct = 100.0,
+                autoFillActivePoolLabel = "",
+                autoFillActivePoolSaturationPct = 0.0,
+                autoFillRemainingToTargetMl = 0.0,
+                autoFillTotalStakedMl = 0.0,
+                autoFillLastStakedAtMs = 0L,
+                autoFillHarvestedOutMl = 0.0,
+                autoFillLastHarvestOutAtMs = 0L,
+                autoFillMaturingHarvestMl = 0.0,
+                autoFillNextMaturingBlocks = -1L,
+                autoFillStagingSpendableMl = 0.0,
+                autoFillNextPoolNumber = 1,
+                autoFillNextPoolProgressPct = 0.0,
                 walletRpcLastLatencyMs = -1L,
                 walletRpcAvgLatencyMs = -1L,
                 walletRpcErrorCount = 0,
@@ -942,6 +1007,15 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
             )
             val parsedLastHarvestMs = parseIsoOrSecMs(
                 iso = tel?.harvestQueue?.lastHarvestAt.orEmpty(),
+                secFallback = 0L
+            )
+            val strat = tel?.rewardStrategy
+            val parsedAutoFillInMs = parseIsoOrSecMs(
+                iso = strat?.autoFillLastStakedAt.orEmpty(),
+                secFallback = 0L
+            )
+            val parsedAutoFillOutMs = parseIsoOrSecMs(
+                iso = strat?.flowLastHarvestOutAt.orEmpty(),
                 secFallback = 0L
             )
             val bestHeight = maxOf(
@@ -1014,6 +1088,22 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                         anchor + sec * 1000L
                     } ?: 0L,
                 totalAutoHarvestedMl = tel?.harvestQueue?.totalAutoHarvestedMl ?: 0.0,
+                rewardStrategyMode = strat?.mode.orEmpty(),
+                autoFillPhase = strat?.autoFillPhase.orEmpty(),
+                autoFillPoolSelection = strat?.autoFillPoolSelection.orEmpty(),
+                autoFillTargetSaturationPct = strat?.autoFillTargetSaturationPct ?: 100.0,
+                autoFillActivePoolLabel = strat?.autoFillActivePoolLabel.orEmpty(),
+                autoFillActivePoolSaturationPct = strat?.autoFillActivePoolSaturationPct ?: 0.0,
+                autoFillRemainingToTargetMl = strat?.autoFillRemainingToTargetMl ?: 0.0,
+                autoFillTotalStakedMl = strat?.flowAutoFilledInMl ?: strat?.autoFillTotalStakedMl ?: 0.0,
+                autoFillLastStakedAtMs = parsedAutoFillInMs,
+                autoFillHarvestedOutMl = strat?.flowHarvestedOutMl ?: 0.0,
+                autoFillLastHarvestOutAtMs = parsedAutoFillOutMs,
+                autoFillMaturingHarvestMl = strat?.flowMaturingHarvestMl ?: 0.0,
+                autoFillNextMaturingBlocks = strat?.flowNextMaturingBlocks ?: -1L,
+                autoFillStagingSpendableMl = strat?.stagingSpendableMl ?: (tel?.walletLiquidMl ?: 0.0),
+                autoFillNextPoolNumber = strat?.nextPoolNumber ?: 1,
+                autoFillNextPoolProgressPct = strat?.nextPoolProgressPct ?: 0.0,
                 walletRpcLastLatencyMs = tel?.rpcIndexer?.walletRpcLastLatencyMs ?: health.latencyMs,
                 walletRpcAvgLatencyMs = tel?.rpcIndexer?.walletRpcAvgLatencyMs ?: health.latencyMs,
                 walletRpcErrorCount = tel?.rpcIndexer?.walletRpcErrorCount ?: 0,

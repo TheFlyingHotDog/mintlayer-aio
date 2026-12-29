@@ -24,6 +24,7 @@ data class MintlayerWidgetConfig(
     val showWalletStaking: Boolean = true,
     val showNetworkPulse: Boolean = true,
     val showFleetYield: Boolean = false,
+    val showAutoFillStrategy: Boolean = false,
     val showHarvestQueue: Boolean = false,
     val showRpcIndexer: Boolean = false,
     val showPcSafety: Boolean = false,
@@ -45,6 +46,7 @@ data class MintlayerWidgetConfig(
             showWalletStaking == other.showWalletStaking &&
             showNetworkPulse == other.showNetworkPulse &&
             showFleetYield == other.showFleetYield &&
+            showAutoFillStrategy == other.showAutoFillStrategy &&
             showHarvestQueue == other.showHarvestQueue &&
             showRpcIndexer == other.showRpcIndexer &&
             showPcSafety == other.showPcSafety &&
@@ -60,6 +62,7 @@ data class MintlayerWidgetConfig(
                     showWalletStaking = true,
                     showNetworkPulse = true,
                     showFleetYield = false,
+                    showAutoFillStrategy = false,
                     showHarvestQueue = false,
                     showRpcIndexer = false,
                     showPcSafety = false,
@@ -71,6 +74,7 @@ data class MintlayerWidgetConfig(
                     showWalletStaking = false,
                     showNetworkPulse = false,
                     showFleetYield = true,
+                    showAutoFillStrategy = true,
                     showHarvestQueue = true,
                     showRpcIndexer = true,
                     showPcSafety = true,
@@ -82,6 +86,7 @@ data class MintlayerWidgetConfig(
                     showWalletStaking = true,
                     showNetworkPulse = true,
                     showFleetYield = true,
+                    showAutoFillStrategy = true,
                     showHarvestQueue = true,
                     showRpcIndexer = true,
                     showPcSafety = true,
@@ -109,12 +114,14 @@ object MintlayerWidgetConfigStore {
         }
         val base = MintlayerWidgetConfig.forPreset(defaultPreset)
         val preset = WidgetPreset.fromWire(sp.getString(key(appWidgetId, "preset"), null), defaultPreset)
+        val defaultAutoFill = preset == WidgetPreset.POOLOPS || preset == WidgetPreset.CUSTOM || base.showAutoFillStrategy
         return MintlayerWidgetConfig(
             preset = preset,
             showNodeSyncHealth = sp.getBoolean(key(appWidgetId, "node"), base.showNodeSyncHealth),
             showWalletStaking = sp.getBoolean(key(appWidgetId, "wallet"), base.showWalletStaking),
             showNetworkPulse = sp.getBoolean(key(appWidgetId, "pulse"), base.showNetworkPulse),
             showFleetYield = sp.getBoolean(key(appWidgetId, "fleet"), base.showFleetYield),
+            showAutoFillStrategy = sp.getBoolean(key(appWidgetId, "autofill"), defaultAutoFill),
             showHarvestQueue = sp.getBoolean(key(appWidgetId, "harvest"), base.showHarvestQueue),
             showRpcIndexer = sp.getBoolean(key(appWidgetId, "rpc"), base.showRpcIndexer),
             showPcSafety = sp.getBoolean(key(appWidgetId, "safety"), base.showPcSafety),
@@ -133,6 +140,7 @@ object MintlayerWidgetConfigStore {
             .putBoolean(key(appWidgetId, "wallet"), normalized.showWalletStaking)
             .putBoolean(key(appWidgetId, "pulse"), normalized.showNetworkPulse)
             .putBoolean(key(appWidgetId, "fleet"), normalized.showFleetYield)
+            .putBoolean(key(appWidgetId, "autofill"), normalized.showAutoFillStrategy)
             .putBoolean(key(appWidgetId, "harvest"), normalized.showHarvestQueue)
             .putBoolean(key(appWidgetId, "rpc"), normalized.showRpcIndexer)
             .putBoolean(key(appWidgetId, "safety"), normalized.showPcSafety)

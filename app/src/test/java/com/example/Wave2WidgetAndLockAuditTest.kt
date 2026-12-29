@@ -124,6 +124,20 @@ class Wave2WidgetAndLockAuditTest {
         harvestCooldownCount = 1,
         lastHarvestAtMs = System.currentTimeMillis() - 300_000L,
         totalAutoHarvestedMl = 2_450.0,
+        rewardStrategyMode = "auto_fill_pools",
+        autoFillPhase = "filling_pool",
+        autoFillPoolSelection = "lowest_saturation",
+        autoFillTargetSaturationPct = 100.0,
+        autoFillActivePoolLabel = "Secret Pool #05",
+        autoFillActivePoolSaturationPct = 82.4,
+        autoFillRemainingToTargetMl = 105_600.0,
+        autoFillTotalStakedMl = 14_500.0,
+        autoFillLastStakedAtMs = System.currentTimeMillis() - 600_000L,
+        autoFillHarvestedOutMl = 18_200.0,
+        autoFillLastHarvestOutAtMs = System.currentTimeMillis() - 240_000L,
+        autoFillMaturingHarvestMl = 2_500.0,
+        autoFillNextMaturingBlocks = 4_100L,
+        autoFillStagingSpendableMl = 1_200.0,
         walletRpcLastLatencyMs = 17L,
         walletRpcAvgLatencyMs = 21L,
         indexerFreshPools = 14,
@@ -183,7 +197,7 @@ class Wave2WidgetAndLockAuditTest {
                     sizeProfile = profile
                 ).associate { it.kind to it.remoteViews.apply(ctx, parent) }
 
-                val expectedCount = if (isPoolOpsLayout) 9 else 10
+                val expectedCount = if (isPoolOpsLayout) 10 else 11
                 assertEquals("All enabled sections must be emitted in scrollable ListView", expectedCount, cardsByKind.size)
 
                 // Wallet balances, staking badge, and unbonding state must be redacted
@@ -203,6 +217,16 @@ class Wave2WidgetAndLockAuditTest {
                 assertEquals("24H ••", fleet.findViewById<TextView>(R.id.widget_fleet_blocks_24h).text.toString())
                 assertEquals("7D ••", fleet.findViewById<TextView>(R.id.widget_fleet_blocks_7d).text.toString())
                 assertEquals("30D ••", fleet.findViewById<TextView>(R.id.widget_fleet_blocks_30d).text.toString())
+
+                // Auto-Fill & Redistribution target pool label, balances, and timing must be redacted
+                val autoFill = cardsByKind.getValue(WidgetCardKind.AUTO_FILL_STRATEGY)
+                val afPill = autoFill.findViewById<TextView>(R.id.widget_autofill_target_pill).text.toString()
+                assertEquals("PRIVATE", afPill)
+                assertFalse("Must not leak Auto-Fill target pool label", afPill.contains("Secret Pool"))
+                assertEquals("••••", autoFill.findViewById<TextView>(R.id.widget_autofill_out_val).text.toString())
+                assertEquals("••••", autoFill.findViewById<TextView>(R.id.widget_autofill_lock_val).text.toString())
+                assertEquals("••••", autoFill.findViewById<TextView>(R.id.widget_autofill_in_val).text.toString())
+                assertEquals(View.GONE, autoFill.findViewById<View>(R.id.widget_autofill_meta).visibility)
 
                 // Harvest queue counts, harvested total, and last harvest pill must be redacted
                 val harvest = cardsByKind.getValue(WidgetCardKind.HARVEST_QUEUE)
@@ -276,18 +300,22 @@ class Wave2WidgetAndLockAuditTest {
             assertEquals(View.GONE, compactShell.findViewById<View>(R.id.widget_top_glow).visibility)
             val compactList = compactShell.findViewById<ListView>(R.id.widget_cards_list)
             assertNotNull(compactList)
-            // Real AOSP AppWidgetHostView attaches RemoteCollectionItemsAdapter directly to ListView with all 10 scrollable cards
+            // Real AOSP AppWidgetHostView attaches RemoteCollectionItemsAdapter directly to ListView with all 11 scrollable cards
             assertNotNull("AppWidgetHostView must attach RemoteCollectionItemsAdapter to ListView", compactList.adapter)
-            assertEquals(10, compactList.adapter.count)
+            assertEquals(11, compactList.adapter.count)
             val renderedHeroFromAdapter = compactList.adapter.getView(0, null, compactList)
             assertEquals("$0.0521", renderedHeroFromAdapter.findViewById<TextView>(R.id.widget_ml_price).text.toString())
             assertEquals(View.GONE, renderedHeroFromAdapter.findViewById<View>(R.id.widget_hero_pair_label).visibility)
 
             val compactItems = MintlayerWidgetCardBuilder.buildCardItems(ctx, basicId, snap, false, compactProfile)
-            assertEquals(10, compactItems.size)
+            assertEquals(11, compactItems.size)
             assertEquals(
                 R.layout.widget_card_wallet_staking_compact,
                 compactItems.first { it.kind == WidgetCardKind.WALLET_STAKING }.layoutResId
+            )
+            assertEquals(
+                R.layout.widget_card_auto_fill_compact,
+                compactItems.first { it.kind == WidgetCardKind.AUTO_FILL_STRATEGY }.layoutResId
             )
             assertEquals(
                 R.layout.widget_card_pc_safety_compact,
@@ -339,7 +367,7 @@ class Wave2WidgetAndLockAuditTest {
             AppPrivacyAndLockStore.setAppLockEnabled(ctx, true)
             val poolOpsFactory = MintlayerWidgetRemoteViewsFactory(ctx, poolOpsId, fallbackIsPoolOpsLayout = false)
             poolOpsFactory.onCreate()
-            assertEquals(7, poolOpsFactory.count)
+            assertEquals(8, poolOpsFactory.count)
             assertEquals(MintlayerWidgetCardBuilder.TOTAL_VIEW_TYPE_COUNT, poolOpsFactory.viewTypeCount)
             assertTrue(poolOpsFactory.hasStableIds())
             val factoryFleetCard = poolOpsFactory.getViewAt(1).apply(ctx, parent)

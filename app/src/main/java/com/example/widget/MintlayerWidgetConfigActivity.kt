@@ -251,6 +251,7 @@ private fun WidgetConfigScreen(
         config.showWalletStaking,
         config.showNetworkPulse,
         config.showFleetYield,
+        config.showAutoFillStrategy,
         config.showHarvestQueue,
         config.showRpcIndexer,
         config.showPcSafety,
@@ -359,7 +360,7 @@ private fun WidgetConfigScreen(
                     )
                     PresetChipButton(
                         label = "All",
-                        selected = config.preset == WidgetPreset.CUSTOM && activeCount == 8,
+                        selected = config.preset == WidgetPreset.CUSTOM && activeCount == 9,
                         accent = accentViolet,
                         modifier = Modifier.weight(1f),
                         onClick = { config = MintlayerWidgetConfig.forPreset(WidgetPreset.CUSTOM) }
@@ -442,6 +443,14 @@ private fun WidgetConfigScreen(
                         checked = config.showFleetYield,
                         accent = accentEmerald,
                         onCheckedChange = { config = config.copy(showFleetYield = it).withDerivedPreset() }
+                    )
+                    HorizontalDivider(color = borderColor.copy(alpha = 0.6f), thickness = 0.6.dp)
+                    SectionToggleRow(
+                        title = "Auto-Fill & Redistribution",
+                        subtitle = "Target pool progress, harvested outflows, 10d lock & auto-filled ML",
+                        checked = config.showAutoFillStrategy,
+                        accent = accentViolet,
+                        onCheckedChange = { config = config.copy(showAutoFillStrategy = it).withDerivedPreset() }
                     )
                     HorizontalDivider(color = borderColor.copy(alpha = 0.6f), thickness = 0.6.dp)
                     SectionToggleRow(
@@ -745,6 +754,45 @@ private fun LiveWidgetMiniPreview(
             }
         }
 
+        if (config.showAutoFillStrategy) {
+            val outVal = if (maskSensitive) "••••" else "${MintlayerAioWidgetProvider.formatCompactMl(snapshot.autoFillHarvestedOutMl)} ML"
+            val lockVal = if (maskSensitive) "••••" else "${MintlayerAioWidgetProvider.formatCompactMl(snapshot.autoFillMaturingHarvestMl)} ML"
+            val inVal = if (maskSensitive) "••••" else "${MintlayerAioWidgetProvider.formatCompactMl(snapshot.autoFillTotalStakedMl)} ML"
+            val fillFrac = if (maskSensitive) {
+                0.04f
+            } else if (snapshot.autoFillActivePoolSaturationPct > 0.0 && snapshot.autoFillTargetSaturationPct > 0.0) {
+                (snapshot.autoFillActivePoolSaturationPct / snapshot.autoFillTargetSaturationPct).toFloat().coerceIn(0.04f, 1f)
+            } else {
+                0.87f
+            }
+            val pillLabel = when {
+                maskSensitive -> "PRIVATE"
+                snapshot.autoFillActivePoolLabel.isNotBlank() ->
+                    "${snapshot.autoFillActivePoolLabel.uppercase(Locale.US)} • ${com.example.ui.components.formatPoolOpsSaturationPct(snapshot.autoFillActivePoolSaturationPct)}"
+                else -> "AUTO-FILL • 100%"
+            }
+            MiniPreviewCard(accent = Color(0xFFC084FC)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("AUTO-FILL & FLOW", color = Color(0xFFDDD6FE), fontSize = 9.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text(pillLabel, color = Color(0xFFE9D5FF), fontFamily = FontFamily.Monospace, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                MiniGradientBar(fraction = fillFrac, colors = listOf(Color(0xFFA855F7), Color(0xFF38BDF8)))
+                Spacer(modifier = Modifier.height(5.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    MiniKpiCell("OUT", outVal, Color(0xFF34D399), Modifier.weight(1f))
+                    MiniKpiCell("10D LOCK", lockVal, Color(0xFFFBBF24), Modifier.weight(1f))
+                    MiniKpiCell("IN (FILL)", inVal, Color(0xFFD8B4FE), Modifier.weight(1f))
+                }
+            }
+        }
+
         if (config.showHarvestQueue) {
             val harv = if (maskSensitive) "••••" else "${MintlayerAioWidgetProvider.formatCompactMl(snapshot.totalAutoHarvestedMl)} ML"
             val queue = if (maskSensitive) "••" else "${snapshot.harvestEligibleCount}"
@@ -821,8 +869,8 @@ private fun LiveWidgetMiniPreview(
         }
 
         if (!config.showNodeSyncHealth && !config.showWalletStaking && !config.showNetworkPulse &&
-            !config.showFleetYield && !config.showHarvestQueue && !config.showRpcIndexer &&
-            !config.showPcSafety && !config.showFleetAlerts
+            !config.showFleetYield && !config.showAutoFillStrategy && !config.showHarvestQueue &&
+            !config.showRpcIndexer && !config.showPcSafety && !config.showFleetAlerts
         ) {
             Text(
                 text = "Toggle one or more sections below to build your custom layout",

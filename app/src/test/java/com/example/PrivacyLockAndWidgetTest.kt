@@ -86,6 +86,7 @@ class PrivacyLockAndWidgetTest {
         assertTrue(defaultBasic.showWalletStaking)
         assertTrue(defaultBasic.showNetworkPulse)
         assertFalse(defaultBasic.showFleetYield)
+        assertFalse(defaultBasic.showAutoFillStrategy)
         assertFalse(defaultBasic.showPcSafety)
 
         val defaultPoolOps = com.example.widget.MintlayerWidgetConfigStore.load(
@@ -96,6 +97,7 @@ class PrivacyLockAndWidgetTest {
         assertEquals(com.example.widget.WidgetPreset.POOLOPS, defaultPoolOps.preset)
         assertTrue(defaultPoolOps.showNodeSyncHealth)
         assertTrue(defaultPoolOps.showFleetYield)
+        assertTrue(defaultPoolOps.showAutoFillStrategy)
         assertTrue(defaultPoolOps.showHarvestQueue)
         assertTrue(defaultPoolOps.showRpcIndexer)
         assertTrue(defaultPoolOps.showPcSafety)
@@ -328,6 +330,20 @@ class PrivacyLockAndWidgetTest {
             harvestMaxPerTick = 5,
             lastHarvestAtMs = System.currentTimeMillis() - 600_000L,
             totalAutoHarvestedMl = 1_580.4,
+            rewardStrategyMode = "auto_fill_pools",
+            autoFillPhase = "filling_pool",
+            autoFillPoolSelection = "lowest_saturation",
+            autoFillTargetSaturationPct = 100.0,
+            autoFillActivePoolLabel = "Pool #05",
+            autoFillActivePoolSaturationPct = 88.5,
+            autoFillRemainingToTargetMl = 69_000.0,
+            autoFillTotalStakedMl = 12_400.0,
+            autoFillLastStakedAtMs = System.currentTimeMillis() - 900_000L,
+            autoFillHarvestedOutMl = 15_200.0,
+            autoFillLastHarvestOutAtMs = System.currentTimeMillis() - 300_000L,
+            autoFillMaturingHarvestMl = 1_950.0,
+            autoFillNextMaturingBlocks = 3_120L,
+            autoFillStagingSpendableMl = 850.0,
             walletRpcLastLatencyMs = 19L,
             walletRpcAvgLatencyMs = 24L,
             indexerFreshPools = 18,
@@ -378,7 +394,7 @@ class PrivacyLockAndWidgetTest {
         assertEquals(100, basicCards.getValue(com.example.widget.WidgetCardKind.NODE_SYNC_HEALTH).findViewById<android.widget.ProgressBar>(R.id.widget_sync_progress_bar).progress)
         assertTrue(basicCards.getValue(com.example.widget.WidgetCardKind.WALLET_STAKING).findViewById<android.widget.TextView>(R.id.widget_wallet_liquid_val).text.toString().contains("12.5K"))
 
-        // 2. PoolOps widget inflates scrollable ListView shell + all 7 PoolOps cards cleanly
+        // 2. PoolOps widget inflates scrollable ListView shell + all 8 PoolOps cards cleanly
         val poolOpsRv = com.example.widget.MintlayerAioWidgetProvider.buildRemoteViews(
             context = ctx,
             appWidgetId = poolOpsId,
@@ -389,14 +405,19 @@ class PrivacyLockAndWidgetTest {
         assertNotNull(poolOpsView.findViewById<android.widget.ListView>(R.id.widget_cards_list))
         assertEquals("POOLOPS", poolOpsView.findViewById<android.widget.TextView>(R.id.widget_preset_badge).text.toString())
         val poolOpsCards = inflateCardsByKind(poolOpsId, richSnap, isPoolOpsLayout = true)
-        assertEquals(7, poolOpsCards.size)
+        assertEquals(8, poolOpsCards.size)
         assertEquals("18", poolOpsCards.getValue(com.example.widget.WidgetCardKind.FLEET_YIELD).findViewById<android.widget.TextView>(R.id.widget_fleet_pools_val).text.toString())
+        val autoFillCard = poolOpsCards.getValue(com.example.widget.WidgetCardKind.AUTO_FILL_STRATEGY)
+        assertTrue(autoFillCard.findViewById<android.widget.TextView>(R.id.widget_autofill_target_pill).text.toString().contains("POOL #05"))
+        assertEquals("15.2K ML", autoFillCard.findViewById<android.widget.TextView>(R.id.widget_autofill_out_val).text.toString())
+        assertEquals("1,950 ML", autoFillCard.findViewById<android.widget.TextView>(R.id.widget_autofill_lock_val).text.toString())
+        assertEquals("12.4K ML", autoFillCard.findViewById<android.widget.TextView>(R.id.widget_autofill_in_val).text.toString())
         assertEquals("19ms", poolOpsCards.getValue(com.example.widget.WidgetCardKind.RPC_INDEXER).findViewById<android.widget.TextView>(R.id.widget_rpc_ms_val).text.toString())
         assertEquals("BALANCED", poolOpsCards.getValue(com.example.widget.WidgetCardKind.PC_SAFETY).findViewById<android.widget.TextView>(R.id.widget_safety_tier_pill).text.toString())
         assertEquals(54, poolOpsCards.getValue(com.example.widget.WidgetCardKind.PC_SAFETY).findViewById<android.widget.ProgressBar>(R.id.widget_ram_progress).progress)
         assertEquals("● All Systems Nominal", poolOpsCards.getValue(com.example.widget.WidgetCardKind.FLEET_ALERTS).findViewById<android.widget.TextView>(R.id.widget_alerts_line1).text.toString())
 
-        // 3. Critical alert + RAM brake + Hide Balances on ALL 8 sections (Custom preset -> 10 scrollable items)
+        // 3. Critical alert + RAM brake + Hide Balances on ALL 9 sections (Custom preset -> 11 scrollable items)
         AppPrivacyAndLockStore.setHideBalancesEnabled(ctx, true)
         com.example.widget.MintlayerWidgetConfigStore.save(
             ctx,
@@ -421,7 +442,13 @@ class PrivacyLockAndWidgetTest {
         val hiddenView = hiddenRv.apply(ctx, parent)
         assertEquals("CUSTOM", hiddenView.findViewById<android.widget.TextView>(R.id.widget_preset_badge).text.toString())
         val hiddenCards = inflateCardsByKind(customId, alertSnap, isPoolOpsLayout = false)
-        assertEquals(10, hiddenCards.size)
+        assertEquals(11, hiddenCards.size)
+        val maskedAutoFill = hiddenCards.getValue(com.example.widget.WidgetCardKind.AUTO_FILL_STRATEGY)
+        assertEquals("PRIVATE", maskedAutoFill.findViewById<android.widget.TextView>(R.id.widget_autofill_target_pill).text.toString())
+        assertEquals("••••", maskedAutoFill.findViewById<android.widget.TextView>(R.id.widget_autofill_out_val).text.toString())
+        assertEquals("••••", maskedAutoFill.findViewById<android.widget.TextView>(R.id.widget_autofill_lock_val).text.toString())
+        assertEquals("••••", maskedAutoFill.findViewById<android.widget.TextView>(R.id.widget_autofill_in_val).text.toString())
+        assertEquals(android.view.View.GONE, maskedAutoFill.findViewById<android.view.View>(R.id.widget_autofill_meta).visibility)
         val walletCard = hiddenCards.getValue(com.example.widget.WidgetCardKind.WALLET_STAKING)
         assertEquals("••••", walletCard.findViewById<android.widget.TextView>(R.id.widget_wallet_liquid_val).text.toString())
         assertEquals("••••", walletCard.findViewById<android.widget.TextView>(R.id.widget_wallet_staked_val).text.toString())

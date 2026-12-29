@@ -26,10 +26,13 @@ import com.example.poolops.PoolOpsHealthSnapshot
 import com.example.poolops.PoolOpsNetworkPulseTelemetry
 import com.example.poolops.PoolOpsNodeStatus
 import com.example.poolops.PoolOpsPoolSnapshot
+import com.example.poolops.PoolOpsRedistributionTransfer
+import com.example.poolops.PoolOpsRewardStrategyTelemetry
 import com.example.poolops.PoolOpsSseEvent
 import com.example.poolops.PoolOpsStakingTelemetry
 import com.example.poolops.PoolOpsSyncTelemetry
 import com.example.poolops.PoolOpsUnbondingDelegationSnapshot
+import com.example.ui.components.PoolOpsAutoFillRedistributionCard
 import com.example.ui.components.PoolOpsAutopilotHarvestStrip
 import com.example.ui.components.PoolOpsFleetLuckBanner
 import com.example.ui.components.PoolOpsLiveEventsSection
@@ -914,5 +917,195 @@ class PoolOpsMonitorAndWidgetUpgradesTest {
         composeTestRule.onNodeWithText("Saturation 100.01%", substring = true).performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("Total: 4 blk", substring = true).performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("Total: 2 blk", substring = true).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun upgrade12_autoFillRedistributionCard_poolRowFlow_andWidgetPersistenceAndMasking() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        AppPrivacyAndLockStore.setAppLockEnabled(ctx, false)
+        AppPrivacyAndLockStore.setHideBalancesEnabled(ctx, false)
+
+        val nowMs = 1_797_012_000_000L // 2026-12-11T18:00:00Z approx
+        val strategy = PoolOpsRewardStrategyTelemetry(
+            mode = "auto_fill_pools",
+            launchBehavior = "manual_hold",
+            autoFillPhase = "filling_pool",
+            autoFillPoolSelection = "lowest_saturation",
+            autoFillTargetSaturationPct = 100.0,
+            autoFillTargetCapMl = 599_990.0,
+            autoFillMinBatchMl = 500.0,
+            harvestThresholdMl = 100.0,
+            autoFillActivePoolId = "mpool1qpool05",
+            autoFillActivePoolLabel = "Pool #05",
+            autoFillActivePoolSaturationPct = 88.4,
+            autoFillRemainingToTargetMl = 69_600.0,
+            autoFillTotalFleetRemainingMl = 69_600.0,
+            autoFillTotalStakedMl = 12_400.0,
+            autoFillLastStakedAt = "2026-12-11T17:20:00.000Z",
+            nextPoolNumber = 12,
+            nextPoolReserveMl = 4_200.0,
+            nextPoolRequiredMl = 40_025.0,
+            nextPoolProgressPct = 10.5,
+            stagingSpendableMl = 850.0,
+            flowHarvestedOutMl = 15_200.0,
+            flowHarvestedOutCount = 14,
+            flowLastHarvestOutAt = "2026-12-11T17:55:00.000Z",
+            flowMaturingHarvestMl = 1_950.0,
+            flowMaturingHarvestCount = 2,
+            flowNextMaturingBlocks = 3_120L,
+            flowAutoFilledInMl = 12_400.0,
+            flowAutoFilledInCount = 9,
+            flowRecentTransfers = listOf(
+                PoolOpsRedistributionTransfer(
+                    id = "af-in-1",
+                    direction = "auto_fill_in",
+                    timestamp = "2026-12-11T17:20:00.000Z",
+                    poolLabel = "Pool #05",
+                    amountMl = 1_500.0,
+                    txHash = "aa11"
+                ),
+                PoolOpsRedistributionTransfer(
+                    id = "af-out-1",
+                    direction = "harvest_out",
+                    timestamp = "2026-12-11T16:10:00.000Z",
+                    poolLabel = "Pool #02",
+                    amountMl = 620.5,
+                    txHash = "bb22"
+                )
+            )
+        )
+        val highThresholdIdle = strategy.copy(
+            harvestThresholdMl = 560_000.0,
+            autoFillActivePoolLabel = "Pool #09",
+            autoFillActivePoolSaturationPct = 71.0,
+            autoFillPoolSelection = "selected_pool",
+            flowHarvestedOutCount = 0,
+            flowHarvestedOutMl = 0.0,
+            flowMaturingHarvestMl = 0.0,
+            flowAutoFilledInMl = 0.0,
+            stagingSpendableMl = 0.0,
+            flowRecentTransfers = emptyList()
+        )
+        val targetPool = PoolOpsPoolSnapshot(
+            poolId = "mpool1qpool05",
+            poolName = "Pool #05",
+            role = "OPERATED",
+            totalStakedMl = 530_400.0,
+            saturationPercent = 88.4,
+            isAutoFillTarget = true,
+            autoFilledInMl = 12_400.0
+        )
+        val sourcePool = PoolOpsPoolSnapshot(
+            poolId = "mpool1qpool02",
+            poolName = "Pool #02",
+            role = "OPERATED",
+            totalStakedMl = 600_120.0,
+            saturationPercent = 100.02,
+            isAutoFillTarget = false,
+            harvestedOutMl = 4_800.0,
+            maturingOutMl = 950.0
+        )
+
+        val hideState = androidx.compose.runtime.mutableStateOf(false)
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    PoolOpsAutoFillRedistributionCard(
+                        strategy = strategy,
+                        hideBalances = hideState.value,
+                        nowMs = nowMs
+                    )
+                    PoolOpsAutoFillRedistributionCard(
+                        strategy = highThresholdIdle,
+                        hideBalances = hideState.value,
+                        nowMs = nowMs
+                    )
+                    PoolOpsPoolRowCard(pool = targetPool, hideBalances = hideState.value)
+                    PoolOpsPoolRowCard(pool = sourcePool, hideBalances = hideState.value)
+                }
+            }
+        }
+
+        // Visible mode: progress, 4 flow tiles, high-threshold note, TARGET badge, and per-pool Flow line
+        composeTestRule.onNodeWithText("Filling Pool #05 (Lowest Sat.) • 88.4% → 100%", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("15,200 ML").assertIsDisplayed()
+        composeTestRule.onNodeWithText("1,950 ML").assertIsDisplayed()
+        composeTestRule.onNodeWithText("12,400 ML").assertIsDisplayed()
+        composeTestRule.onNodeWithText("560,000 ML", substring = true).performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("TARGET").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Flow: Auto-Fill +12,400 ML", substring = true).performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Flow: Out -4,800 ML • 10d Lock 950 ML", substring = true).performScrollTo().assertIsDisplayed()
+
+        // Expand recent transfers drawer
+        composeTestRule.onNodeWithTag("poolops_autofill_transfers_toggle").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("poolops_autofill_transfers_list").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("+1,500.00 ML").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("-620.50 ML").performScrollTo().assertIsDisplayed()
+
+        // Hide balances mode masks all ML amounts, pool names in transfers, and hides high-threshold note
+        hideState.value = true
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Filling Target (Lowest Sat.)", substring = true).performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("15,200 ML", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("+1,500.00 ML", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("560,000 ML", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("Flow: Auto-Fill ••••", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("Flow: In ••••", substring = true).performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Flow: Out •••• • Lock ••••", substring = true).performScrollTo().assertIsDisplayed()
+
+        // Widget mergePoolOpsHealth + store round-trip + clearPoolOpsFields + deep-link route
+        val health = PoolOpsHealthSnapshot(
+            timestampMs = nowMs,
+            nodeId = "home-node",
+            status = PoolOpsNodeStatus.HEALTHY,
+            sync = PoolOpsSyncTelemetry(isSynced = true, bestBlockHeight = 792_180L, peerCount = 24),
+            staking = PoolOpsStakingTelemetry(stakingEnabled = true, activePoolsOperated = 11),
+            telemetry = PoolOpsCompanionTelemetry(
+                nodeDaemonReachable = true,
+                walletDaemonReachable = true,
+                rewardStrategy = strategy
+            )
+        )
+        val merged = MintlayerAioWidgetProvider.mergePoolOpsHealth(MintlayerWidgetSnapshot(), "Home Node", health)
+        MintlayerAioWidgetStore.save(ctx, merged)
+        val restored = MintlayerAioWidgetStore.load(ctx)
+        assertEquals("auto_fill_pools", restored.rewardStrategyMode)
+        assertEquals("filling_pool", restored.autoFillPhase)
+        assertEquals("Pool #05", restored.autoFillActivePoolLabel)
+        assertEquals(88.4, restored.autoFillActivePoolSaturationPct, 0.01)
+        assertEquals(69_600.0, restored.autoFillRemainingToTargetMl, 0.01)
+        assertEquals(12_400.0, restored.autoFillTotalStakedMl, 0.01)
+        assertEquals(15_200.0, restored.autoFillHarvestedOutMl, 0.01)
+        assertEquals(1_950.0, restored.autoFillMaturingHarvestMl, 0.01)
+        assertEquals(3_120L, restored.autoFillNextMaturingBlocks)
+        assertEquals(850.0, restored.autoFillStagingSpendableMl, 0.01)
+        assertTrue(restored.autoFillLastStakedAtMs > 0L)
+        assertTrue(restored.autoFillLastHarvestOutAtMs > 0L)
+
+        // Deep-link fill-in intent routes AUTO_FILL_STRATEGY card to Pool Operator Hub (2, 1)
+        val afIntent = MintlayerWidgetCardBuilder.buildCardFillInIntent(WidgetCardKind.AUTO_FILL_STRATEGY, isPaired = true)
+        assertEquals(2 to 1, MainActivity.resolveWidgetNavigationTarget(afIntent))
+
+        // Audit regression: 99.99% optimal saturation on widget MUST NOT falsely round to 100.0%
+        val nearCapSnap = restored.copy(autoFillActivePoolSaturationPct = 99.99)
+        val nearCapCard = MintlayerWidgetCardBuilder.buildCardItems(
+            context = ctx,
+            appWidgetId = 109,
+            snap = nearCapSnap,
+            isPoolOpsLayout = true,
+            sizeProfile = WidgetSizeProfile.DEFAULT
+        ).first { it.kind == WidgetCardKind.AUTO_FILL_STRATEGY }
+            .remoteViews.apply(ctx, FrameLayout(ctx))
+        val nearCapPill = nearCapCard.findViewById<TextView>(R.id.widget_autofill_target_pill).text.toString()
+        assertTrue("Expected 99.99% in widget pill, got: $nearCapPill", nearCapPill.contains("99.99%"))
+
+        // clearPoolOpsFields wipes Auto-Fill snapshot fields cleanly
+        val cleared = MintlayerAioWidgetProvider.clearPoolOpsFields(restored)
+        assertEquals("", cleared.rewardStrategyMode)
+        assertEquals("", cleared.autoFillActivePoolLabel)
+        assertEquals(0.0, cleared.autoFillTotalStakedMl, 0.001)
+        assertEquals(0.0, cleared.autoFillHarvestedOutMl, 0.001)
+        assertEquals(0L, cleared.autoFillLastStakedAtMs)
     }
 }

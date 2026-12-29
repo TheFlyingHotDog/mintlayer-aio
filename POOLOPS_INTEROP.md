@@ -156,6 +156,48 @@ Polled every 15–30s (and surfaced in the mobile API Heartbeat Dashboard, Pool 
       "total_auto_harvested_ml": 4120.5,
       "next_autopilot_sync_in_sec": 45
     },
+    "reward_strategy": {
+      "mode": "auto_fill_pools",
+      "launch_behavior": "manual_hold",
+      "auto_fill_phase": "filling_pool",
+      "auto_fill_pool_selection": "lowest_saturation",
+      "auto_fill_target_saturation_pct": 100.0,
+      "auto_fill_target_cap_ml": 599990.0,
+      "auto_fill_active_pool_id": "mpool1q...",
+      "auto_fill_active_pool_label": "Pool #05",
+      "auto_fill_active_pool_saturation_pct": 88.4,
+      "auto_fill_remaining_to_target_ml": 69600.0,
+      "auto_fill_total_fleet_remaining_ml": 69600.0,
+      "auto_fill_min_batch_ml": 500.0,
+      "harvest_threshold_ml": 100.0,
+      "auto_fill_total_staked_ml": 12400.0,
+      "auto_fill_last_staked_at": "2026-12-11T17:20:00.000Z",
+      "auto_fill_status_summary": "Filling Pool #05 (88.4% -> 100%)",
+      "next_pool_number": 12,
+      "next_pool_reserve_ml": 4200.0,
+      "next_pool_required_ml": 40025.0,
+      "next_pool_progress_pct": 10.5,
+      "ready_to_launch_pool": false,
+      "staging_spendable_ml": 850.25,
+      "flow_harvested_out_ml": 15200.0,
+      "flow_harvested_out_count": 14,
+      "flow_last_harvest_out_at": "2026-12-11T17:55:00.000Z",
+      "flow_maturing_harvest_ml": 1950.0,
+      "flow_maturing_harvest_count": 2,
+      "flow_next_maturing_blocks": 3120,
+      "flow_auto_filled_in_ml": 12400.0,
+      "flow_auto_filled_in_count": 9,
+      "flow_recent_transfers": [
+        {
+          "id": "af-1",
+          "direction": "auto_fill_in",
+          "timestamp": "2026-12-11T17:20:00.000Z",
+          "pool_label": "Pool #05",
+          "amount_ml": 1500.0,
+          "tx_hash": "a9f1..."
+        }
+      ]
+    },
     "rpc_indexer": {
       "wallet_rpc_last_latency_ms": 12,
       "wallet_rpc_avg_latency_ms": 15,
@@ -245,7 +287,14 @@ Returns live snapshots of pools operated or tracked in `ML-PoolOps`. Effective A
       "unbonding_total_blocks": 7200,
       "unbonding_unlock_height": null,
       "unbonding_eta_seconds": 0,
-      "health_flags": []
+      "health_flags": [],
+      "is_auto_fill_target": true,
+      "harvested_out_ml": 0.0,
+      "last_harvest_out_at": "",
+      "maturing_out_ml": 0.0,
+      "auto_filled_in_ml": 12400.0,
+      "last_auto_fill_in_at": "2026-12-11T17:20:00.000Z",
+      "net_auto_fill_flow_ml": 12400.0
     }
   ],
   "observed_avg_block_time_sec": 120,
@@ -362,7 +411,8 @@ mintlayeraio://sign-cold-decommission?v=1&pool_id=mpool1q...&output_address=mtc1
 | `ML-PoolOps` JSON Field | Mintlayer AIO Kotlin Type & Field | File |
 | :--- | :--- | :--- |
 | `telemetry.core_upgrade.*` (`installed_version`, `node_daemon_version`, `wallet_daemon_version`, `target_version`, `recommended_version`, `activation_block_height`, `is_core_v150_compatible`, `supported_core_range`, `compatibility_status`, `requires_poolops_update`, `daemon_version_skew*`, `status`, `headline`, `detail`, `warning`) | `PoolOpsCoreUpgradeReadiness` | `app/src/main/java/com/example/poolops/PoolOpsModels.kt` |
-| `pool_id`, `pool_name`, `operator_address`, `decommission_destination`, `vrf_public_key`, `total_staked_ml`, `operator_pledge_ml`, `delegated_balance_ml`, `margin_percent`, `cost_per_block_ml`, `effective_apy_percent`, `saturation_percent`, `delegator_count`, `is_decommissioned`, `status_label` | `PoolOpsPoolSnapshot` / `StakingPoolLeaderboardEntry` | `app/src/main/java/com/example/poolops/PoolOpsModels.kt`, `app/src/main/java/com/example/data/model/Models.kt` |
+| `telemetry.reward_strategy.*` (`mode`, `auto_fill_phase`, `auto_fill_pool_selection`, `auto_fill_target_saturation_pct`, `auto_fill_active_pool_*`, `auto_fill_total_staked_ml`, `staging_spendable_ml`, `flow_harvested_out_*`, `flow_maturing_harvest_*`, `flow_auto_filled_in_*`, `flow_recent_transfers[]`) | `PoolOpsRewardStrategyTelemetry` / `PoolOpsRedistributionTransfer` | `app/src/main/java/com/example/poolops/PoolOpsModels.kt`, `app/src/main/java/com/example/ui/components/PoolOpsMonitorSection.kt`, `app/src/main/java/com/example/widget/MintlayerWidgetCardBuilder.kt` |
+| `pool_id`, `pool_name`, `operator_address`, `decommission_destination`, `vrf_public_key`, `total_staked_ml`, `operator_pledge_ml`, `delegated_balance_ml`, `margin_percent`, `cost_per_block_ml`, `effective_apy_percent`, `saturation_percent`, `delegator_count`, `is_decommissioned`, `status_label`, `is_auto_fill_target`, `harvested_out_ml`, `maturing_out_ml`, `auto_filled_in_ml`, `net_auto_fill_flow_ml` | `PoolOpsPoolSnapshot` / `StakingPoolLeaderboardEntry` | `app/src/main/java/com/example/poolops/PoolOpsModels.kt`, `app/src/main/java/com/example/data/model/Models.kt` |
 | `entries[].identifier`, `nickname`, `category`, `notes`, `alerts_enabled`, `min_alert_amount_ml` | `TrackedWalletEntity` (`address`, `nickname`, `category`, `notes`, `alertOnWithdrawal`, `alertOnTrade`, `minAlertAmount`) | `app/src/main/java/com/example/data/local/TrackedWalletEntity.kt` |
 | `events/stream` alert frames | `PoolOpsStreamEvent` → `SurveillanceAlert` (`transactionType = STAKING_OR_DELEGATION`, `network = MAINNET`) | `app/src/main/java/com/example/poolops/PoolOpsModels.kt`, `app/src/main/java/com/example/data/model/Models.kt` |
 | Watchdog thresholds (`0.25%` margin, `1.0 ML` cost/block, `25,000 ML` surge) | `MintlayerRepository.evaluateStakingPoolWatchdog(...)` | `app/src/main/java/com/example/data/repository/MintlayerRepository.kt` |

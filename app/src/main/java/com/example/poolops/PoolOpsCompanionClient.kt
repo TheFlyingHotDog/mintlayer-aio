@@ -585,6 +585,7 @@ class PoolOpsCompanionClient(
                 val pulseObj = t.optJSONObject("network_pulse")
                 val yieldObj = t.optJSONObject("fleet_yield")
                 val harvObj = t.optJSONObject("harvest_queue")
+                val stratObj = t.optJSONObject("reward_strategy")
                 val rpcObj = t.optJSONObject("rpc_indexer")
                 val safetyObj = t.optJSONObject("pc_safety")
                 val anomaliesArr = t.optJSONArray("anomalies")
@@ -658,6 +659,62 @@ class PoolOpsCompanionClient(
                         totalAutoHarvestedMl = harvObj.optFiniteDouble("total_auto_harvested_ml", 0.0),
                         nextAutopilotSyncInSec = harvObj.optNullableInt("next_autopilot_sync_in_sec")
                     ),
+                    rewardStrategy = stratObj?.let { s ->
+                        val txArr = s.optJSONArray("flow_recent_transfers")
+                        val recentTransfers = buildList {
+                            if (txArr != null) {
+                                val limit = minOf(txArr.length(), 10)
+                                for (i in 0 until limit) {
+                                    val tx = txArr.optJSONObject(i) ?: continue
+                                    val amt = tx.optFiniteDouble("amount_ml", 0.0)
+                                    if (amt <= 0.0) continue
+                                    add(
+                                        PoolOpsRedistributionTransfer(
+                                            id = tx.optCleanString("id", "af_tx_$i"),
+                                            timestamp = tx.optCleanString("timestamp"),
+                                            direction = tx.optCleanString("direction", "auto_fill_in"),
+                                            poolLabel = tx.optCleanString("pool_label"),
+                                            amountMl = amt,
+                                            txHash = tx.optCleanString("tx_hash")
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                        PoolOpsRewardStrategyTelemetry(
+                            mode = s.optCleanString("mode", "sweep_to_wallet"),
+                            launchBehavior = s.optCleanString("launch_behavior", "manual_hold"),
+                            autoFillPhase = s.optCleanString("auto_fill_phase", "accumulating_next_pool"),
+                            autoFillPoolSelection = s.optCleanString("auto_fill_pool_selection", "lowest_saturation"),
+                            autoFillTargetSaturationPct = s.optFiniteDouble("auto_fill_target_saturation_pct", 100.0),
+                            autoFillTargetCapMl = s.optFiniteDouble("auto_fill_target_cap_ml", 0.0),
+                            autoFillActivePoolId = s.optCleanString("auto_fill_active_pool_id"),
+                            autoFillActivePoolLabel = s.optCleanString("auto_fill_active_pool_label"),
+                            autoFillActivePoolSaturationPct = s.optNullableDouble("auto_fill_active_pool_saturation_pct"),
+                            autoFillRemainingToTargetMl = s.optFiniteDouble("auto_fill_remaining_to_target_ml", 0.0),
+                            autoFillTotalFleetRemainingMl = s.optFiniteDouble("auto_fill_total_fleet_remaining_ml", 0.0),
+                            autoFillMinBatchMl = s.optFiniteDouble("auto_fill_min_batch_ml", 100.0),
+                            harvestThresholdMl = s.optFiniteDouble("harvest_threshold_ml", 0.0),
+                            autoFillTotalStakedMl = s.optFiniteDouble("auto_fill_total_staked_ml", 0.0),
+                            autoFillLastStakedAt = s.optCleanString("auto_fill_last_staked_at"),
+                            autoFillStatusSummary = s.optCleanString("auto_fill_status_summary"),
+                            nextPoolNumber = s.optInt("next_pool_number", 1).coerceAtLeast(1),
+                            nextPoolReserveMl = s.optFiniteDouble("next_pool_reserve_ml", 0.0),
+                            nextPoolRequiredMl = s.optFiniteDouble("next_pool_required_ml", 40_025.0),
+                            nextPoolProgressPct = s.optFiniteDouble("next_pool_progress_pct", 0.0),
+                            readyToLaunchPool = s.optBoolean("ready_to_launch_pool", false),
+                            stagingSpendableMl = s.optFiniteDouble("staging_spendable_ml", t.optFiniteDouble("wallet_liquid_ml", 0.0)),
+                            flowHarvestedOutMl = s.optFiniteDouble("flow_harvested_out_ml", 0.0),
+                            flowHarvestedOutCount = s.optInt("flow_harvested_out_count", 0).coerceAtLeast(0),
+                            flowLastHarvestOutAt = s.optCleanString("flow_last_harvest_out_at"),
+                            flowMaturingHarvestMl = s.optFiniteDouble("flow_maturing_harvest_ml", 0.0),
+                            flowMaturingHarvestCount = s.optInt("flow_maturing_harvest_count", 0).coerceAtLeast(0),
+                            flowNextMaturingBlocks = s.optNullableLong("flow_next_maturing_blocks")?.takeIf { it >= 0L },
+                            flowAutoFilledInMl = s.optFiniteDouble("flow_auto_filled_in_ml", s.optFiniteDouble("auto_fill_total_staked_ml", 0.0)),
+                            flowAutoFilledInCount = s.optInt("flow_auto_filled_in_count", 0).coerceAtLeast(0),
+                            flowRecentTransfers = recentTransfers
+                        )
+                    },
                     rpcIndexer = PoolOpsRpcIndexerTelemetry(
                         walletRpcLastLatencyMs = rpcObj.optNullableLong("wallet_rpc_last_latency_ms"),
                         walletRpcAvgLatencyMs = rpcObj.optNullableLong("wallet_rpc_avg_latency_ms"),
@@ -929,7 +986,14 @@ class PoolOpsCompanionClient(
                                 unbondingBlocksRemaining = unbondRem,
                                 unbondingTotalBlocks = unbondTotal,
                                 unbondingUnlockHeight = unbondUnlock,
-                                unbondingEtaSeconds = unbondEta
+                                unbondingEtaSeconds = unbondEta,
+                                isAutoFillTarget = o.optBoolean("is_auto_fill_target", false),
+                                harvestedOutMl = o.optDouble("harvested_out_ml", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+                                lastHarvestOutAt = o.optCleanString("last_harvest_out_at"),
+                                maturingOutMl = o.optDouble("maturing_out_ml", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+                                autoFilledInMl = o.optDouble("auto_filled_in_ml", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+                                lastAutoFillInAt = o.optCleanString("last_auto_fill_in_at"),
+                                netAutoFillFlowMl = o.optDouble("net_auto_fill_flow_ml", 0.0).takeIf { it.isFinite() } ?: 0.0
                             )
                         )
                     }

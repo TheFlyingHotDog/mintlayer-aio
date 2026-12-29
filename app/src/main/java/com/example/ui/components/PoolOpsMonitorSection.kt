@@ -98,6 +98,7 @@ import com.example.poolops.PoolOpsHealthSnapshot
 import com.example.poolops.PoolOpsLanDiscovery
 import com.example.poolops.PoolOpsNodeStatus
 import com.example.poolops.PoolOpsPairingConfig
+import com.example.poolops.PoolOpsRewardStrategyTelemetry
 import com.example.poolops.PoolOpsStakingTelemetry
 import com.example.poolops.PoolOpsPairingUriParser
 import com.example.poolops.PoolOpsPoolSnapshot
@@ -423,12 +424,16 @@ fun PoolOpsMonitorHost(
                         .joinToString(",") { "${it.id}=${it.blocksRemaining}:${it.pendingMempool}" }
                     "$poolPart|$delgPart"
                 }
+                val hasRewardFlowTimestamps = h?.telemetry?.rewardStrategy?.let {
+                    it.flowLastHarvestOutAt.isNotBlank() || it.autoFillLastStakedAt.isNotBlank()
+                } == true
                 val liveNowMs = rememberLiveTickerNowMs(
                     intervalMs = if (hasAutopilotCountdown) 15_000L else 30_000L,
                     enabled = telemetryAnomalies.isNotEmpty() ||
                         events.isNotEmpty() ||
                         hasUnbondingCountdown ||
                         hasAutopilotCountdown ||
+                        hasRewardFlowTimestamps ||
                         (h?.staking?.lastBlockProducedAtMs ?: 0L) > 0L
                 )
                 val unbondingAnchorMs = remember(unbondingAnchorKey) { liveNowMs }
@@ -457,6 +462,16 @@ fun PoolOpsMonitorHost(
                     PoolOpsAutopilotHarvestStrip(
                         harvestQueue = harvestQueue,
                         healthTimestampMs = h.timestampMs,
+                        hideBalances = hideBalances,
+                        nowMs = liveNowMs
+                    )
+                }
+
+                // Live Auto-Fill & Reward Redistribution Flow Card
+                val rewardStrategy = h?.telemetry?.rewardStrategy
+                if (h != null && h.status != PoolOpsNodeStatus.OFFLINE && rewardStrategy != null) {
+                    PoolOpsAutoFillRedistributionCard(
+                        strategy = rewardStrategy,
                         hideBalances = hideBalances,
                         nowMs = liveNowMs
                     )
@@ -2300,6 +2315,384 @@ internal fun PoolOpsAutopilotHarvestStrip(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PoolOpsAutoFillRedistributionCard(
+    strategy: PoolOpsRewardStrategyTelemetry,
+    hideBalances: Boolean = false,
+    nowMs: Long = System.currentTimeMillis(),
+    modifier: Modifier = Modifier
+) {
+    var transfersExpanded by rememberSaveable { mutableStateOf(false) }
+    val mode = strategy.mode.trim().lowercase(Locale.US)
+    val phase = strategy.autoFillPhase.trim().lowercase(Locale.US)
+    val accent = when (mode) {
+        "auto_fill_pools" -> PurpleAccent
+        "hold_and_accumulate" -> MintlayerGreen
+        else -> NeonCyan
+    }
+    val modeLabel = when (mode) {
+        "auto_fill_pools" -> "AUTO-FILL POOLS"
+        "hold_and_accumulate" -> "COMPOUND & GROW"
+        else -> "SWEEP TO WALLET"
+    }
+    val selectionLabel = if (strategy.autoFillPoolSelection.equals("selected_pool", ignoreCase = true)) {
+        "Selected Pool"
+    } else {
+        "Lowest Sat."
+    }
+    val targetCapPct = strategy.autoFillTargetSaturationPct.takeIf { it.isFinite() && it > 0.0 } ?: 100.0
+    val curSatPct = strategy.autoFillActivePoolSaturationPct?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+
+    fun fmtMl(v: Double): String {
+        val safe = v.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        return if (hideBalances) "•••• ML" else "${String.format(Locale.US, "%,.0f", safe)} ML"
+    }
+
+    fun fmtIsoShort(iso: String): String {
+        val t = iso.trim()
+        if (t.length < 16) return ""
+        val parsedMs = runCatching {
+            java.time.Instant.parse(t).toEpochMilli()
+        }.getOrElse {
+            runCatching {
+                val pattern = if (t.length >= 19) "yyyy-MM-dd'T'HH:mm:ss" else "yyyy-MM-dd'T'HH:mm"
+                val slice = t.take(if (t.length >= 19) 19 else 16)
+                SimpleDateFormat(pattern, Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }.parse(slice)?.time ?: 0L
+            }.getOrDefault(0L)
+        }
+        val utcShort = if (parsedMs > 0L) {
+            SimpleDateFormat("MM-dd HH:mm'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }.format(Date(parsedMs))
+        } else {
+            "${t.substring(5, 10)} ${t.substring(11, 16)}Z"
+        }
+        return if (parsedMs > 0L && nowMs > 0L) {
+            "$utcShort (${formatTimeAgo(parsedMs, nowMs)})"
+        } else {
+            utcShort
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AppThemeSubCardCornerRadius))
+            .appTheme3dSunkenWell(
+                containerColor = SurfaceRecessed,
+                accentColor = accent,
+                cornerRadius = AppThemeSubCardCornerRadius
+            )
+            .padding(horizontal = 11.dp, vertical = 9.dp)
+            .testTag("poolops_autofill_redistribution_card"),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Mintlayer3dIcon(
+                    kind = Mintlayer3dIconKind.POOLOPS_FLEET_YIELD,
+                    size = 16.dp,
+                    accentColor = accent
+                )
+                Text(
+                    text = "AUTO-FILL & FLOW",
+                    color = accent,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 11.sp
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(accent.copy(alpha = 0.16f))
+                    .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 6.dp, vertical = 1.dp)
+            ) {
+                Text(
+                    text = "$modeLabel • ${targetCapPct.roundToInt()}%",
+                    color = accent,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.sp
+                )
+            }
+        }
+
+        // Target Pool / Next-Pool Progress Bar
+        if (mode == "auto_fill_pools" && phase == "filling_pool" && strategy.autoFillActivePoolLabel.isNotBlank()) {
+            val fillFraction = (curSatPct / targetCapPct).toFloat().coerceIn(0.02f, 1f)
+            val targetTitle = if (hideBalances) {
+                "Filling Target ($selectionLabel) • ${formatPoolOpsSaturationPct(curSatPct)} / ${targetCapPct.roundToInt()}%"
+            } else {
+                "Filling ${strategy.autoFillActivePoolLabel} ($selectionLabel) • ${formatPoolOpsSaturationPct(curSatPct)} → ${targetCapPct.roundToInt()}%"
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = targetTitle,
+                    color = TextPrimary,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.5.sp,
+                    softWrap = true
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(ObsidianBackground)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(if (hideBalances) 0.04f else fillFraction)
+                            .fillMaxHeight()
+                            .background(PurpleAccent)
+                    )
+                }
+                if (!hideBalances) {
+                    Text(
+                        text = "Remaining ~${String.format(Locale.US, "%,.0f", strategy.autoFillRemainingToTargetMl)} ML • Min batch ${String.format(Locale.US, "%,.0f", strategy.autoFillMinBatchMl)} ML",
+                        color = TextMuted,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 10.sp,
+                        softWrap = true
+                    )
+                }
+            }
+        } else if (mode == "auto_fill_pools" && phase == "saturated_at_cap") {
+            val capHeadline = if (hideBalances) {
+                "Fleet Saturated at ${targetCapPct.roundToInt()}% Cap"
+            } else if (strategy.nextPoolRequiredMl > 0.0) {
+                "Fleet at ${targetCapPct.roundToInt()}% Cap • Next #${strategy.nextPoolNumber}: ${String.format(Locale.US, "%,.0f", strategy.nextPoolReserveMl)} / ${String.format(Locale.US, "%,.0f", strategy.nextPoolRequiredMl)} ML"
+            } else {
+                "All Active Pools at ${targetCapPct.roundToInt()}% Saturation Cap"
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = capHeadline,
+                    color = MintlayerGreen,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.5.sp,
+                    softWrap = true
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(ObsidianBackground)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(if (hideBalances) 0.04f else 1f)
+                            .fillMaxHeight()
+                            .background(MintlayerGreen)
+                    )
+                }
+            }
+        } else if (mode == "auto_fill_pools" || mode == "hold_and_accumulate") {
+            val nextFrac = (strategy.nextPoolProgressPct / 100.0).toFloat().coerceIn(0.02f, 1f)
+            val nextLine = if (hideBalances) {
+                "Next Pool Reserve • ••••"
+            } else {
+                "Next Pool #${strategy.nextPoolNumber}: ${String.format(Locale.US, "%,.0f", strategy.nextPoolReserveMl)} / ${String.format(Locale.US, "%,.0f", strategy.nextPoolRequiredMl)} ML (${String.format(Locale.US, "%.1f%%", strategy.nextPoolProgressPct)})"
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = nextLine,
+                    color = TextPrimary,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.5.sp,
+                    softWrap = true
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(ObsidianBackground)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(if (hideBalances) 0.04f else nextFrac)
+                            .fillMaxHeight()
+                            .background(MintlayerGreen)
+                    )
+                }
+            }
+        }
+
+        // 2x2 Outflows -> 10d Lock -> Staging -> Inflows Grid
+        val outSub = when {
+            hideBalances -> "Source pools"
+            strategy.flowLastHarvestOutAt.isNotBlank() ->
+                "${strategy.flowHarvestedOutCount}x • ${fmtIsoShort(strategy.flowLastHarvestOutAt)}"
+            else -> "${strategy.flowHarvestedOutCount} harvests"
+        }
+        val lockSub = when {
+            hideBalances -> "In transit"
+            strategy.flowNextMaturingBlocks != null ->
+                "${strategy.flowMaturingHarvestCount} lock • ${String.format(Locale.US, "%,d", strategy.flowNextMaturingBlocks)} blks"
+            else -> "No locks"
+        }
+        val stgSub = if (hideBalances) "Account 0" else "Min ${String.format(Locale.US, "%,.0f", strategy.autoFillMinBatchMl)} ML"
+        val inSub = when {
+            hideBalances -> "Target pools"
+            strategy.autoFillLastStakedAt.isNotBlank() ->
+                "${strategy.flowAutoFilledInCount}x • ${fmtIsoShort(strategy.autoFillLastStakedAt)}"
+            else -> "${strategy.flowAutoFilledInCount} stakes"
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            PoolOpsMetricTile(
+                label = "OUT (HARVESTED)",
+                value = fmtMl(strategy.flowHarvestedOutMl),
+                subtext = outSub,
+                accent = MintlayerGreen,
+                modifier = Modifier.weight(1f)
+            )
+            PoolOpsMetricTile(
+                label = "10D LOCK",
+                value = fmtMl(strategy.flowMaturingHarvestMl),
+                subtext = lockSub,
+                accent = WhaleGold,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            PoolOpsMetricTile(
+                label = "STAGING READY",
+                value = fmtMl(strategy.stagingSpendableMl),
+                subtext = stgSub,
+                accent = NeonCyan,
+                modifier = Modifier.weight(1f)
+            )
+            PoolOpsMetricTile(
+                label = "AUTO-FILLED IN",
+                value = fmtMl(strategy.flowAutoFilledInMl),
+                subtext = inSub,
+                accent = PurpleAccent,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        if (!hideBalances && mode == "auto_fill_pools" && strategy.harvestThresholdMl > 10_000.0 && strategy.flowHarvestedOutCount == 0) {
+            Text(
+                text = "Note: Min Harvest Threshold is ${String.format(Locale.US, "%,.0f", strategy.harvestThresholdMl)} ML — lower it in ML-PoolOps Desktop to circulate rewards sooner.",
+                color = WhaleGold,
+                fontFamily = RobotoMonoFontFamily,
+                fontSize = 10.sp,
+                softWrap = true
+            )
+        }
+
+        // Collapsible Recent Redistribution Transfers
+        if (strategy.flowRecentTransfers.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(ObsidianBackground.copy(alpha = 0.7f))
+                    .clickable { transfersExpanded = !transfersExpanded }
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .testTag("poolops_autofill_transfers_toggle"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "RECENT REDISTRIBUTION TRANSFERS (${strategy.flowRecentTransfers.size})",
+                    color = TextSecondary,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.sp
+                )
+                Icon(
+                    imageVector = if (transfersExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (transfersExpanded) "Collapse transfers" else "Expand transfers",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            if (transfersExpanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("poolops_autofill_transfers_list"),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    strategy.flowRecentTransfers.take(8).forEach { tx ->
+                        val isIn = tx.direction.equals("auto_fill_in", ignoreCase = true)
+                        val dirAccent = if (isIn) PurpleAccent else MintlayerGreen
+                        val amtText = if (hideBalances) {
+                            "•••• ML"
+                        } else {
+                            val safeAmt = tx.amountMl.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+                            "${if (isIn) "+" else "-"}${String.format(Locale.US, "%,.2f", safeAmt)} ML"
+                        }
+                        val poolTxt = if (hideBalances) "Pool ••" else tx.poolLabel.ifBlank { "Pool" }
+                        val timeSuffix = if (hideBalances) {
+                            ""
+                        } else {
+                            fmtIsoShort(tx.timestamp).takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(ObsidianBackground)
+                                .border(1.dp, dirAccent.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = if (isIn) "IN" else "OUT",
+                                    color = dirAccent,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 9.5.sp
+                                )
+                                Text(
+                                    text = "$poolTxt$timeSuffix",
+                                    color = TextSecondary,
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontSize = 10.sp,
+                                    softWrap = true
+                                )
+                            }
+                            Text(
+                                text = amtText,
+                                color = dirAccent,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.5.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 internal const val POOLOPS_POOLS_AUTO_COLLAPSE_THRESHOLD = 2
 
 internal enum class PoolOpsPoolsAlertTone {
@@ -2642,20 +3035,42 @@ internal fun PoolOpsPoolRowCard(
                 modifier = Modifier.weight(1f),
                 softWrap = true
             )
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(roleAccent.copy(alpha = 0.16f))
-                    .border(1.dp, roleAccent.copy(alpha = 0.6f), RoundedCornerShape(5.dp))
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = pool.role.uppercase(Locale.US),
-                    color = roleAccent,
-                    fontFamily = RobotoMonoFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.5.sp
-                )
+                if (pool.isAutoFillTarget && !pool.isDecommissioned) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(PurpleAccent.copy(alpha = 0.18f))
+                            .border(1.dp, PurpleAccent.copy(alpha = 0.65f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "TARGET",
+                            color = PurpleAccent,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(roleAccent.copy(alpha = 0.16f))
+                        .border(1.dp, roleAccent.copy(alpha = 0.6f), RoundedCornerShape(5.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = pool.role.uppercase(Locale.US),
+                        color = roleAccent,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.5.sp
+                    )
+                }
             }
         }
         val rewardsDisplay = if (hideBalances) "•••• ML" else "${String.format(Locale.US, "%,.1f", pool.rewardsEarned24hMl)} ML"
@@ -2696,6 +3111,38 @@ internal fun PoolOpsPoolRowCard(
                     softWrap = true
                 )
             }
+        }
+        val safeHarvestedOut = pool.harvestedOutMl.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+        val safeMaturingOut = pool.maturingOutMl.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+        val safeAutoFilledIn = pool.autoFilledInMl.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+        if (safeHarvestedOut > 0.0 || safeMaturingOut > 0.0 || safeAutoFilledIn > 0.0) {
+            val flowParts = buildList {
+                if (safeHarvestedOut > 0.0) {
+                    add(
+                        if (hideBalances) "Out ••••"
+                        else "Out -${String.format(Locale.US, "%,.0f", safeHarvestedOut)} ML"
+                    )
+                }
+                if (safeMaturingOut > 0.0) {
+                    add(
+                        if (hideBalances) "Lock ••••"
+                        else "10d Lock ${String.format(Locale.US, "%,.0f", safeMaturingOut)} ML"
+                    )
+                }
+                if (safeAutoFilledIn > 0.0) {
+                    add(
+                        if (hideBalances) "In ••••"
+                        else "Auto-Fill +${String.format(Locale.US, "%,.0f", safeAutoFilledIn)} ML"
+                    )
+                }
+            }.joinToString(" • ")
+            Text(
+                text = "Flow: $flowParts",
+                color = PurpleAccent,
+                fontFamily = RobotoMonoFontFamily,
+                fontSize = 10.sp,
+                softWrap = true
+            )
         }
         if (satPct > 0.0 && !pool.isDecommissioned) {
             Column(

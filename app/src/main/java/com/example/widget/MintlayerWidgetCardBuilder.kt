@@ -106,6 +106,7 @@ internal enum class WidgetCardKind(val stableId: Long) {
     WALLET_STAKING(3L),
     NETWORK_PULSE(4L),
     FLEET_YIELD(5L),
+    AUTO_FILL_STRATEGY(11L),
     HARVEST_QUEUE(6L),
     RPC_INDEXER(7L),
     PC_SAFETY(8L),
@@ -139,8 +140,8 @@ internal data class BuiltWidgetCardItem(
  */
 internal object MintlayerWidgetCardBuilder {
 
-    // 10 standard/wide card layouts + 6 compact-stacked multi-column card layouts
-    const val TOTAL_VIEW_TYPE_COUNT = 16
+    // 11 standard/wide card layouts + 7 compact-stacked multi-column card layouts
+    const val TOTAL_VIEW_TYPE_COUNT = 18
 
     fun resolveSizeProfile(
         context: Context,
@@ -183,6 +184,7 @@ internal object MintlayerWidgetCardBuilder {
         if (cfg.showWalletStaking) add(WidgetCardKind.WALLET_STAKING)
         if (cfg.showNetworkPulse) add(WidgetCardKind.NETWORK_PULSE)
         if (cfg.showFleetYield) add(WidgetCardKind.FLEET_YIELD)
+        if (cfg.showAutoFillStrategy) add(WidgetCardKind.AUTO_FILL_STRATEGY)
         if (cfg.showHarvestQueue) add(WidgetCardKind.HARVEST_QUEUE)
         if (cfg.showRpcIndexer) add(WidgetCardKind.RPC_INDEXER)
         if (cfg.showPcSafety) add(WidgetCardKind.PC_SAFETY)
@@ -233,6 +235,8 @@ internal object MintlayerWidgetCardBuilder {
                 if (isCompact) R.layout.widget_card_network_pulse_compact else R.layout.widget_card_network_pulse
             WidgetCardKind.FLEET_YIELD ->
                 if (isCompact) R.layout.widget_card_fleet_yield_compact else R.layout.widget_card_fleet_yield
+            WidgetCardKind.AUTO_FILL_STRATEGY ->
+                if (isCompact) R.layout.widget_card_auto_fill_compact else R.layout.widget_card_auto_fill
             WidgetCardKind.HARVEST_QUEUE ->
                 if (isCompact) R.layout.widget_card_harvest_queue_compact else R.layout.widget_card_harvest_queue
             WidgetCardKind.RPC_INDEXER ->
@@ -250,6 +254,7 @@ internal object MintlayerWidgetCardBuilder {
             WidgetCardKind.WALLET_STAKING -> bindWalletStaking(rv, snap, isPaired, maskSensitive, isCompact, isWide)
             WidgetCardKind.NETWORK_PULSE -> bindNetworkPulse(rv, snap, isCompact, isWide)
             WidgetCardKind.FLEET_YIELD -> bindFleetYield(rv, snap, isPaired, maskSensitive, isCompact, isWide)
+            WidgetCardKind.AUTO_FILL_STRATEGY -> bindAutoFillStrategy(rv, snap, isPaired, maskSensitive, isCompact, isWide)
             WidgetCardKind.HARVEST_QUEUE -> bindHarvestQueue(rv, snap, isPaired, maskSensitive, isCompact, isWide)
             WidgetCardKind.RPC_INDEXER -> bindRpcIndexer(rv, snap, isPaired, maskSensitive, isCompact, isWide)
             WidgetCardKind.PC_SAFETY -> bindPcSafety(rv, snap, isPaired, maskSensitive, isCompact, isWide)
@@ -285,6 +290,7 @@ internal object MintlayerWidgetCardBuilder {
                 }
                 WidgetCardKind.NODE_SYNC_HEALTH,
                 WidgetCardKind.FLEET_YIELD,
+                WidgetCardKind.AUTO_FILL_STRATEGY,
                 WidgetCardKind.HARVEST_QUEUE,
                 WidgetCardKind.RPC_INDEXER,
                 WidgetCardKind.PC_SAFETY,
@@ -720,6 +726,123 @@ internal object MintlayerWidgetCardBuilder {
             views.setTextViewTextSize(R.id.widget_fleet_pools_val, TypedValue.COMPLEX_UNIT_SP, valSp)
             views.setTextViewTextSize(R.id.widget_fleet_stake_val, TypedValue.COMPLEX_UNIT_SP, valSp)
             views.setTextViewTextSize(R.id.widget_fleet_daily_val, TypedValue.COMPLEX_UNIT_SP, valSp)
+        }
+    }
+
+    private fun bindAutoFillStrategy(
+        views: RemoteViews,
+        snap: MintlayerWidgetSnapshot,
+        isPaired: Boolean,
+        maskSensitive: Boolean,
+        isCompact: Boolean,
+        isWide: Boolean
+    ) {
+        if (!isPaired) {
+            views.setTextViewText(R.id.widget_autofill_target_pill, "UNPAIRED")
+            views.setTextColor(R.id.widget_autofill_target_pill, Color.parseColor("#CBD5E1"))
+            views.setInt(R.id.widget_autofill_target_pill, "setBackgroundResource", R.drawable.widget_pill_slate)
+            views.setProgressBar(R.id.widget_autofill_progress_bar, 100, 0, false)
+            views.setTextViewText(R.id.widget_autofill_out_val, "-- ML")
+            views.setTextViewText(R.id.widget_autofill_lock_val, "-- ML")
+            views.setTextViewText(R.id.widget_autofill_in_val, "-- ML")
+            views.setViewVisibility(R.id.widget_autofill_meta, View.GONE)
+            return
+        }
+
+        if (maskSensitive) {
+            views.setTextViewText(R.id.widget_autofill_target_pill, "PRIVATE")
+            views.setTextColor(R.id.widget_autofill_target_pill, Color.parseColor("#94A3B8"))
+            views.setInt(R.id.widget_autofill_target_pill, "setBackgroundResource", R.drawable.widget_pill_slate)
+            views.setProgressBar(R.id.widget_autofill_progress_bar, 100, 0, false)
+            views.setTextViewText(R.id.widget_autofill_out_val, "••••")
+            views.setTextViewText(R.id.widget_autofill_lock_val, "••••")
+            views.setTextViewText(R.id.widget_autofill_in_val, "••••")
+            views.setViewVisibility(R.id.widget_autofill_meta, View.GONE)
+            return
+        }
+
+        val mode = snap.rewardStrategyMode.trim().lowercase(Locale.US)
+        val phase = snap.autoFillPhase.trim().lowercase(Locale.US)
+        val targetCapPct = snap.autoFillTargetSaturationPct.takeIf { it.isFinite() && it > 0.0 } ?: 100.0
+        val curSatPct = snap.autoFillActivePoolSaturationPct.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+
+        val progressPct = when {
+            mode == "auto_fill_pools" && phase == "filling_pool" ->
+                ((curSatPct / targetCapPct) * 100.0).roundToInt().coerceIn(0, 100)
+            mode == "auto_fill_pools" && phase == "saturated_at_cap" -> 100
+            mode == "auto_fill_pools" || mode == "hold_and_accumulate" ->
+                snap.autoFillNextPoolProgressPct.takeIf { it.isFinite() }?.roundToInt()?.coerceIn(0, 100) ?: 0
+            else -> 0
+        }
+        views.setProgressBar(R.id.widget_autofill_progress_bar, 100, progressPct, false)
+
+        val (pillText, pillColor, pillBg) = when {
+            mode == "auto_fill_pools" && phase == "filling_pool" -> {
+                val lbl = snap.autoFillActivePoolLabel.trim()
+                val satStr = com.example.ui.components.formatPoolOpsSaturationPct(curSatPct)
+                val text = when {
+                    lbl.isNotEmpty() && !isCompact -> "${lbl.uppercase(Locale.US)} • $satStr"
+                    lbl.isNotEmpty() -> "$satStr / ${targetCapPct.roundToInt()}%"
+                    else -> "FILLING $satStr"
+                }
+                Triple(text, Color.parseColor("#E9D5FF"), R.drawable.widget_pill_violet)
+            }
+            mode == "auto_fill_pools" && phase == "saturated_at_cap" ->
+                Triple("CAP ${targetCapPct.roundToInt()}% FULL", Color.parseColor("#34D399"), R.drawable.widget_pill_emerald)
+            mode == "auto_fill_pools" || mode == "hold_and_accumulate" ->
+                Triple(
+                    if (isCompact) "NEXT #${snap.autoFillNextPoolNumber}" else "NEXT #${snap.autoFillNextPoolNumber} • ${progressPct}%",
+                    Color.parseColor("#34D399"),
+                    R.drawable.widget_pill_emerald
+                )
+            mode == "sweep_to_wallet" ->
+                Triple("SWEEP MODE", Color.parseColor("#7DD3FC"), R.drawable.widget_pill_cyan)
+            else ->
+                Triple("STANDBY", Color.parseColor("#CBD5E1"), R.drawable.widget_pill_slate)
+        }
+        views.setTextViewText(R.id.widget_autofill_target_pill, pillText)
+        views.setTextColor(R.id.widget_autofill_target_pill, pillColor)
+        views.setInt(R.id.widget_autofill_target_pill, "setBackgroundResource", pillBg)
+
+        views.setTextViewText(
+            R.id.widget_autofill_out_val,
+            "${MintlayerAioWidgetProvider.formatCompactMl(snap.autoFillHarvestedOutMl)} ML"
+        )
+        views.setTextViewText(
+            R.id.widget_autofill_lock_val,
+            "${MintlayerAioWidgetProvider.formatCompactMl(snap.autoFillMaturingHarvestMl)} ML"
+        )
+        views.setTextViewText(
+            R.id.widget_autofill_in_val,
+            "${MintlayerAioWidgetProvider.formatCompactMl(snap.autoFillTotalStakedMl)} ML"
+        )
+
+        val metaParts = buildList {
+            if (mode == "auto_fill_pools" && phase == "filling_pool" && snap.autoFillRemainingToTargetMl > 0.5) {
+                add("Rem ~${MintlayerAioWidgetProvider.formatCompactMl(snap.autoFillRemainingToTargetMl)} ML")
+            }
+            if (!isCompact && snap.autoFillStagingSpendableMl > 0.0) {
+                add("Stg ${MintlayerAioWidgetProvider.formatCompactMl(snap.autoFillStagingSpendableMl)} ML")
+            }
+            if (snap.autoFillLastStakedAtMs > 0L) {
+                add("In ${MintlayerAioWidgetProvider.formatRelativeAge(snap.autoFillLastStakedAtMs)}")
+            } else if (snap.autoFillLastHarvestOutAtMs > 0L) {
+                add("Out ${MintlayerAioWidgetProvider.formatRelativeAge(snap.autoFillLastHarvestOutAtMs)}")
+            }
+        }
+        if (metaParts.isNotEmpty()) {
+            views.setViewVisibility(R.id.widget_autofill_meta, View.VISIBLE)
+            views.setTextViewText(R.id.widget_autofill_meta, metaParts.joinToString(" • "))
+            views.setTextColor(R.id.widget_autofill_meta, Color.parseColor("#DDD6FE"))
+        } else {
+            views.setViewVisibility(R.id.widget_autofill_meta, View.GONE)
+        }
+
+        if (!isCompact) {
+            val valSp = if (isWide) 16.5f else 15f
+            views.setTextViewTextSize(R.id.widget_autofill_out_val, TypedValue.COMPLEX_UNIT_SP, valSp)
+            views.setTextViewTextSize(R.id.widget_autofill_lock_val, TypedValue.COMPLEX_UNIT_SP, valSp)
+            views.setTextViewTextSize(R.id.widget_autofill_in_val, TypedValue.COMPLEX_UNIT_SP, valSp)
         }
     }
 
