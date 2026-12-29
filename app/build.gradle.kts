@@ -14,8 +14,8 @@ android {
     applicationId = "com.aistudio.mlsurveillance.qwnxkr"
     minSdk = 30
     targetSdk = 36
-    versionCode = 37
-    versionName = "2.2.3"
+    versionCode = 38
+    versionName = "2.2.4"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -113,9 +113,9 @@ android {
       all { test ->
         test.maxHeapSize = "4096m"
         test.maxParallelForks = 1
-        // Recycle the Robolectric worker JVM periodically to bound memory without paying
-        // 60+ cold Robolectric SDK boots in CI.
-        test.forkEvery = 20
+        // Isolate each test class in its own worker JVM so Robolectric's multi-SDK
+        // native-runtime ZipFileSystem loader (sdk 33/34/36) never collides across suites.
+        test.forkEvery = 1
         test.systemProperty("robolectric.trace", "false")
         test.jvmArgs("-XX:+UseG1GC", "--enable-native-access=ALL-UNNAMED")
       }

@@ -43,6 +43,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -1484,6 +1485,824 @@ class WalletBalanceAndDelegationAccuracyRobolectricTest {
             } finally {
                 upgradingVm.closeForTest()
                 appDb.trackedWalletDao().deleteWallet(coldDecommWallet)
+            }
+        } finally {
+            repo.close()
+            scope.cancel()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `hot wallet tracks funded CreateStakePool pledges separately from Total Controlled across cluster, single-address, persistence, and legacy cache`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        app.getSharedPreferences(MintlayerSurveillanceViewModel.VERIFIED_WALLET_SNAPSHOTS_PREFS, Context.MODE_PRIVATE)
+            .edit().clear().commit()
+
+        val db = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+
+        val hotAddr0 = testBech32m("mtc", 141)
+        val hotAddr1 = testBech32m("mtc", 142)
+        val coldDecomm = testBech32m("mtc", 143)
+        val externalFunder = testBech32m("mtc", 144)
+        val poolId1 = testBech32m("mpool", 145)
+        val poolId2 = testBech32m("mpool", 146)
+
+        val routes = ConcurrentHashMap<String, Pair<Int, String>>()
+
+        // hotAddr0 received 100,000 ML, launched poolId1 (40,000 ML pledge) with 59,999 ML change to hotAddr1
+        routes["/api/v2/address/$hotAddr0"] = 200 to """
+            {
+              "coin_balance": {"atoms": "0", "decimal": "0"},
+              "locked_coin_balance": {"atoms": "0", "decimal": "0"},
+              "transaction_history": ["tx_launch_pool_1", "tx_fund_hot"]
+            }
+        """.trimIndent()
+        routes["/api/v2/address/$hotAddr0/spendable-utxos"] = 200 to "[]"
+        routes["/api/v2/address/$hotAddr0/all-utxos"] = 200 to "[]"
+        routes["/api/v2/address/$hotAddr0/delegations"] = 200 to "[]"
+
+        // hotAddr1 received 59,999 ML change, launched poolId2 (40,000 ML pledge) keeping 19,998 ML liquid
+        routes["/api/v2/address/$hotAddr1"] = 200 to """
+            {
+              "coin_balance": {"atoms": "1999800000000000", "decimal": "19998"},
+              "locked_coin_balance": {"atoms": "0", "decimal": "0"},
+              "transaction_history": ["tx_launch_pool_2", "tx_launch_pool_1"]
+            }
+        """.trimIndent()
+        routes["/api/v2/address/$hotAddr1/spendable-utxos"] = 200 to """
+            [{"outpoint":{"source_id":{"type":"Transaction","content":{"tx_id":"tx_launch_pool_2"}},"index":1},"utxo":{"type":"Transfer","destination":"$hotAddr1","value":{"type":"Coin","amount":{"atoms":"1999800000000000"}}}}]
+        """.trimIndent()
+        routes["/api/v2/address/$hotAddr1/all-utxos"] = routes["/api/v2/address/$hotAddr1/spendable-utxos"]!!
+        routes["/api/v2/address/$hotAddr1/delegations"] = 200 to "[]"
+
+        routes["/api/v2/transaction/tx_fund_hot"] = 200 to """
+            {
+              "id": "tx_fund_hot",
+              "confirmations": 100,
+              "timestamp": 1765200000,
+              "inputs": [
+                {"utxo": {"destination": "$externalFunder", "value": {"type": "Coin", "amount": {"atoms": "10000100000000000", "decimal": "100001"}}}}
+              ],
+              "outputs": [
+                {"type": "Transfer", "destination": "$hotAddr0", "value": {"type": "Coin", "amount": {"atoms": "10000000000000000", "decimal": "100000"}}}
+              ]
+            }
+        """.trimIndent()
+
+        routes["/api/v2/transaction/tx_launch_pool_1"] = 200 to """
+            {
+              "id": "tx_launch_pool_1",
+              "confirmations": 80,
+              "timestamp": 1765201000,
+              "inputs": [
+                {"utxo": {"destination": "$hotAddr0", "value": {"type": "Coin", "amount": {"atoms": "10000000000000000", "decimal": "100000"}}}}
+              ],
+              "outputs": [
+                {
+                  "type": "CreateStakePool",
+                  "pool_id": "$poolId1",
+                  "data": {
+                    "amount": {"atoms": "4000000000000000", "decimal": "40000"},
+                    "decommission_key": "$coldDecomm"
+                  }
+                },
+                {"type": "Transfer", "destination": "$hotAddr1", "value": {"type": "Coin", "amount": {"atoms": "5999900000000000", "decimal": "59999"}}}
+              ]
+            }
+        """.trimIndent()
+
+        routes["/api/v2/transaction/tx_launch_pool_2"] = 200 to """
+            {
+              "id": "tx_launch_pool_2",
+              "confirmations": 60,
+              "timestamp": 1765202000,
+              "inputs": [
+                {"utxo": {"destination": "$hotAddr1", "value": {"type": "Coin", "amount": {"atoms": "5999900000000000", "decimal": "59999"}}}}
+              ],
+              "outputs": [
+                {
+                  "type": "CreateStakePool",
+                  "pool_id": "$poolId2",
+                  "data": {
+                    "amount": {"atoms": "4000000000000000", "decimal": "40000"},
+                    "decommission_key": "$coldDecomm"
+                  }
+                },
+                {"type": "Transfer", "destination": "$hotAddr1", "value": {"type": "Coin", "amount": {"atoms": "1999800000000000", "decimal": "19998"}}}
+              ]
+            }
+        """.trimIndent()
+
+        routes["/api/v2/pool/$poolId1"] = 200 to """
+            {"pool_id": "$poolId1", "staker_balance": {"atoms": "4000000000000000"}, "balance": {"atoms": "4000000000000000"}, "decommission_destination": "$coldDecomm"}
+        """.trimIndent()
+        routes["/api/v2/pool/$poolId2"] = 200 to """
+            {"pool_id": "$poolId2", "staker_balance": {"atoms": "4000000000000000"}, "balance": {"atoms": "4000000000000000"}, "decommission_destination": "$coldDecomm"}
+        """.trimIndent()
+
+        val repo = MintlayerRepository(
+            trackedWalletDao = db.trackedWalletDao(),
+            scope = scope,
+            autoStartSimulation = false,
+            httpClientOverride = buildMockApiClient(routes)
+        )
+
+        try {
+            val hotSummary = repo.getWalletSummary(hotAddr0)
+            // Total Controlled MUST strictly exclude the 80,000 ML pool pledges (only 19,998 ML liquid remains controlled)
+            assertEquals(19_998.0, hotSummary.totalControlledMl, 0.01)
+            assertEquals(100_000.0, hotSummary.totalReceivedMl, 0.01)
+            assertEquals(0.0, hotSummary.totalSentMl, 0.01)
+            // Funded pool pledges across the HD cluster = 2 pools * 40,000 ML = 80,000 ML
+            assertEquals(80_000.0, hotSummary.totalPoolPledgesFundedMl, 0.01)
+            assertEquals(2, hotSummary.fundedPoolPledgeCount)
+
+            // Single-address projection on hotAddr0 must scope to ONLY poolId1 (40,000 ML, 1 pool)
+            val singleView = hotSummary.projectForScope(com.example.data.model.WalletScopeMode.SINGLE_ADDRESS)
+            assertEquals(40_000.0, singleView.totalPoolPledgesFundedMl, 0.01)
+            assertEquals(1, singleView.fundedPoolPledgeCount)
+
+            // Direct mpool1 lookup already counts staker_balance in stakedBalanceMl / totalControlledMl -> funded pledges must be 0
+            val poolSummary = repo.getWalletSummary(poolId1)
+            assertEquals(40_000.0, poolSummary.totalControlledMl, 0.01)
+            assertEquals(0.0, poolSummary.totalPoolPledgesFundedMl, 0.01)
+            assertEquals(0, poolSummary.fundedPoolPledgeCount)
+
+            // Persistence round-trip + cold restart preserves pool pledge totals and per-member single-address scope
+            val vm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+            try {
+                vm.storeAndPersistVerifiedSummary(hotAddr0, hotSummary)
+                vm.persistVerifiedWalletSnapshotToPrefsNow(hotSummary)
+            } finally {
+                vm.closeForTest()
+            }
+            val restartedVm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+            try {
+                val restoredHot = restartedVm.verifiedSummariesFlow.value[hotAddr0.lowercase()]
+                assertNotNull(restoredHot)
+                assertEquals(80_000.0, restoredHot!!.totalPoolPledgesFundedMl, 0.01)
+                assertEquals(2, restoredHot.fundedPoolPledgeCount)
+                assertEquals(40_000.0, restoredHot.singleAddressPoolPledgesFundedMl, 0.01)
+                assertEquals(1, restoredHot.singleAddressFundedPoolPledgeCount)
+                // Derived member hotAddr1 single-address scope should reflect its 1 pool (40,000 ML)
+                val restoredMember = restartedVm.verifiedSummariesFlow.value[hotAddr1.lowercase()]
+                assertNotNull(restoredMember)
+                assertEquals(40_000.0, restoredMember!!.singleAddressPoolPledgesFundedMl, 0.01)
+                assertEquals(1, restoredMember.singleAddressFundedPoolPledgeCount)
+            } finally {
+                restartedVm.closeForTest()
+            }
+
+            // Legacy cached v8 JSON without explicit pledge fields (both root AND derivedAddresses[])
+            // falls back cleanly from ontx_pool_ flows for seed and derived member alike
+            val prefs = app.getSharedPreferences(MintlayerSurveillanceViewModel.VERIFIED_WALLET_SNAPSHOTS_PREFS, Context.MODE_PRIVATE)
+            val rawJsonStr = prefs.getString("snap_${hotAddr0.lowercase()}", null)
+            assertNotNull(rawJsonStr)
+            val legacyObj = JSONObject(rawJsonStr!!).apply {
+                remove("totalPoolPledgesFundedMl")
+                remove("fundedPoolPledgeCount")
+                remove("singleAddressPoolPledgesFundedMl")
+                remove("singleAddressFundedPoolPledgeCount")
+                optJSONArray("derivedAddresses")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.apply {
+                            remove("poolPledgesFundedMl")
+                            remove("fundedPoolPledgeCount")
+                        }
+                    }
+                }
+            }
+            prefs.edit().putString("snap_${hotAddr0.lowercase()}", legacyObj.toString()).commit()
+            val legacyVm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+            try {
+                val legacyRestored = legacyVm.verifiedSummariesFlow.value[hotAddr0.lowercase()]
+                assertNotNull(legacyRestored)
+                assertEquals(80_000.0, legacyRestored!!.totalPoolPledgesFundedMl, 0.01)
+                assertEquals(2, legacyRestored.fundedPoolPledgeCount)
+                assertEquals(40_000.0, legacyRestored.singleAddressPoolPledgesFundedMl, 0.01)
+                assertEquals(1, legacyRestored.singleAddressFundedPoolPledgeCount)
+                val legacyMember = legacyVm.verifiedSummariesFlow.value[hotAddr1.lowercase()]
+                assertNotNull(legacyMember)
+                assertEquals(40_000.0, legacyMember!!.singleAddressPoolPledgesFundedMl, 0.01)
+                assertEquals(1, legacyMember.singleAddressFundedPoolPledgeCount)
+            } finally {
+                legacyVm.closeForTest()
+            }
+        } finally {
+            repo.close()
+            scope.cancel()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `audit hardening verifies sibling cache fan-out isolation, truncated flow persistence, mixed CreateStakePool txs, partial-scan merge, and NaN sanitization`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        app.getSharedPreferences(MintlayerSurveillanceViewModel.VERIFIED_WALLET_SNAPSHOTS_PREFS, Context.MODE_PRIVATE)
+            .edit().clear().commit()
+
+        val db = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+
+        // Cluster A: hotAddr0 launches 2 pools (with fractional atom amounts summing to exact 80,001 ML)
+        // and sends change to hotAddr1, which launches 0 pools.
+        val hotAddr0 = testBech32m("mtc", 161)
+        val hotAddr1 = testBech32m("mtc", 162)
+        val coldDecomm = testBech32m("mtc", 163)
+        val externalFunder = testBech32m("mtc", 164)
+        val poolA = testBech32m("mpool", 165)
+        val poolB = testBech32m("mpool", 166)
+
+        // Cluster B: hotAddr2 has a co-funded CreateStakePool with positive net gain, an unstake-funded
+        // CreateStakePool, and a malformed CreateStakePool missing pledge amount (must NOT fabricate 40,000 ML).
+        val hotAddr2 = testBech32m("mtc", 167)
+        val dlg2 = testBech32m("mdelg", 168)
+        val poolC = testBech32m("mpool", 169)
+        val poolD = testBech32m("mpool", 170)
+        val poolMissingAmt = testBech32m("mpool", 171)
+
+        val routes = ConcurrentHashMap<String, Pair<Int, String>>()
+
+        routes["/api/v2/address/$hotAddr0"] = 200 to """
+            {
+              "coin_balance": {"atoms": "0", "decimal": "0"},
+              "locked_coin_balance": {"atoms": "0", "decimal": "0"},
+              "transaction_history": ["tx_a_launch_2", "tx_a_launch_1", "tx_a_fund"]
+            }
+        """.trimIndent()
+        routes["/api/v2/address/$hotAddr0/spendable-utxos"] = 200 to "[]"
+        routes["/api/v2/address/$hotAddr0/all-utxos"] = 200 to "[]"
+        routes["/api/v2/address/$hotAddr0/delegations"] = 200 to "[]"
+
+        routes["/api/v2/address/$hotAddr1"] = 200 to """
+            {
+              "coin_balance": {"atoms": "1999900000000000", "decimal": "19999"},
+              "locked_coin_balance": {"atoms": "0", "decimal": "0"},
+              "transaction_history": ["tx_a_launch_2"]
+            }
+        """.trimIndent()
+        routes["/api/v2/address/$hotAddr1/spendable-utxos"] = 200 to """
+            [{"outpoint":{"source_id":{"type":"Transaction","content":{"tx_id":"tx_a_launch_2"}},"index":1},"utxo":{"type":"Transfer","destination":"$hotAddr1","value":{"type":"Coin","amount":{"atoms":"1999900000000000"}}}}]
+        """.trimIndent()
+        routes["/api/v2/address/$hotAddr1/all-utxos"] = routes["/api/v2/address/$hotAddr1/spendable-utxos"]!!
+        routes["/api/v2/address/$hotAddr1/delegations"] = 200 to "[]"
+
+        routes["/api/v2/transaction/tx_a_fund"] = 200 to """
+            {
+              "id": "tx_a_fund",
+              "confirmations": 200,
+              "timestamp": 1765300000,
+              "inputs": [
+                {"utxo": {"destination": "$externalFunder", "value": {"type": "Coin", "amount": {"atoms": "10000000000000000"}}}}
+              ],
+              "outputs": [
+                {"type": "Transfer", "destination": "$hotAddr0", "value": {"type": "Coin", "amount": {"atoms": "10000000000000000"}}}
+              ]
+            }
+        """.trimIndent()
+        routes["/api/v2/transaction/tx_a_launch_1"] = 200 to """
+            {
+              "id": "tx_a_launch_1",
+              "confirmations": 150,
+              "timestamp": 1765301000,
+              "inputs": [
+                {"utxo": {"destination": "$hotAddr0", "value": {"type": "Coin", "amount": {"atoms": "10000000000000000"}}}}
+              ],
+              "outputs": [
+                {
+                  "type": "CreateStakePool",
+                  "pool_id": "$poolA",
+                  "data": {
+                    "amount": {"atoms": "4000012345678901"},
+                    "decommission_key": "$coldDecomm"
+                  }
+                },
+                {"type": "Transfer", "destination": "$hotAddr0", "value": {"type": "Coin", "amount": {"atoms": "5999987654321099"}}}
+              ]
+            }
+        """.trimIndent()
+        routes["/api/v2/transaction/tx_a_launch_2"] = 200 to """
+            {
+              "id": "tx_a_launch_2",
+              "confirmations": 120,
+              "timestamp": 1765302000,
+              "inputs": [
+                {"utxo": {"destination": "$hotAddr0", "value": {"type": "Coin", "amount": {"atoms": "5999987654321099"}}}}
+              ],
+              "outputs": [
+                {
+                  "type": "CreateStakePool",
+                  "pool_id": "$poolB",
+                  "data": {
+                    "amount": {"atoms": "4000087654321099"},
+                    "decommission_key": "$coldDecomm"
+                  }
+                },
+                {"type": "Transfer", "destination": "$hotAddr1", "value": {"type": "Coin", "amount": {"atoms": "1999900000000000"}}}
+              ]
+            }
+        """.trimIndent()
+
+        // Cluster B routes (mixed/co-funded + unstake-funded + missing-amount CreateStakePool)
+        routes["/api/v2/address/$hotAddr2"] = 200 to """
+            {
+              "coin_balance": {"atoms": "5000000000000000", "decimal": "50000"},
+              "locked_coin_balance": {"atoms": "500000000000000", "decimal": "5000"},
+              "transaction_history": ["tx_b_missing_amt", "tx_b_unstake_create", "tx_b_cofunded_gain"]
+            }
+        """.trimIndent()
+        routes["/api/v2/address/$hotAddr2/spendable-utxos"] = 200 to """
+            [{"outpoint":{"source_id":{"type":"Transaction","content":{"tx_id":"tx_b_cofunded_gain"}},"index":1},"utxo":{"type":"Transfer","destination":"$hotAddr2","value":{"type":"Coin","amount":{"atoms":"5000000000000000"}}}}]
+        """.trimIndent()
+        routes["/api/v2/address/$hotAddr2/all-utxos"] = routes["/api/v2/address/$hotAddr2/spendable-utxos"]!!
+        routes["/api/v2/address/$hotAddr2/delegations"] = 200 to """
+            [{"delegation_id": "$dlg2", "pool_id": "$poolA", "balance": {"atoms": "0", "decimal": "0"}}]
+        """.trimIndent()
+        routes["/api/v2/delegation/$dlg2"] = 200 to """
+            {"delegation_id": "$dlg2", "pool_id": "$poolA", "spend_destination": "$hotAddr2", "balance": {"atoms": "0", "decimal": "0"}}
+        """.trimIndent()
+        routes["/api/v2/transaction/tx_b_cofunded_gain"] = 200 to """
+            {
+              "id": "tx_b_cofunded_gain",
+              "confirmations": 80,
+              "timestamp": 1765310000,
+              "inputs": [
+                {"utxo": {"destination": "$hotAddr2", "value": {"type": "Coin", "amount": {"atoms": "1000000000000000"}}}},
+                {"utxo": {"destination": "$externalFunder", "value": {"type": "Coin", "amount": {"atoms": "9000000000000000"}}}}
+              ],
+              "outputs": [
+                {
+                  "type": "CreateStakePool",
+                  "pool_id": "$poolC",
+                  "data": {
+                    "amount": {},
+                    "pledge": {"atoms": "4000000000000000"},
+                    "decommission_key": "$coldDecomm"
+                  }
+                },
+                {"type": "Transfer", "destination": "$hotAddr2", "value": {"type": "Coin", "amount": {"atoms": "5000000000000000"}}}
+              ]
+            }
+        """.trimIndent()
+        routes["/api/v2/transaction/tx_b_unstake_create"] = 200 to """
+            {
+              "id": "tx_b_unstake_create",
+              "confirmations": 60,
+              "timestamp": 1765311000,
+              "inputs": [
+                {"account": {"type": "DelegationBalance", "delegation_id": "$dlg2", "amount": {"atoms": "5000000000000000"}}}
+              ],
+              "outputs": [
+                {
+                  "type": "CreateStakePool",
+                  "pool_id": "$poolD",
+                  "data": {
+                    "amount": {"atoms": "4500000000000000"},
+                    "decommission_key": "$coldDecomm"
+                  }
+                },
+                {"type": "LockThenTransfer", "destination": "$hotAddr2", "value": {"type": "Coin", "amount": {"atoms": "500000000000000"}}}
+              ]
+            }
+        """.trimIndent()
+        routes["/api/v2/transaction/tx_b_missing_amt"] = 200 to """
+            {
+              "id": "tx_b_missing_amt",
+              "confirmations": 40,
+              "timestamp": 1765312000,
+              "inputs": [
+                {"utxo": {"destination": "$hotAddr2", "value": {"type": "Coin", "amount": {"atoms": "10000000000000"}}}}
+              ],
+              "outputs": [
+                {
+                  "type": "CreateStakePool",
+                  "pool_id": "$poolMissingAmt",
+                  "data": {
+                    "decommission_key": "$coldDecomm"
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val repo = MintlayerRepository(
+            trackedWalletDao = db.trackedWalletDao(),
+            scope = scope,
+            autoStartSimulation = false,
+            httpClientOverride = buildMockApiClient(routes)
+        )
+
+        try {
+            // 1. Critical #2: Sibling cache fan-out isolation + exact BigInteger atom precision
+            val summaryHot0 = repo.getWalletSummary(hotAddr0)
+            assertEquals(80_001.0, summaryHot0.totalPoolPledgesFundedMl, 1e-11)
+            assertEquals(2, summaryHot0.fundedPoolPledgeCount)
+            val singleHot0 = summaryHot0.projectForScope(com.example.data.model.WalletScopeMode.SINGLE_ADDRESS)
+            assertEquals(80_001.0, singleHot0.totalPoolPledgesFundedMl, 1e-11)
+            assertEquals(2, singleHot0.fundedPoolPledgeCount)
+
+            // Immediate lookup of hotAddr1 hits the fanned-out cache and MUST NOT inherit hotAddr0's single-address pledges
+            val summaryHot1 = repo.getWalletSummary(hotAddr1)
+            assertEquals(80_001.0, summaryHot1.totalPoolPledgesFundedMl, 1e-11)
+            assertEquals(2, summaryHot1.fundedPoolPledgeCount)
+            val singleHot1 = summaryHot1.projectForScope(com.example.data.model.WalletScopeMode.SINGLE_ADDRESS)
+            assertEquals("Sibling hotAddr1 launched 0 pools and must show 0.0 ML in SINGLE_ADDRESS scope", 0.0, singleHot1.totalPoolPledgesFundedMl, 0.0001)
+            assertEquals("Sibling hotAddr1 launched 0 pools and must show 0 count in SINGLE_ADDRESS scope", 0, singleHot1.fundedPoolPledgeCount)
+
+            // 2. Important #3: Co-funded net-gain CreateStakePool + unstake-funded CreateStakePool + missing amount ignored
+            val summaryHot2 = repo.getWalletSummary(hotAddr2)
+            assertEquals(
+                "Must count co-funded net-gain pool (40,000) + unstake-funded pool (45,000) without fabricating 40,000 for missing-amount output",
+                85_000.0,
+                summaryHot2.totalPoolPledgesFundedMl,
+                0.001
+            )
+            assertEquals(2, summaryHot2.fundedPoolPledgeCount)
+            val singleHot2 = summaryHot2.projectForScope(com.example.data.model.WalletScopeMode.SINGLE_ADDRESS)
+            assertEquals(85_000.0, singleHot2.totalPoolPledgesFundedMl, 0.001)
+            assertEquals(2, singleHot2.fundedPoolPledgeCount)
+
+            // 3. Critical #1: Derived member pledges survive >60-flow truncation & seed singleAddressFlows is preserved
+            val seedSinglePoolFlow = com.example.data.model.WalletCoinFlowEvent(
+                id = "single_pool_seed_tx_0",
+                txHash = "tx_seed_pool",
+                timestamp = 1_765_000_000_000L,
+                isIncoming = false,
+                amountMl = 40_000.0,
+                totalUsd = 800.0,
+                counterpartyAddress = poolA,
+                counterpartyLabel = com.example.data.model.WalletLabelType.RETAIL,
+                counterpartyName = "Staking Pool ($poolA)",
+                flowTitle = "PLEDGED 40,000.00 ML TO STAKING POOL",
+                flowDescription = "Single seed pool pledge",
+                flowCategory = com.example.data.model.WalletFlowCategory.STAKED,
+                derivedAddressUsed = hotAddr0
+            )
+            val newerNonPoolFlows = (1..75).map { idx ->
+                com.example.data.model.WalletCoinFlowEvent(
+                    id = "ontx_recv_filler_$idx",
+                    txHash = "tx_filler_$idx",
+                    timestamp = 1_765_500_000_000L + idx * 1_000L,
+                    isIncoming = true,
+                    amountMl = 10.0,
+                    totalUsd = 0.2,
+                    counterpartyAddress = externalFunder,
+                    counterpartyLabel = com.example.data.model.WalletLabelType.RETAIL,
+                    counterpartyName = "External",
+                    flowTitle = "RECEIVED +10.00 ML",
+                    flowDescription = "Filler tx",
+                    flowCategory = com.example.data.model.WalletFlowCategory.RECEIVED,
+                    derivedAddressUsed = hotAddr0
+                )
+            }
+            val truncatedClusterSummary = com.example.data.model.WalletSummary(
+                address = hotAddr0,
+                clusterRootAddress = hotAddr0,
+                liquidBalanceMl = 1_000.0,
+                totalControlledMl = 1_000.0,
+                estimatedBalance = 1_000.0,
+                totalPoolPledgesFundedMl = 120_000.0,
+                fundedPoolPledgeCount = 3,
+                hasSingleAddressSnapshot = true,
+                singleAddressLiquidMl = 500.0,
+                singleAddressPoolPledgesFundedMl = 40_000.0,
+                singleAddressFundedPoolPledgeCount = 1,
+                singleAddressFlows = listOf(seedSinglePoolFlow),
+                liveFlows = newerNonPoolFlows,
+                derivedAddressCount = 2,
+                derivedAddresses = listOf(
+                    com.example.data.model.HdDerivedAddressInfo(
+                        address = hotAddr0,
+                        roleLabel = "Primary Seed Address",
+                        liquidBalanceMl = 500.0,
+                        poolPledgesFundedMl = 40_000.0,
+                        fundedPoolPledgeCount = 1
+                    ),
+                    com.example.data.model.HdDerivedAddressInfo(
+                        address = hotAddr1,
+                        roleLabel = "HD Change #1",
+                        liquidBalanceMl = 500.0,
+                        poolPledgesFundedMl = 80_000.0,
+                        fundedPoolPledgeCount = 2
+                    )
+                ),
+                isAuthoritativeLiveScan = true
+            )
+
+            val vm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+            try {
+                vm.storeAndPersistVerifiedSummary(hotAddr0, truncatedClusterSummary)
+                // Seed singleAddressFlows must NOT be overwritten by member fan-out
+                val storedSeed = vm.verifiedSummariesFlow.value[hotAddr0.lowercase()]
+                assertNotNull(storedSeed)
+                assertTrue(
+                    "Seed singleAddressFlows must preserve single_pool_ event without being overwritten by fan-out",
+                    storedSeed!!.singleAddressFlows.any { it.id == "single_pool_seed_tx_0" }
+                )
+                val storedDerived = vm.verifiedSummariesFlow.value[hotAddr1.lowercase()]
+                assertNotNull(storedDerived)
+                assertEquals(80_000.0, storedDerived!!.singleAddressPoolPledgesFundedMl, 0.01)
+                assertEquals(2, storedDerived.singleAddressFundedPoolPledgeCount)
+
+                vm.persistVerifiedWalletSnapshotToPrefsNow(truncatedClusterSummary)
+
+                // 4. Important #4: Partial-scan merge preserves single-address pledges, cross-address never leaks,
+                // NaN/Infinity never aborts SharedPreferences persistence, and mpool1 always stays 0.
+                val partialZeroIncoming = truncatedClusterSummary.copy(
+                    isAuthoritativeLiveScan = false,
+                    hasSingleAddressSnapshot = true,
+                    totalPoolPledgesFundedMl = 0.0,
+                    fundedPoolPledgeCount = 0,
+                    singleAddressPoolPledgesFundedMl = 0.0,
+                    singleAddressFundedPoolPledgeCount = 0
+                )
+                val partialMerged = vm.mergeWalletSummariesMonotonically(truncatedClusterSummary, partialZeroIncoming)
+                assertEquals(120_000.0, partialMerged.totalPoolPledgesFundedMl, 0.01)
+                assertEquals(3, partialMerged.fundedPoolPledgeCount)
+                assertEquals(40_000.0, partialMerged.singleAddressPoolPledgesFundedMl, 0.01)
+                assertEquals(1, partialMerged.singleAddressFundedPoolPledgeCount)
+
+                val siblingPartialNoSingle = truncatedClusterSummary.copy(
+                    address = hotAddr1,
+                    isAuthoritativeLiveScan = false,
+                    hasSingleAddressSnapshot = false,
+                    singleAddressPoolPledgesFundedMl = 0.0,
+                    singleAddressFundedPoolPledgeCount = 0,
+                    derivedAddresses = listOf(
+                        com.example.data.model.HdDerivedAddressInfo(
+                            address = hotAddr1,
+                            roleLabel = "HD Change #1",
+                            liquidBalanceMl = 500.0,
+                            poolPledgesFundedMl = 0.0,
+                            fundedPoolPledgeCount = 0
+                        )
+                    )
+                )
+                val prevWithZeroOnHot1 = truncatedClusterSummary.copy(
+                    derivedAddresses = listOf(
+                        truncatedClusterSummary.derivedAddresses[0],
+                        truncatedClusterSummary.derivedAddresses[1].copy(poolPledgesFundedMl = 0.0, fundedPoolPledgeCount = 0)
+                    )
+                )
+                val crossMerged = vm.mergeWalletSummariesMonotonically(prevWithZeroOnHot1, siblingPartialNoSingle)
+                assertEquals(
+                    "Cross-address partial merge without single snapshot must NOT inherit previous seed's single-address pledges",
+                    0.0,
+                    crossMerged.singleAddressPoolPledgesFundedMl,
+                    0.001
+                )
+                assertEquals(0, crossMerged.singleAddressFundedPoolPledgeCount)
+
+                val nanSummary = truncatedClusterSummary.copy(
+                    address = hotAddr2,
+                    clusterRootAddress = hotAddr2,
+                    totalPoolPledgesFundedMl = Double.NaN,
+                    fundedPoolPledgeCount = -4,
+                    singleAddressPoolPledgesFundedMl = Double.POSITIVE_INFINITY,
+                    singleAddressFundedPoolPledgeCount = -2,
+                    derivedAddresses = listOf(
+                        com.example.data.model.HdDerivedAddressInfo(
+                            address = hotAddr2,
+                            roleLabel = "Primary Seed Address",
+                            liquidBalanceMl = 100.0,
+                            poolPledgesFundedMl = Double.NaN,
+                            fundedPoolPledgeCount = -1
+                        )
+                    )
+                )
+                val sanitizedMerge = vm.mergeWalletSummariesMonotonically(null, nanSummary)
+                assertEquals(0.0, sanitizedMerge.totalPoolPledgesFundedMl, 0.0)
+                assertEquals(0, sanitizedMerge.fundedPoolPledgeCount)
+                assertEquals(0.0, sanitizedMerge.singleAddressPoolPledgesFundedMl, 0.0)
+                assertEquals(0, sanitizedMerge.singleAddressFundedPoolPledgeCount)
+                vm.persistVerifiedWalletSnapshotToPrefsNow(nanSummary)
+                val prefsAfterNan = app.getSharedPreferences(
+                    MintlayerSurveillanceViewModel.VERIFIED_WALLET_SNAPSHOTS_PREFS,
+                    Context.MODE_PRIVATE
+                )
+                assertNotNull(
+                    "NaN/Infinity pledge values must be sanitized so SharedPreferences persistence succeeds",
+                    prefsAfterNan.getString("snap_${hotAddr2.lowercase()}", null)
+                )
+
+                val bogusPoolSummary = truncatedClusterSummary.copy(
+                    address = poolA,
+                    isAuthoritativeLiveScan = true,
+                    totalPoolPledgesFundedMl = 40_000.0,
+                    fundedPoolPledgeCount = 1,
+                    singleAddressPoolPledgesFundedMl = 40_000.0,
+                    singleAddressFundedPoolPledgeCount = 1
+                )
+                val sanitizedPool = vm.mergeWalletSummariesMonotonically(null, bogusPoolSummary)
+                assertEquals(0.0, sanitizedPool.totalPoolPledgesFundedMl, 0.0)
+                assertEquals(0, sanitizedPool.fundedPoolPledgeCount)
+                assertEquals(0.0, sanitizedPool.singleAddressPoolPledgesFundedMl, 0.0)
+                assertEquals(0, sanitizedPool.singleAddressFundedPoolPledgeCount)
+            } finally {
+                vm.closeForTest()
+            }
+
+            // Cold restart verifies hotAddr1's 80,000 ML / 2 pools survived liveFlows.take(60) truncation!
+            val restartedVm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+            try {
+                val restoredHot1 = restartedVm.verifiedSummariesFlow.value[hotAddr1.lowercase()]
+                assertNotNull(restoredHot1)
+                assertEquals(
+                    "Derived member single-address pledges must survive liveFlows.take(60) persistence truncation",
+                    80_000.0,
+                    restoredHot1!!.singleAddressPoolPledgesFundedMl,
+                    0.01
+                )
+                assertEquals(2, restoredHot1.singleAddressFundedPoolPledgeCount)
+
+                // 5. Second-pass audit hardening:
+                // (a) Unstake-funded CreateStakePool whose change goes to innocent sibling hotAddrC
+                // must attribute ontx_pool_ & pledges strictly to delegation owner hotAddrB, NOT hotAddrC
+                val hotAddrB = testBech32m("mtc", 172)
+                val hotAddrC = testBech32m("mtc", 173)
+                val dlgB = testBech32m("mdelg", 174)
+                val poolE = testBech32m("mpool", 175)
+                routes["/api/v2/address/$hotAddrB"] = 200 to """
+                    {
+                      "coin_balance": {"atoms": "0", "decimal": "0"},
+                      "locked_coin_balance": {"atoms": "0", "decimal": "0"},
+                      "transaction_history": ["tx_unstake_to_sibling_c"]
+                    }
+                """.trimIndent()
+                routes["/api/v2/address/$hotAddrB/spendable-utxos"] = 200 to "[]"
+                routes["/api/v2/address/$hotAddrB/all-utxos"] = 200 to "[]"
+                routes["/api/v2/address/$hotAddrB/delegations"] = 200 to """
+                    [{"delegation_id": "$dlgB", "pool_id": "$poolA", "balance": {"atoms": "0", "decimal": "0"}}]
+                """.trimIndent()
+                routes["/api/v2/delegation/$dlgB"] = 200 to """
+                    {"delegation_id": "$dlgB", "pool_id": "$poolA", "spend_destination": "$hotAddrB", "balance": {"atoms": "0", "decimal": "0"}}
+                """.trimIndent()
+                routes["/api/v2/address/$hotAddrC"] = 200 to """
+                    {
+                      "coin_balance": {"atoms": "0", "decimal": "0"},
+                      "locked_coin_balance": {"atoms": "500000000000000", "decimal": "5000"},
+                      "transaction_history": ["tx_unstake_to_sibling_c"]
+                    }
+                """.trimIndent()
+                routes["/api/v2/address/$hotAddrC/spendable-utxos"] = 200 to "[]"
+                routes["/api/v2/address/$hotAddrC/all-utxos"] = 200 to "[]"
+                routes["/api/v2/address/$hotAddrC/delegations"] = 200 to "[]"
+                routes["/api/v2/transaction/tx_unstake_to_sibling_c"] = 200 to """
+                    {
+                      "id": "tx_unstake_to_sibling_c",
+                      "confirmations": 50,
+                      "timestamp": 1765320000,
+                      "inputs": [
+                        {"account": {"type": "DelegationBalance", "delegation_id": "$dlgB", "amount": {"atoms": "4500000000000000"}}}
+                      ],
+                      "outputs": [
+                        {
+                          "type": "CreateStakePool",
+                          "pool_id": "$poolE",
+                          "data": {
+                            "amount": {"atoms": "4000000000000000"},
+                            "decommission_key": "$coldDecomm"
+                          }
+                        },
+                        {"type": "LockThenTransfer", "destination": "$hotAddrC", "value": {"type": "Coin", "amount": {"atoms": "500000000000000"}}}
+                      ]
+                    }
+                """.trimIndent()
+
+                val summaryB = repo.getWalletSummary(hotAddrB)
+                assertEquals(40_000.0, summaryB.totalPoolPledgesFundedMl, 0.01)
+                assertEquals(1, summaryB.fundedPoolPledgeCount)
+                assertEquals(40_000.0, summaryB.singleAddressPoolPledgesFundedMl, 0.01)
+                assertTrue(
+                    "ontx_pool_ event must attribute derivedAddressUsed to delegation owner hotAddrB, not change recipient hotAddrC",
+                    summaryB.liveFlows.any { it.id.startsWith("ontx_pool_") && it.derivedAddressUsed.equals(hotAddrB, ignoreCase = true) }
+                )
+                restartedVm.storeAndPersistVerifiedSummary(hotAddrB, summaryB)
+                val storedC = restartedVm.verifiedSummariesFlow.value[hotAddrC.lowercase()]
+                assertNotNull(storedC)
+                assertEquals("Innocent change sibling hotAddrC must stay 0.0 ML single-address pledge", 0.0, storedC!!.singleAddressPoolPledgesFundedMl, 0.001)
+                assertEquals("Innocent change sibling hotAddrC must stay 0 count", 0, storedC.singleAddressFundedPoolPledgeCount)
+
+                // (b) Sibling fallback re-scoping (used by findLockedSummaryForAddress, _rawInspectedWallet, _rawFocusedWalletSummary)
+                // must NEVER leak seed's singleAddressPoolPledgesFundedMl onto an uncached sibling
+                val uncachedSibling = testBech32m("mtc", 176)
+                val singleSeedOnlySummary = summaryB.copy(
+                    derivedAddresses = listOf(
+                        com.example.data.model.HdDerivedAddressInfo(
+                            address = hotAddrB,
+                            roleLabel = "Primary Seed Address",
+                            poolPledgesFundedMl = 40_000.0,
+                            fundedPoolPledgeCount = 1
+                        )
+                    )
+                )
+                val rescopedAbsentSibling = restartedVm.reScopeSummaryForAddress(singleSeedOnlySummary, uncachedSibling)
+                assertEquals(
+                    "Re-scoping seed summary for an absent sibling must NOT leak seed's singleAddressPoolPledgesFundedMl",
+                    0.0,
+                    rescopedAbsentSibling.singleAddressPoolPledgesFundedMl,
+                    0.001
+                )
+                assertEquals(0, rescopedAbsentSibling.singleAddressFundedPoolPledgeCount)
+                assertEquals(false, rescopedAbsentSibling.hasSingleAddressSnapshot)
+
+                val rescopedPresentSibling = restartedVm.reScopeSummaryForAddress(summaryB, hotAddrC)
+                assertEquals(
+                    "Re-scoping seed summary for change sibling hotAddrC must yield 0.0 ML single-address pledge",
+                    0.0,
+                    rescopedPresentSibling.singleAddressPoolPledgesFundedMl,
+                    0.001
+                )
+                assertEquals(0, rescopedPresentSibling.singleAddressFundedPoolPledgeCount)
+
+                // (c) Partial merge sanitizes NaN / negative pledges on BOTH previous.derivedAddresses and newly added incoming.derivedAddresses
+                val prevWithDirtyRetained = truncatedClusterSummary.copy(
+                    isAuthoritativeLiveScan = false,
+                    derivedAddresses = listOf(
+                        com.example.data.model.HdDerivedAddressInfo(
+                            address = hotAddr0,
+                            roleLabel = "Primary Seed Address",
+                            liquidBalanceMl = 100.0,
+                            poolPledgesFundedMl = Double.NaN,
+                            fundedPoolPledgeCount = -3
+                        ),
+                        com.example.data.model.HdDerivedAddressInfo(
+                            address = hotAddr1,
+                            roleLabel = "Retained Dirty Sibling",
+                            liquidBalanceMl = 50.0,
+                            poolPledgesFundedMl = Double.POSITIVE_INFINITY,
+                            fundedPoolPledgeCount = -7
+                        )
+                    )
+                )
+                val incomingWithDirtyNew = truncatedClusterSummary.copy(
+                    isAuthoritativeLiveScan = false,
+                    derivedAddresses = listOf(
+                        com.example.data.model.HdDerivedAddressInfo(
+                            address = hotAddr0,
+                            roleLabel = "Primary Seed Address",
+                            liquidBalanceMl = 100.0,
+                            poolPledgesFundedMl = 40_000.0,
+                            fundedPoolPledgeCount = 1
+                        ),
+                        com.example.data.model.HdDerivedAddressInfo(
+                            address = hotAddrC,
+                            roleLabel = "Newly Added Dirty Sibling",
+                            liquidBalanceMl = 25.0,
+                            poolPledgesFundedMl = Double.NaN,
+                            fundedPoolPledgeCount = -2
+                        )
+                    )
+                )
+                val sanitizedPartialMerge = restartedVm.mergeWalletSummariesMonotonically(prevWithDirtyRetained, incomingWithDirtyNew)
+                assertEquals(3, sanitizedPartialMerge.derivedAddresses.size)
+                sanitizedPartialMerge.derivedAddresses.forEach { d ->
+                    assertTrue("Derived ${d.address} pledge must be finite & >= 0", d.poolPledgesFundedMl.isFinite() && d.poolPledgesFundedMl >= 0.0)
+                    assertTrue("Derived ${d.address} count must be >= 0", d.fundedPoolPledgeCount >= 0)
+                }
+
+                // Also verify MintlayerRepository.mergeClusterSnapshots sanitizes previous & fresh derivedAddresses
+                val dirtyRepoPrev = MintlayerRepository.CachedOnChainWalletData(
+                    timestampMs = 1L,
+                    liquidBalanceMl = 100.0,
+                    lockedBalanceMl = 0.0,
+                    stakedBalanceMl = 0.0,
+                    delegations = emptyList(),
+                    liveFlows = emptyList(),
+                    derivedAddresses = prevWithDirtyRetained.derivedAddresses,
+                    totalPoolPledgesFundedMl = Double.NaN,
+                    fundedPoolPledgeCount = -2,
+                    lastActiveTimestamp = 1L,
+                    dataSourceLabel = "test",
+                    isAuthoritativeLiveScan = false
+                )
+                val dirtyRepoFresh = dirtyRepoPrev.copy(
+                    timestampMs = 2L,
+                    derivedAddresses = incomingWithDirtyNew.derivedAddresses,
+                    totalPoolPledgesFundedMl = 40_000.0,
+                    fundedPoolPledgeCount = 1
+                )
+                val mergedRepoSnap = repo.mergeClusterSnapshots(dirtyRepoPrev, dirtyRepoFresh, hotAddr0)
+                assertEquals(3, mergedRepoSnap.derivedAddresses.size)
+                mergedRepoSnap.derivedAddresses.forEach { d ->
+                    assertTrue("Repo merged derived ${d.address} pledge must be finite & >= 0", d.poolPledgesFundedMl.isFinite() && d.poolPledgesFundedMl >= 0.0)
+                    assertTrue("Repo merged derived ${d.address} count must be >= 0", d.fundedPoolPledgeCount >= 0)
+                }
+                val mergedRepoPoolSnap = repo.mergeClusterSnapshots(dirtyRepoPrev, dirtyRepoFresh, poolA)
+                assertEquals(0.0, mergedRepoPoolSnap.totalPoolPledgesFundedMl, 0.0)
+                assertEquals(0, mergedRepoPoolSnap.fundedPoolPledgeCount)
+                mergedRepoPoolSnap.derivedAddresses.forEach { d ->
+                    assertEquals("Direct mpool1 mergeClusterSnapshots must zero derived pledges", 0.0, d.poolPledgesFundedMl, 0.0)
+                    assertEquals("Direct mpool1 mergeClusterSnapshots must zero derived counts", 0, d.fundedPoolPledgeCount)
+                }
+            } finally {
+                restartedVm.closeForTest()
             }
         } finally {
             repo.close()

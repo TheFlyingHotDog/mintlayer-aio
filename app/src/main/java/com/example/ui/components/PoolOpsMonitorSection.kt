@@ -657,9 +657,16 @@ fun PoolOpsMonitorHost(
                 // Operated & Watched Pools from PoolOps (collapsible; auto-collapses when > 2 items)
                 if (effectivePools.isNotEmpty()) {
                     HorizontalDivider(color = BorderSubtle.copy(alpha = 0.7f))
+                    val authoritativeFleetBlocks24h = h?.let { snapshot ->
+                        maxOf(
+                            snapshot.staking.blocksProduced24h.coerceAtLeast(0),
+                            (snapshot.telemetry?.fleetYield?.blocks24h ?: 0).coerceAtLeast(0)
+                        )
+                    }
                     PoolOpsPoolsSection(
                         pools = effectivePools,
                         hideBalances = hideBalances,
+                        fleetBlocks24h = authoritativeFleetBlocks24h,
                         currentChainHeight = liveChainHeight,
                         observedBlockTimeSec = countdownBlockTimeSec,
                         nowMs = liveNowMs,
@@ -2317,13 +2324,37 @@ internal data class PoolOpsPoolsCollapsedSummary(
     val alertTone: PoolOpsPoolsAlertTone
 )
 
-internal fun summarizePoolOpsPools(pools: List<PoolOpsPoolSnapshot>): PoolOpsPoolsCollapsedSummary {
+internal fun formatPoolOpsSaturationPct(pct: Double): String {
+    if (!pct.isFinite() || pct <= 0.0) return "0.0%"
+    val oneDec = String.format(Locale.US, "%.1f", pct)
+    if (pct != 100.0 && (oneDec == "100.0" || pct in 99.95..100.05)) {
+        val twoDec = String.format(Locale.US, "%.2f", pct)
+        if (twoDec != "100.00") return "$twoDec%"
+        return if (pct < 100.0) "99.99%" else "100.01%"
+    }
+    return "$oneDec%"
+}
+
+internal fun summarizePoolOpsPools(
+    pools: List<PoolOpsPoolSnapshot>,
+    fleetBlocks24h: Int? = null
+): PoolOpsPoolsCollapsedSummary {
     val operatedCount = pools.count { it.role.equals("OPERATED", ignoreCase = true) }
     val watchedCount = (pools.size - operatedCount).coerceAtLeast(0)
     val totalStakedMl = pools.sumOf { p ->
         p.totalStakedMl.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
     }
-    val blocks24h = pools.sumOf { it.blocksProduced24h.coerceAtLeast(0) }
+    val operatedBlocks24h = pools
+        .filter { it.role.equals("OPERATED", ignoreCase = true) }
+        .sumOf { it.blocksProduced24h.coerceAtLeast(0) }
+    val watchedBlocks24h = pools
+        .filter { !it.role.equals("OPERATED", ignoreCase = true) }
+        .sumOf { it.blocksProduced24h.coerceAtLeast(0) }
+    val blocks24h = if (fleetBlocks24h != null && fleetBlocks24h >= 0 && operatedCount > 0) {
+        fleetBlocks24h + watchedBlocks24h
+    } else {
+        operatedBlocks24h + watchedBlocks24h
+    }
     val rewards24hMl = pools.sumOf { p ->
         p.rewardsEarned24hMl.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
     }
@@ -2383,6 +2414,7 @@ internal fun summarizePoolOpsPools(pools: List<PoolOpsPoolSnapshot>): PoolOpsPoo
 internal fun PoolOpsPoolsSection(
     pools: List<PoolOpsPoolSnapshot>,
     hideBalances: Boolean = false,
+    fleetBlocks24h: Int? = null,
     currentChainHeight: Long = 0L,
     observedBlockTimeSec: Double = 120.0,
     nowMs: Long = System.currentTimeMillis(),
@@ -2452,7 +2484,9 @@ internal fun PoolOpsPoolsSection(
         }
 
         if (!isExpanded) {
-            val summary = remember(pools) { summarizePoolOpsPools(pools) }
+            val summary = remember(pools, fleetBlocks24h) {
+                summarizePoolOpsPools(pools, fleetBlocks24h = fleetBlocks24h)
+            }
             val accentColor = when (summary.alertTone) {
                 PoolOpsPoolsAlertTone.CRITICAL -> FieryRed
                 PoolOpsPoolsAlertTone.WARNING -> WhaleGold
@@ -2483,7 +2517,7 @@ internal fun PoolOpsPoolsSection(
             }
             val statusLine = when {
                 alertParts.isNotEmpty() -> alertParts.joinToString(" • ")
-                summary.maxSaturationPct > 0.0 -> "All healthy • Max sat ${String.format(Locale.US, "%.1f%%", summary.maxSaturationPct)}"
+                summary.maxSaturationPct > 0.0 -> "All healthy • Max sat ${formatPoolOpsSaturationPct(summary.maxSaturationPct)}"
                 else -> "All healthy"
             }
 
@@ -2632,7 +2666,7 @@ internal fun PoolOpsPoolRowCard(
             fontSize = 11.sp,
             softWrap = true
         )
-        if (pool.totalStakedMl > 0.0 || pool.operatorPledgeMl > 0.0 || pool.delegatorCount > 0 || pool.blocksProduced7d > 0) {
+        if (pool.totalStakedMl > 0.0 || pool.operatorPledgeMl > 0.0 || pool.delegatorCount > 0 || pool.blocksProduced7d > 0 || pool.blocksSignedTotal > 0) {
             val totalStakeStr = if (hideBalances) "•••• ML" else "${String.format(Locale.US, "%,.0f", pool.totalStakedMl)} ML"
             val pledgeStr = if (hideBalances) "••••" else String.format(Locale.US, "%,.0f", pool.operatorPledgeMl)
             val delgStr = if (hideBalances) "••••" else String.format(Locale.US, "%,.0f", pool.delegatedBalanceMl)
@@ -2645,6 +2679,9 @@ internal fun PoolOpsPoolRowCard(
                 }
                 if (pool.blocksProduced7d > 0) {
                     add("7d: ${pool.blocksProduced7d} blk")
+                }
+                if (pool.blocksSignedTotal > 0 && pool.blocksSignedTotal > pool.blocksProduced7d) {
+                    add("Total: ${pool.blocksSignedTotal} blk")
                 }
                 if (pool.costPerBlockMl > 0.0) {
                     add("Cost ${String.format(Locale.US, "%.1f", pool.costPerBlockMl)} ML")
@@ -2673,7 +2710,7 @@ internal fun PoolOpsPoolRowCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Saturation ${String.format(Locale.US, "%.1f%%", satPct)}",
+                        text = "Saturation ${formatPoolOpsSaturationPct(satPct)}",
                         color = satAccent,
                         fontFamily = RobotoMonoFontFamily,
                         fontWeight = FontWeight.Bold,

@@ -89,8 +89,9 @@ class WalletBalanceRefreshRegressionTest {
             "ml_poolops_operator_cold_vault_v1",
             "ml_pool_payouts_destination_prefs_v1",
             "ml_poolops_companion_store_v1",
+            "ml_pool_operator_ui_prefs_v1",
             "mintlayer_aio_privacy_prefs_v1",
-            "mintlayer_notification_prefs",
+            "mintlayer_phone_notification_prefs",
             "mintlayer_verified_wallet_snapshots_v3"
         ).forEach { name ->
             app.getSharedPreferences(name, android.content.Context.MODE_PRIVATE).edit().clear().commit()

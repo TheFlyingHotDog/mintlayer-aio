@@ -40,6 +40,7 @@ import com.example.data.model.MarketVenueItem
 import com.example.data.model.VenueDiscoveryState
 import com.example.data.model.WalletLabelType
 import com.example.data.model.WalletSummary
+import com.example.data.model.sanitizedNonNegativeMl
 import com.example.data.remote.MintlayerApiV2Client
 import com.example.data.remote.MintlayerApiV2Config
 import com.example.data.remote.MintlayerLockType
@@ -828,6 +829,8 @@ class MintlayerRepository(
         val totalSentMl: Double = 0.0,
         val totalStakedHistoricalMl: Double = 0.0,
         val totalUnstakedMl: Double = 0.0,
+        val totalPoolPledgesFundedMl: Double = 0.0,
+        val fundedPoolPledgeCount: Int = 0,
         val netStakingRewardsMl: Double = 0.0,
         val internalChangeHopsCount: Int = 0,
         val lastActiveTimestamp: Long,
@@ -842,6 +845,8 @@ class MintlayerRepository(
         val singleAddressSentMl: Double = totalSentMl,
         val singleAddressStakedHistoricalMl: Double = totalStakedHistoricalMl,
         val singleAddressUnstakedMl: Double = totalUnstakedMl,
+        val singleAddressPoolPledgesFundedMl: Double = totalPoolPledgesFundedMl,
+        val singleAddressFundedPoolPledgeCount: Int = fundedPoolPledgeCount,
         val singleAddressTxCount: Int = 0,
         val singleAddressSpendableUtxoCount: Int = spendableUtxoCount,
         val singleAddressLockedUtxoCount: Int = lockedUtxoCount,
@@ -884,7 +889,92 @@ class MintlayerRepository(
             mls01Tokens.isNotEmpty() ||
             derivedAddresses.size > 1 ||
             totalReceivedMl > 0.0 ||
-            totalSentMl > 0.0
+            totalSentMl > 0.0 ||
+            totalPoolPledgesFundedMl.sanitizedNonNegativeMl() > 0.0
+    }
+
+    private fun reScopeSingleAddressSnapshotForMember(
+        data: CachedOnChainWalletData,
+        memberAddress: String,
+        sourceAddress: String
+    ): CachedOnChainWalletData {
+        val cleanMember = memberAddress.trim()
+        val isPool = isPoolEntityAddress(cleanMember)
+        val sanitizedClusterPledgeMl = if (isPool) 0.0 else data.totalPoolPledgesFundedMl.sanitizedNonNegativeMl()
+        val sanitizedClusterPledgeCount = if (isPool) 0 else data.fundedPoolPledgeCount.coerceAtLeast(0)
+        if (cleanMember.equals(sourceAddress.trim(), ignoreCase = true)) {
+            return data.copy(
+                totalPoolPledgesFundedMl = sanitizedClusterPledgeMl,
+                fundedPoolPledgeCount = sanitizedClusterPledgeCount,
+                singleAddressPoolPledgesFundedMl = if (isPool) 0.0 else data.singleAddressPoolPledgesFundedMl.sanitizedNonNegativeMl(),
+                singleAddressFundedPoolPledgeCount = if (isPool) 0 else data.singleAddressFundedPoolPledgeCount.coerceAtLeast(0)
+            )
+        }
+        if (isPool) {
+            return data.copy(
+                totalPoolPledgesFundedMl = 0.0,
+                fundedPoolPledgeCount = 0,
+                singleAddressPoolPledgesFundedMl = 0.0,
+                singleAddressFundedPoolPledgeCount = 0
+            )
+        }
+        val memberInfo = data.derivedAddresses.firstOrNull {
+            it.address.equals(cleanMember, ignoreCase = true)
+        }
+        val memberDlgs = data.delegations.filter {
+            it.spendDestination.equals(cleanMember, ignoreCase = true)
+        }
+        val memberFlows = data.liveFlows.filter {
+            it.derivedAddressUsed.equals(cleanMember, ignoreCase = true)
+        }.take(160)
+        val memberUnbondingLocks = data.unbondingLocks.filter {
+            it.destinationAddress.equals(cleanMember, ignoreCase = true)
+        }
+        return if (memberInfo != null) {
+            data.copy(
+                totalPoolPledgesFundedMl = sanitizedClusterPledgeMl,
+                fundedPoolPledgeCount = sanitizedClusterPledgeCount,
+                hasSingleAddressSnapshot = true,
+                singleAddressLiquidMl = memberInfo.liquidBalanceMl,
+                singleAddressLockedMl = memberInfo.lockedBalanceMl,
+                singleAddressStakedMl = memberInfo.stakedBalanceMl,
+                singleAddressReceivedMl = memberInfo.totalReceivedMl,
+                singleAddressSentMl = memberInfo.totalSentMl,
+                singleAddressStakedHistoricalMl = memberDlgs.sumOf { maxOf(it.historicalStakedMl, it.stakedAmountMl) },
+                singleAddressUnstakedMl = memberDlgs.sumOf { it.historicalUnstakedMl },
+                singleAddressPoolPledgesFundedMl = memberInfo.poolPledgesFundedMl.sanitizedNonNegativeMl(),
+                singleAddressFundedPoolPledgeCount = memberInfo.fundedPoolPledgeCount.coerceAtLeast(0),
+                singleAddressTxCount = memberInfo.txCount,
+                singleAddressSpendableUtxoCount = memberInfo.spendableUtxoCount,
+                singleAddressLockedUtxoCount = memberInfo.lockedUtxoCount,
+                singleAddressDelegations = memberDlgs,
+                singleAddressFlows = memberFlows,
+                singleAddressTokens = memberInfo.mls01Tokens,
+                singleAddressUnbondingLocks = memberUnbondingLocks
+            )
+        } else {
+            data.copy(
+                totalPoolPledgesFundedMl = sanitizedClusterPledgeMl,
+                fundedPoolPledgeCount = sanitizedClusterPledgeCount,
+                hasSingleAddressSnapshot = false,
+                singleAddressLiquidMl = 0.0,
+                singleAddressLockedMl = 0.0,
+                singleAddressStakedMl = 0.0,
+                singleAddressReceivedMl = 0.0,
+                singleAddressSentMl = 0.0,
+                singleAddressStakedHistoricalMl = 0.0,
+                singleAddressUnstakedMl = 0.0,
+                singleAddressPoolPledgesFundedMl = 0.0,
+                singleAddressFundedPoolPledgeCount = 0,
+                singleAddressTxCount = 0,
+                singleAddressSpendableUtxoCount = 0,
+                singleAddressLockedUtxoCount = 0,
+                singleAddressDelegations = memberDlgs,
+                singleAddressFlows = memberFlows,
+                singleAddressTokens = emptyList(),
+                singleAddressUnbondingLocks = memberUnbondingLocks
+            )
+        }
     }
 
     internal fun mergeClusterSnapshots(
@@ -892,22 +982,45 @@ class MintlayerRepository(
         fresh: CachedOnChainWalletData,
         searchedAddress: String
     ): CachedOnChainWalletData {
-        if (fresh.isAuthoritativeLiveScan) {
-            return fresh
+        val isPool = isPoolEntityAddress(searchedAddress)
+        fun sanitizeDerivedList(list: List<HdDerivedAddressInfo>): List<HdDerivedAddressInfo> =
+            list.map { d ->
+                val zeroPledge = isPool || isPoolEntityAddress(d.address)
+                d.copy(
+                    poolPledgesFundedMl = if (zeroPledge) 0.0 else d.poolPledgesFundedMl.sanitizedNonNegativeMl(),
+                    fundedPoolPledgeCount = if (zeroPledge) 0 else d.fundedPoolPledgeCount.coerceAtLeast(0)
+                )
+            }
+        val sanitizedFresh = fresh.copy(
+            totalPoolPledgesFundedMl = if (isPool) 0.0 else fresh.totalPoolPledgesFundedMl.sanitizedNonNegativeMl(),
+            fundedPoolPledgeCount = if (isPool) 0 else fresh.fundedPoolPledgeCount.coerceAtLeast(0),
+            singleAddressPoolPledgesFundedMl = if (isPool) 0.0 else fresh.singleAddressPoolPledgesFundedMl.sanitizedNonNegativeMl(),
+            singleAddressFundedPoolPledgeCount = if (isPool) 0 else fresh.singleAddressFundedPoolPledgeCount.coerceAtLeast(0),
+            derivedAddresses = sanitizeDerivedList(fresh.derivedAddresses)
+        )
+        if (sanitizedFresh.isAuthoritativeLiveScan) {
+            return sanitizedFresh
         }
-        if (previous == null || !previous.hasMeaningfulOnChainData()) return fresh
-        if (!fresh.hasMeaningfulOnChainData()) {
-            return previous.copy(timestampMs = fresh.timestampMs)
+        if (previous == null || !previous.hasMeaningfulOnChainData()) return sanitizedFresh
+        if (!sanitizedFresh.hasMeaningfulOnChainData()) {
+            return previous.copy(
+                timestampMs = sanitizedFresh.timestampMs,
+                derivedAddresses = sanitizeDerivedList(previous.derivedAddresses),
+                totalPoolPledgesFundedMl = if (isPool) 0.0 else previous.totalPoolPledgesFundedMl.sanitizedNonNegativeMl(),
+                fundedPoolPledgeCount = if (isPool) 0 else previous.fundedPoolPledgeCount.coerceAtLeast(0),
+                singleAddressPoolPledgesFundedMl = if (isPool) 0.0 else previous.singleAddressPoolPledgesFundedMl.sanitizedNonNegativeMl(),
+                singleAddressFundedPoolPledgeCount = if (isPool) 0 else previous.singleAddressFundedPoolPledgeCount.coerceAtLeast(0)
+            )
         }
 
-        val unstakeIncreasedOnChain = fresh.totalUnstakedMl > previous.totalUnstakedMl + 0.0001
+        val unstakeIncreasedOnChain = sanitizedFresh.totalUnstakedMl > previous.totalUnstakedMl + 0.0001
 
         // 1. Merge discovered delegations by delegationId
         val mergedDelegationMap = linkedMapOf<String, WalletDelegationInfo>()
         previous.delegations.forEach { prevDlg ->
             mergedDelegationMap[prevDlg.delegationId.lowercase()] = prevDlg
         }
-        fresh.delegations.forEach { freshDlg ->
+        sanitizedFresh.delegations.forEach { freshDlg ->
             val dKey = freshDlg.delegationId.lowercase()
             val prevDlg = mergedDelegationMap[dKey]
             if (prevDlg == null) {
@@ -1009,22 +1122,28 @@ class MintlayerRepository(
         val freshDerivedLowers = hashSetOf<String>()
         val freshVerifiedAddrs = hashSetOf<String>()
         val preservedPrevLockAddrs = hashSetOf<String>()
-        val freshCleanUnbondingLocks = fresh.unbondingLocks.filter {
+        val freshCleanUnbondingLocks = sanitizedFresh.unbondingLocks.filter {
             it.lockType != MintlayerLockType.POOL_STAKER_LOCK
         }
         val freshLocksAddrLowers = freshCleanUnbondingLocks.mapNotNullTo(HashSet()) { lk ->
             lk.destinationAddress.trim().lowercase().takeIf { it.isNotBlank() }
         }
-        previous.derivedAddresses.forEach { prevAddr ->
+        sanitizeDerivedList(previous.derivedAddresses).forEach { prevAddr ->
             mergedDerivedMap[prevAddr.address.lowercase()] = prevAddr
         }
-        fresh.derivedAddresses.forEach { freshAddr ->
+        sanitizedFresh.derivedAddresses.forEach { freshAddr ->
             val aKey = freshAddr.address.lowercase()
             freshDerivedLowers.add(aKey)
             val prevAddr = mergedDerivedMap[aKey]
+            val zeroPledge = isPool || isPoolEntityAddress(freshAddr.address)
+            val sanitizedFreshPledgeMl = if (zeroPledge) 0.0 else freshAddr.poolPledgesFundedMl.sanitizedNonNegativeMl()
+            val sanitizedFreshPledgeCount = if (zeroPledge) 0 else freshAddr.fundedPoolPledgeCount.coerceAtLeast(0)
             if (prevAddr == null) {
-                mergedDerivedMap[aKey] = freshAddr
-                if (freshAddr.utxoVerified || fresh.utxoCrossChecked) {
+                mergedDerivedMap[aKey] = freshAddr.copy(
+                    poolPledgesFundedMl = sanitizedFreshPledgeMl,
+                    fundedPoolPledgeCount = sanitizedFreshPledgeCount
+                )
+                if (freshAddr.utxoVerified || sanitizedFresh.utxoCrossChecked) {
                     freshVerifiedAddrs.add(aKey)
                 }
             } else {
@@ -1039,7 +1158,7 @@ class MintlayerRepository(
                     (prevAddr.lockedBalanceMl > 0.0 || freshAddr.lockedBalanceMl > 0.0)
                 ) {
                     preservedPrevLockAddrs.add(aKey)
-                } else if (freshAddr.utxoVerified || fresh.utxoCrossChecked || freshAddr.lockedBalanceMl <= 0.0) {
+                } else if (freshAddr.utxoVerified || sanitizedFresh.utxoCrossChecked || freshAddr.lockedBalanceMl <= 0.0) {
                     freshVerifiedAddrs.add(aKey)
                 }
                 val resolvedLiquid = if (freshNodeLikelyTimedOut) prevAddr.liquidBalanceMl else freshAddr.liquidBalanceMl
@@ -1065,6 +1184,16 @@ class MintlayerRepository(
                     ),
                     totalReceivedMl = maxOf(prevAddr.totalReceivedMl, freshAddr.totalReceivedMl),
                     totalSentMl = maxOf(prevAddr.totalSentMl, freshAddr.totalSentMl),
+                    poolPledgesFundedMl = if (zeroPledge) {
+                        0.0
+                    } else {
+                        maxOf(prevAddr.poolPledgesFundedMl.sanitizedNonNegativeMl(), sanitizedFreshPledgeMl)
+                    },
+                    fundedPoolPledgeCount = if (zeroPledge) {
+                        0
+                    } else {
+                        maxOf(prevAddr.fundedPoolPledgeCount.coerceAtLeast(0), sanitizedFreshPledgeCount)
+                    },
                     txCount = resolvedTxCount,
                     hopDepth = if (freshAddr.hopDepth != 0 || prevAddr.hopDepth == 0) freshAddr.hopDepth else prevAddr.hopDepth,
                     linkedViaAddress = freshAddr.linkedViaAddress.ifBlank { prevAddr.linkedViaAddress },
@@ -1105,7 +1234,7 @@ class MintlayerRepository(
         )
 
         // 3. Merge live coin flow events without duplicates
-        val mergedFlows = (fresh.liveFlows + previous.liveFlows)
+        val mergedFlows = (sanitizedFresh.liveFlows + previous.liveFlows)
             .distinctBy { "${it.txHash.lowercase()}_${it.flowCategory.name}_${it.derivedAddressUsed.lowercase()}_${it.id}" }
             .sortedByDescending { it.timestamp }
 
@@ -1113,18 +1242,50 @@ class MintlayerRepository(
         val mergedLiquidMl = finalDerivedList.sumOf { it.liquidBalanceMl }
         val mergedLockedMl = finalDerivedList.sumOf { it.lockedBalanceMl }
         val mergedStakedMl = mergedDelegations.filter { !it.isHistoricalUnstaked }.sumOf { it.stakedAmountMl }
-        val mergedSentMl = maxOf(previous.totalSentMl, fresh.totalSentMl)
-        val mergedReceivedMl = maxOf(previous.totalReceivedMl, fresh.totalReceivedMl)
-        val mergedStakedHistoricalMl = maxOf(previous.totalStakedHistoricalMl, fresh.totalStakedHistoricalMl)
-        val mergedUnstakedMl = maxOf(previous.totalUnstakedMl, fresh.totalUnstakedMl)
-        val mergedRewardsMl = maxOf(previous.netStakingRewardsMl, fresh.netStakingRewardsMl)
-        val mergedInternalHops = maxOf(previous.internalChangeHopsCount, fresh.internalChangeHopsCount)
-        val mergedTokens = fresh.mls01Tokens.ifEmpty { previous.mls01Tokens }
+        val mergedSentMl = maxOf(previous.totalSentMl, sanitizedFresh.totalSentMl)
+        val mergedReceivedMl = maxOf(previous.totalReceivedMl, sanitizedFresh.totalReceivedMl)
+        val mergedStakedHistoricalMl = maxOf(previous.totalStakedHistoricalMl, sanitizedFresh.totalStakedHistoricalMl)
+        val mergedUnstakedMl = maxOf(previous.totalUnstakedMl, sanitizedFresh.totalUnstakedMl)
+        val mergedPoolPledgesFundedMl = if (isPool) {
+            0.0
+        } else {
+            maxOf(
+                previous.totalPoolPledgesFundedMl.sanitizedNonNegativeMl(),
+                sanitizedFresh.totalPoolPledgesFundedMl
+            )
+        }
+        val mergedFundedPoolPledgeCount = if (isPool) {
+            0
+        } else {
+            maxOf(
+                previous.fundedPoolPledgeCount.coerceAtLeast(0),
+                sanitizedFresh.fundedPoolPledgeCount
+            )
+        }
+        val mergedSinglePoolPledgesFundedMl = if (isPool) {
+            0.0
+        } else {
+            maxOf(
+                if (previous.hasSingleAddressSnapshot) previous.singleAddressPoolPledgesFundedMl.sanitizedNonNegativeMl() else 0.0,
+                if (sanitizedFresh.hasSingleAddressSnapshot) sanitizedFresh.singleAddressPoolPledgesFundedMl else 0.0
+            )
+        }
+        val mergedSingleFundedPoolPledgeCount = if (isPool) {
+            0
+        } else {
+            maxOf(
+                if (previous.hasSingleAddressSnapshot) previous.singleAddressFundedPoolPledgeCount.coerceAtLeast(0) else 0,
+                if (sanitizedFresh.hasSingleAddressSnapshot) sanitizedFresh.singleAddressFundedPoolPledgeCount else 0
+            )
+        }
+        val mergedRewardsMl = maxOf(previous.netStakingRewardsMl, sanitizedFresh.netStakingRewardsMl)
+        val mergedInternalHops = maxOf(previous.internalChangeHopsCount, sanitizedFresh.internalChangeHopsCount)
+        val mergedTokens = sanitizedFresh.mls01Tokens.ifEmpty { previous.mls01Tokens }
         val mergedSpendableUtxos = finalDerivedList.sumOf { it.spendableUtxoCount }
         val mergedLockedUtxos = finalDerivedList.sumOf { it.lockedUtxoCount }
         val mergedSourceLabel = when {
             finalDerivedList.size > 1 -> "Mintlayer API v2 HD Cluster (${finalDerivedList.size} Derived Addrs)"
-            else -> fresh.dataSourceLabel.ifBlank { previous.dataSourceLabel }
+            else -> sanitizedFresh.dataSourceLabel.ifBlank { previous.dataSourceLabel }
         }
 
         val liveTipForMerge = _marketOverview.value.latestBlockHeight.takeIf { it > 0L } ?: 0L
@@ -1136,8 +1297,8 @@ class MintlayerRepository(
                     destLower in preservedPrevLockAddrs -> true
                     destLower in freshLocksAddrLowers -> false
                     destLower in freshVerifiedAddrs -> false
-                    freshCleanUnbondingLocks.isEmpty() && !fresh.utxoCrossChecked && mergedLockedMl > 0.0 -> true
-                    destLower.isNotBlank() && (mergedDerivedMap[destLower]?.lockedBalanceMl ?: 0.0) > 0.0 && !fresh.utxoCrossChecked -> true
+                    freshCleanUnbondingLocks.isEmpty() && !sanitizedFresh.utxoCrossChecked && mergedLockedMl > 0.0 -> true
+                    destLower.isNotBlank() && (mergedDerivedMap[destLower]?.lockedBalanceMl ?: 0.0) > 0.0 && !sanitizedFresh.utxoCrossChecked -> true
                     else -> false
                 }
             }
@@ -1146,7 +1307,7 @@ class MintlayerRepository(
             .distinctBy { "${it.sourceTxId.trim().lowercase()}:${it.outputIndex}" }
 
         val searchedLower = searchedAddress.trim().lowercase()
-        val freshCleanSingleLocks = fresh.singleAddressUnbondingLocks.filter {
+        val freshCleanSingleLocks = sanitizedFresh.singleAddressUnbondingLocks.filter {
             it.lockType != MintlayerLockType.POOL_STAKER_LOCK
         }
         val mergedSingleUnbondingLocks = when {
@@ -1157,14 +1318,14 @@ class MintlayerRepository(
                         (it.destinationAddress.isBlank() || it.destinationAddress.equals(searchedAddress, ignoreCase = true))
                 }
                 .map { if (liveTipForMerge > 0L) it.withLiveChainHeight(liveTipForMerge) else it }
-            fresh.singleAddressLockedMl <= 0.0 || fresh.utxoCrossChecked -> emptyList()
+            sanitizedFresh.singleAddressLockedMl <= 0.0 || sanitizedFresh.utxoCrossChecked -> emptyList()
             else -> previous.singleAddressUnbondingLocks
                 .filter { it.lockType != MintlayerLockType.POOL_STAKER_LOCK }
                 .map { if (liveTipForMerge > 0L) it.withLiveChainHeight(liveTipForMerge) else it }
         }
 
-        return fresh.copy(
-            timestampMs = fresh.timestampMs,
+        return sanitizedFresh.copy(
+            timestampMs = sanitizedFresh.timestampMs,
             liquidBalanceMl = mergedLiquidMl,
             lockedBalanceMl = mergedLockedMl,
             stakedBalanceMl = mergedStakedMl,
@@ -1174,18 +1335,22 @@ class MintlayerRepository(
             mls01Tokens = mergedTokens,
             spendableUtxoCount = mergedSpendableUtxos,
             lockedUtxoCount = mergedLockedUtxos,
-            utxoCrossChecked = fresh.utxoCrossChecked || previous.utxoCrossChecked,
+            utxoCrossChecked = sanitizedFresh.utxoCrossChecked || previous.utxoCrossChecked,
             totalReceivedMl = mergedReceivedMl,
             totalSentMl = mergedSentMl,
             totalStakedHistoricalMl = mergedStakedHistoricalMl,
             totalUnstakedMl = mergedUnstakedMl,
+            totalPoolPledgesFundedMl = mergedPoolPledgesFundedMl,
+            fundedPoolPledgeCount = mergedFundedPoolPledgeCount,
+            singleAddressPoolPledgesFundedMl = mergedSinglePoolPledgesFundedMl,
+            singleAddressFundedPoolPledgeCount = mergedSingleFundedPoolPledgeCount,
             netStakingRewardsMl = mergedRewardsMl,
             internalChangeHopsCount = mergedInternalHops,
-            lastActiveTimestamp = maxOf(previous.lastActiveTimestamp, fresh.lastActiveTimestamp),
+            lastActiveTimestamp = maxOf(previous.lastActiveTimestamp, sanitizedFresh.lastActiveTimestamp),
             dataSourceLabel = mergedSourceLabel,
             unbondingLocks = mergedClusterUnbondingLocks,
             singleAddressUnbondingLocks = mergedSingleUnbondingLocks,
-            statusNote = if (mergedLiquidMl + mergedLockedMl + mergedStakedMl > 0.0 || mergedDelegations.isNotEmpty()) null else fresh.statusNote
+            statusNote = if (mergedLiquidMl + mergedLockedMl + mergedStakedMl > 0.0 || mergedDelegations.isNotEmpty()) null else sanitizedFresh.statusNote
         )
     }
 
@@ -1237,6 +1402,8 @@ class MintlayerRepository(
             totalSentMl = summary.totalSentMl,
             totalStakedHistoricalMl = summary.totalStakedHistoricalMl,
             totalUnstakedMl = summary.totalUnstakedMl,
+            totalPoolPledgesFundedMl = summary.totalPoolPledgesFundedMl,
+            fundedPoolPledgeCount = summary.fundedPoolPledgeCount,
             netStakingRewardsMl = summary.netStakingRewardsMl,
             internalChangeHopsCount = summary.internalChangeHopsCount,
             lastActiveTimestamp = summary.lastActiveTimestamp,
@@ -1251,6 +1418,8 @@ class MintlayerRepository(
             singleAddressSentMl = summary.singleAddressSentMl,
             singleAddressStakedHistoricalMl = summary.singleAddressStakedHistoricalMl,
             singleAddressUnstakedMl = summary.singleAddressUnstakedMl,
+            singleAddressPoolPledgesFundedMl = summary.singleAddressPoolPledgesFundedMl,
+            singleAddressFundedPoolPledgeCount = summary.singleAddressFundedPoolPledgeCount,
             singleAddressTxCount = summary.singleAddressTxCount,
             singleAddressSpendableUtxoCount = summary.singleAddressSpendableUtxoCount,
             singleAddressLockedUtxoCount = summary.singleAddressLockedUtxoCount,
@@ -1271,7 +1440,12 @@ class MintlayerRepository(
             memberAddrs.forEach { memberAddr ->
                 val mKey = memberAddr.lowercase()
                 val prevMember = lastValidNonZeroWalletCache[mKey]
-                lastValidNonZeroWalletCache[mKey] = mergeClusterSnapshots(prevMember, merged, memberAddr)
+                val scopedForMember = reScopeSingleAddressSnapshotForMember(
+                    data = merged,
+                    memberAddress = memberAddr,
+                    sourceAddress = clean
+                )
+                lastValidNonZeroWalletCache[mKey] = mergeClusterSnapshots(prevMember, scopedForMember, memberAddr)
             }
         }
     }
@@ -6247,7 +6421,17 @@ class MintlayerRepository(
                 ?: existingCache?.takeIf { it.hasMeaningfulOnChainData() }
                 ?: if (!isPoolEntityAddress(normalized)) {
                     getKnownClusterMembers(normalized).firstNotNullOfOrNull { member ->
-                        if (isPoolEntityAddress(member)) null else lastValidNonZeroWalletCache[member.lowercase()]
+                        if (isPoolEntityAddress(member)) {
+                            null
+                        } else {
+                            lastValidNonZeroWalletCache[member.lowercase()]?.let { memberSnap ->
+                                reScopeSingleAddressSnapshotForMember(
+                                    data = memberSnap,
+                                    memberAddress = normalized,
+                                    sourceAddress = member
+                                )
+                            }
+                        }
                     }
                 } else {
                     null
@@ -6397,9 +6581,14 @@ class MintlayerRepository(
                     allClusterAddrs.forEach { memberAddr ->
                         val mKey = memberAddr.lowercase()
                         val existingMemberLock = lastValidNonZeroWalletCache[mKey]
+                        val scopedForMember = reScopeSingleAddressSnapshotForMember(
+                            data = resolvedData,
+                            memberAddress = memberAddr,
+                            sourceAddress = normalized
+                        )
                         val mergedForMember = mergeClusterSnapshots(
                             previous = existingMemberLock,
-                            fresh = resolvedData,
+                            fresh = scopedForMember,
                             searchedAddress = memberAddr
                         )
                         lastValidNonZeroWalletCache[mKey] = mergedForMember
@@ -6449,6 +6638,16 @@ class MintlayerRepository(
                     stakedBalanceMl = stakedBalanceMl,
                     totalReceivedMl = onChainData.totalReceivedMl,
                     totalSentMl = onChainData.totalSentMl,
+                    poolPledgesFundedMl = if (isPoolEntityAddress(normalized)) {
+                        0.0
+                    } else {
+                        onChainData.singleAddressPoolPledgesFundedMl.sanitizedNonNegativeMl()
+                    },
+                    fundedPoolPledgeCount = if (isPoolEntityAddress(normalized)) {
+                        0
+                    } else {
+                        onChainData.singleAddressFundedPoolPledgeCount.coerceAtLeast(0)
+                    },
                     txCount = liveFlows.size,
                     hopDepth = 0,
                     discoveryDirection = "SEED",
@@ -6610,6 +6809,8 @@ class MintlayerRepository(
             totalSentMl = onChainData.totalSentMl,
             totalStakedHistoricalMl = onChainData.totalStakedHistoricalMl,
             totalUnstakedMl = onChainData.totalUnstakedMl,
+            totalPoolPledgesFundedMl = onChainData.totalPoolPledgesFundedMl,
+            fundedPoolPledgeCount = onChainData.fundedPoolPledgeCount,
             netStakingRewardsMl = onChainData.netStakingRewardsMl,
             internalChangeHopsCount = onChainData.internalChangeHopsCount,
             totalWithdrawnFromExchanges = cexTaggedInflowsMl,
@@ -6647,6 +6848,8 @@ class MintlayerRepository(
             singleAddressSentMl = onChainData.singleAddressSentMl,
             singleAddressStakedHistoricalMl = onChainData.singleAddressStakedHistoricalMl,
             singleAddressUnstakedMl = onChainData.singleAddressUnstakedMl,
+            singleAddressPoolPledgesFundedMl = onChainData.singleAddressPoolPledgesFundedMl,
+            singleAddressFundedPoolPledgeCount = onChainData.singleAddressFundedPoolPledgeCount,
             singleAddressTxCount = onChainData.singleAddressTxCount,
             singleAddressSpendableUtxoCount = onChainData.singleAddressSpendableUtxoCount,
             singleAddressLockedUtxoCount = onChainData.singleAddressLockedUtxoCount,
@@ -6747,12 +6950,18 @@ class MintlayerRepository(
         var totalExternalSentMl: Double = 0.0
         var totalStakedHistoricalMl: Double = 0.0
         var totalUnstakedMl: Double = 0.0
+        var totalPoolPledgeAtoms: BigInteger = BigInteger.ZERO
+        val fundedPoolIds = linkedSetOf<String>()
+        val perAddressPoolPledgeAtoms = mutableMapOf<String, BigInteger>()
+        val perAddressFundedPoolIds = mutableMapOf<String, MutableSet<String>>()
         var internalChangeHopsCount: Int = 0
 
         var singleAddressReceivedMl: Double = 0.0
         var singleAddressSentMl: Double = 0.0
         var singleAddressStakedHistMl: Double = 0.0
         var singleAddressUnstakedMl: Double = 0.0
+        var singleAddressPoolPledgeAtoms: BigInteger = BigInteger.ZERO
+        val singleAddressFundedPoolIds = linkedSetOf<String>()
 
         fun isKnownCexAddress(addr: String): Boolean {
             val clean = addr.trim()
@@ -7589,6 +7798,13 @@ class MintlayerRepository(
                 val descriptionPrefix: String
             )
 
+            data class CreatedStakePoolOutput(
+                val poolId: String,
+                val pledgeAtoms: BigInteger,
+                val pledgeMl: Double,
+                val decommKey: String
+            )
+
             // Pre-pass: Auto-detect external multi-recipient omnibus CEX/bridge batch payout vaults in allTxMap
             for (txObj in allTxMap.values) {
                 val inArr = txObj.optJSONArray("inputs")
@@ -7670,6 +7886,7 @@ class MintlayerRepository(
                 var hasSingleSeedInput = false
                 var hasSingleSeedAnyInput = false
                 val clusterInputAddrsInTx = mutableListOf<String>()
+                val clusterCoinInputAddrsInTx = mutableListOf<String>()
                 val externalInputAddrsInTx = mutableListOf<String>()
                 val nonSeedInputAddrsInTx = mutableListOf<String>()
                 // P2-18: Preserve EVERY DelegationBalance input in multi-delegation unstake txs instead
@@ -7730,6 +7947,7 @@ class MintlayerRepository(
                                 if (isCoinUtxo) {
                                     hasClusterInput = true
                                     clusterInputMl += amt
+                                    clusterCoinInputAddrsInTx.add(dest)
                                 }
                                 clusterInputAddrsInTx.add(dest)
                                 if (dest.equals(normalized, ignoreCase = true)) {
@@ -7805,7 +8023,7 @@ class MintlayerRepository(
                 val nonSeedOutputsByDest = linkedMapOf<String, Double>()
                 val delegatedOutputs = mutableListOf<Pair<String, Double>>()
                 val createdDelegationIdOutputs = mutableListOf<Triple<String, String, String>>()
-                val createdStakePoolOutputs = mutableListOf<Triple<String, Double, String>>()
+                val createdStakePoolOutputs = mutableListOf<CreatedStakePoolOutput>()
                 val protocolSwapOutflows = mutableListOf<ProtocolSwapOutflow>()
                 var hasDataDepositRollupOut = false
                 var hasDexOrderOutputHint = false
@@ -7890,10 +8108,22 @@ class MintlayerRepository(
                                 val dataObj = outObj.optJSONObject("data")
                                 val poolId = outObj.optString("pool_id", "")
                                     .ifBlank { dataObj?.optString("pool_id", "") ?: "" }
-                                val pledgeAmt = parseApiAmount(dataObj?.optJSONObject("amount") ?: dataObj?.optJSONObject("pledge")) ?: 40_000.0
+                                    .trim()
+                                val pledgeAtoms = parseApiAmountAtoms(dataObj?.optJSONObject("amount"))
+                                    ?: parseApiAmountAtoms(dataObj?.optJSONObject("pledge"))
+                                    ?: parseApiAmountAtoms(outObj.optJSONObject("value")?.optJSONObject("amount"))
+                                    ?: parseApiAmountAtoms(outObj.optJSONObject("amount"))
                                 val decommKey = extractCreateStakePoolDecommKey(outObj)
-                                if (poolId.isNotBlank()) {
-                                    createdStakePoolOutputs.add(Triple(poolId, pledgeAmt, decommKey))
+                                if (poolId.isNotBlank() && pledgeAtoms != null && pledgeAtoms > BigInteger.ZERO) {
+                                    val pledgeMl = MintlayerNetwork.atomsBigIntegerToDecimalMl(pledgeAtoms)
+                                    createdStakePoolOutputs.add(
+                                        CreatedStakePoolOutput(
+                                            poolId = poolId,
+                                            pledgeAtoms = pledgeAtoms,
+                                            pledgeMl = pledgeMl,
+                                            decommKey = decommKey
+                                        )
+                                    )
                                 }
                             }
                             "CreateOrder" -> {
@@ -8160,7 +8390,7 @@ class MintlayerRepository(
                             val singleAccountedOut = singleTotalSeedRecv +
                                 nonSeedOutputsByDest.values.sum() +
                                 delegatedOutputs.sumOf { it.second } +
-                                createdStakePoolOutputs.sumOf { it.second } +
+                                createdStakePoolOutputs.sumOf { it.pledgeMl } +
                                 feeMl
                             val residualDexMl = (singleSeedCoinInputMl - singleAccountedOut).coerceAtLeast(0.0)
                             if (residualDexMl > 0.0001) {
@@ -8230,6 +8460,34 @@ class MintlayerRepository(
                                 )
                             )
                         }
+                    }
+                }
+
+                // Evaluate CreateStakePool pledges funded by this single address independently of net-gain / unstake branches
+                if (!isDirectPoolLookup && (hasSingleSeedInput || isSingleOwnedUnstake) && createdStakePoolOutputs.isNotEmpty()) {
+                    createdStakePoolOutputs.forEachIndexed { pIdx, poolOut ->
+                        if (singleAddressFundedPoolIds.add(poolOut.poolId.lowercase())) {
+                            singleAddressPoolPledgeAtoms += poolOut.pledgeAtoms
+                        }
+                        singleAddrFlowEvents.add(
+                            WalletCoinFlowEvent(
+                                id = "single_pool_${txId}_$pIdx",
+                                txHash = txId,
+                                timestamp = txTimestampMs,
+                                isIncoming = false,
+                                amountMl = poolOut.pledgeMl,
+                                totalUsd = poolOut.pledgeMl * currentPrice,
+                                counterpartyAddress = poolOut.poolId,
+                                counterpartyLabel = WalletLabelType.RETAIL,
+                                counterpartyName = "Staking Pool (${poolOut.poolId})",
+                                exchange = null,
+                                flowTitle = "PLEDGED ${String.format(java.util.Locale.US, "%,.2f", poolOut.pledgeMl)} ML TO STAKING POOL",
+                                flowDescription = "Single-address CreateStakePool ($txId • $confirmations confirmations) pledging ${String.format(java.util.Locale.US, "%,.2f", poolOut.pledgeMl)} ML to initialize Staking Pool ${poolOut.poolId}.",
+                                flowCategory = WalletFlowCategory.STAKED,
+                                derivedAddressUsed = normalized,
+                                originProofTier = "ON_CHAIN_CONFIRMED"
+                            )
+                        )
                     }
                 }
 
@@ -8350,31 +8608,6 @@ class MintlayerRepository(
                             }
                         }
 
-                        if (createdStakePoolOutputs.isNotEmpty()) {
-                            createdStakePoolOutputs.forEachIndexed { pIdx, (poolId, pledgeAmt, _) ->
-                                realFlowEvents.add(
-                                    (WalletCoinFlowEvent(
-                                        id = "ontx_pool_${txId}_$pIdx",
-                                        txHash = txId,
-                                        timestamp = txTimestampMs,
-                                        isIncoming = false,
-                                        amountMl = pledgeAmt,
-                                        totalUsd = pledgeAmt * currentPrice,
-                                        counterpartyAddress = poolId,
-                                        counterpartyLabel = WalletLabelType.RETAIL,
-                                        counterpartyName = "Staking Pool ($poolId)",
-                                        exchange = null,
-                                        flowTitle = "PLEDGED ${String.format("%,.2f", pledgeAmt)} ML TO STAKING POOL",
-                                        flowDescription = "Verified Mintlayer Mainnet CreateStakePool ($txId • $confirmations confirmations). Pledged ${String.format("%,.2f", pledgeAmt)} ML from HD address $primaryActiveDerivedAddr to initialize Staking Pool $poolId.$changeNote",
-                                        flowCategory = WalletFlowCategory.STAKED,
-                                        derivedAddressUsed = primaryActiveDerivedAddr,
-                                    originProofTier = "ON_CHAIN_CONFIRMED"
-                                )
-                                )
-                                )
-                            }
-                        }
-
                         if (externalOutputsByDest.isNotEmpty()) {
                             externalOutputsByDest.entries.forEachIndexed { sIdx, (destAddr, sentAmt) ->
                                 totalExternalSentMl += sentAmt
@@ -8443,7 +8676,7 @@ class MintlayerRepository(
                             val accountedMl = changeReturnedMl +
                                 externalOutputsByDest.values.sum() +
                                 delegatedOutputs.sumOf { it.second } +
-                                createdStakePoolOutputs.sumOf { it.second } +
+                                createdStakePoolOutputs.sumOf { it.pledgeMl } +
                                 feeMl
                             val residualDexSpendMl = (clusterInputMl - accountedMl).coerceAtLeast(0.0)
                             if (residualDexSpendMl > 0.0001) {
@@ -8585,6 +8818,65 @@ class MintlayerRepository(
                                 )
                             )
                         }
+                    }
+                }
+
+                // Evaluate CreateStakePool pledges funded by the HD cluster independently of net-gain / unstake branches
+                if ((hasClusterInput || clusterInputMl > 0.0 || isClusterOwnedUnstake) && createdStakePoolOutputs.isNotEmpty()) {
+                    val changeTargetAddrForPool = clusterOutputAddrsInTx.firstOrNull() ?: ""
+                    val changeNoteForPool = if (clusterTotalRecvCoinMl > 0.0 && changeTargetAddrForPool.isNotBlank()) {
+                        " Remaining ${String.format(java.util.Locale.US, "%,.2f", clusterTotalRecvCoinMl)} ML UTXO change moved to derived HD address $changeTargetAddrForPool."
+                    } else ""
+                    val fundingAddrKeys = buildSet {
+                        clusterCoinInputAddrsInTx.forEach { add(it.lowercase()) }
+                        if (isClusterOwnedUnstake) {
+                            ownedUnstakeInputs.forEach { (dId, _) ->
+                                val dest = discoveredDelegations[dId.lowercase()]?.spendDestination
+                                if (!dest.isNullOrBlank() && clusterAddresses.containsKey(dest.lowercase())) {
+                                    add(dest.lowercase())
+                                }
+                            }
+                        }
+                        if (isEmpty()) {
+                            add(primaryActiveDerivedAddr.lowercase())
+                        }
+                    }
+                    val poolFundingDisplayAddr = fundingAddrKeys
+                        .firstNotNullOfOrNull { clusterAddresses[it] }
+                        ?: primaryActiveDerivedAddr
+                    createdStakePoolOutputs.forEachIndexed { pIdx, poolOut ->
+                        val pKey = poolOut.poolId.lowercase()
+                        if (!isDirectPoolLookup) {
+                            if (fundedPoolIds.add(pKey)) {
+                                totalPoolPledgeAtoms += poolOut.pledgeAtoms
+                            }
+                            fundingAddrKeys.forEach { addrKey ->
+                                val addrPoolIds = perAddressFundedPoolIds.getOrPut(addrKey) { linkedSetOf() }
+                                if (addrPoolIds.add(pKey)) {
+                                    perAddressPoolPledgeAtoms[addrKey] =
+                                        (perAddressPoolPledgeAtoms[addrKey] ?: BigInteger.ZERO) + poolOut.pledgeAtoms
+                                }
+                            }
+                        }
+                        realFlowEvents.add(
+                            WalletCoinFlowEvent(
+                                id = "ontx_pool_${txId}_$pIdx",
+                                txHash = txId,
+                                timestamp = txTimestampMs,
+                                isIncoming = false,
+                                amountMl = poolOut.pledgeMl,
+                                totalUsd = poolOut.pledgeMl * currentPrice,
+                                counterpartyAddress = poolOut.poolId,
+                                counterpartyLabel = WalletLabelType.RETAIL,
+                                counterpartyName = "Staking Pool (${poolOut.poolId})",
+                                exchange = null,
+                                flowTitle = "PLEDGED ${String.format(java.util.Locale.US, "%,.2f", poolOut.pledgeMl)} ML TO STAKING POOL",
+                                flowDescription = "Verified Mintlayer Mainnet CreateStakePool ($txId • $confirmations confirmations). Pledged ${String.format(java.util.Locale.US, "%,.2f", poolOut.pledgeMl)} ML from HD address $poolFundingDisplayAddr to initialize Staking Pool ${poolOut.poolId}.$changeNoteForPool",
+                                flowCategory = WalletFlowCategory.STAKED,
+                                derivedAddressUsed = poolFundingDisplayAddr,
+                                originProofTier = "ON_CHAIN_CONFIRMED"
+                            )
+                        )
                     }
                 }
             }
@@ -8938,6 +9230,14 @@ class MintlayerRepository(
                     stakedBalanceMl = addrStakedMl,
                     totalReceivedMl = perAddressReceivedMl[lKey] ?: 0.0,
                     totalSentMl = perAddressSentMl[lKey] ?: 0.0,
+                    poolPledgesFundedMl = if (isDirectPoolLookup) {
+                        0.0
+                    } else {
+                        MintlayerNetwork.atomsBigIntegerToDecimalMl(
+                            perAddressPoolPledgeAtoms[lKey] ?: BigInteger.ZERO
+                        ).sanitizedNonNegativeMl()
+                    },
+                    fundedPoolPledgeCount = if (isDirectPoolLookup) 0 else (perAddressFundedPoolIds[lKey]?.size ?: 0),
                     txCount = node?.txHistoryIds?.size ?: 0,
                     hopDepth = addressHopDepth[lKey] ?: 0,
                     linkedViaAddress = addressLinkedVia[lKey] ?: "",
@@ -9077,6 +9377,12 @@ class MintlayerRepository(
                 totalSentMl = totalExternalSentMl,
                 totalStakedHistoricalMl = effectiveStakedHistoricalMl,
                 totalUnstakedMl = totalUnstakedMl,
+                totalPoolPledgesFundedMl = if (isDirectPoolLookup) {
+                    0.0
+                } else {
+                    MintlayerNetwork.atomsBigIntegerToDecimalMl(totalPoolPledgeAtoms).sanitizedNonNegativeMl()
+                },
+                fundedPoolPledgeCount = if (isDirectPoolLookup) 0 else fundedPoolIds.size,
                 netStakingRewardsMl = totalNetStakingRewardsMl,
                 internalChangeHopsCount = internalChangeHopsCount,
                 lastActiveTimestamp = sortedFlows.firstOrNull()?.timestamp ?: now,
@@ -9091,6 +9397,12 @@ class MintlayerRepository(
                 singleAddressSentMl = singleAddressSentMl,
                 singleAddressStakedHistoricalMl = if (singleAddressStakedHistMl > 0.0) singleAddressStakedHistMl else singleStakedMl,
                 singleAddressUnstakedMl = singleAddressUnstakedMl,
+                singleAddressPoolPledgesFundedMl = if (isDirectPoolLookup) {
+                    0.0
+                } else {
+                    MintlayerNetwork.atomsBigIntegerToDecimalMl(singleAddressPoolPledgeAtoms).sanitizedNonNegativeMl()
+                },
+                singleAddressFundedPoolPledgeCount = if (isDirectPoolLookup) 0 else singleAddressFundedPoolIds.size,
                 singleAddressTxCount = seedNode?.txHistoryIds?.size ?: sortedSingleFlows.size,
                 singleAddressSpendableUtxoCount = seedNode?.spendableUtxoCount ?: 0,
                 singleAddressLockedUtxoCount = seedNode?.lockedUtxoCount ?: 0,

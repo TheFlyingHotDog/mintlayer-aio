@@ -250,21 +250,29 @@ class StakingStatsAndBech32mToggleRobolectricTest {
         )
 
         val vm1 = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
-        assertEquals(Bech32mDisplayMode.FULL, vm1.notificationPreferences.value.bech32mDisplayMode)
+        try {
+            assertEquals(Bech32mDisplayMode.FULL, vm1.notificationPreferences.value.bech32mDisplayMode)
 
-        vm1.toggleBech32mDisplayMode()
-        assertEquals(Bech32mDisplayMode.COMPACT, vm1.notificationPreferences.value.bech32mDisplayMode)
-        assertEquals(
-            Bech32mDisplayMode.COMPACT,
-            MintlayerNotificationHelper.loadPreferences(app).bech32mDisplayMode
-        )
+            vm1.toggleBech32mDisplayMode()
+            assertEquals(Bech32mDisplayMode.COMPACT, vm1.notificationPreferences.value.bech32mDisplayMode)
+            assertEquals(
+                Bech32mDisplayMode.COMPACT,
+                MintlayerNotificationHelper.loadPreferences(app).bech32mDisplayMode
+            )
+        } finally {
+            vm1.closeForTest()
+        }
 
         // Fresh ViewModel instance restores COMPACT from SharedPreferences
         val vm2 = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
-        assertEquals(Bech32mDisplayMode.COMPACT, vm2.notificationPreferences.value.bech32mDisplayMode)
+        try {
+            assertEquals(Bech32mDisplayMode.COMPACT, vm2.notificationPreferences.value.bech32mDisplayMode)
 
-        vm2.setBech32mDisplayMode(Bech32mDisplayMode.FULL)
-        assertEquals(Bech32mDisplayMode.FULL, vm2.notificationPreferences.value.bech32mDisplayMode)
+            vm2.setBech32mDisplayMode(Bech32mDisplayMode.FULL)
+            assertEquals(Bech32mDisplayMode.FULL, vm2.notificationPreferences.value.bech32mDisplayMode)
+        } finally {
+            vm2.closeForTest()
+        }
     }
 
     @Test

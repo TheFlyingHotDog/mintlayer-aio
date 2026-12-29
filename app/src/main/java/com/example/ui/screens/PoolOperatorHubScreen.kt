@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
@@ -155,6 +157,25 @@ import java.util.Locale
 import javax.crypto.Cipher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+internal object PoolOperatorNoticePrefs {
+    private const val PREFS_NAME = "ml_pool_operator_ui_prefs_v1"
+    private const val KEY_COMPANION_NOTICE_DISMISSED = "companion_notice_dismissed"
+
+    fun isCompanionNoticeDismissed(context: Context): Boolean =
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_COMPANION_NOTICE_DISMISSED, false)
+
+    fun setCompanionNoticeDismissed(context: Context, dismissed: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_COMPANION_NOTICE_DISMISSED, dismissed)
+            .apply()
+    }
+}
 
 @Composable
 fun PoolOperatorHubScreen(
@@ -182,8 +203,14 @@ fun PoolOperatorHubScreen(
     var sweepDialogRole by remember { mutableStateOf<PoolOperatorWalletRole?>(null) }
     var isMigratingLegacyVault by remember { mutableStateOf(false) }
     var showMigrateLegacyConfirm by remember { mutableStateOf(false) }
+    var isCompanionNoticeDismissed by remember(context) {
+        mutableStateOf(PoolOperatorNoticePrefs.isCompanionNoticeDismissed(context))
+    }
+    val listState = rememberLazyListState()
+    val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
 
     LazyColumn(
+        state = listState,
         modifier = modifier
             .fillMaxSize()
             .background(Color.Transparent)
@@ -196,8 +223,15 @@ fun PoolOperatorHubScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(spacing.cardVerticalGap)
     ) {
-        item(key = "pool_operator_ml_poolops_notice") {
-            PoolOperatorCompanionNoticeCard()
+        if (!isCompanionNoticeDismissed) {
+            item(key = "pool_operator_ml_poolops_notice") {
+                PoolOperatorCompanionNoticeCard(
+                    onDismiss = {
+                        isCompanionNoticeDismissed = true
+                        PoolOperatorNoticePrefs.setCompanionNoticeDismissed(context, true)
+                    }
+                )
+            }
         }
 
         item(key = "pool_operator_separation_overview") {
@@ -263,6 +297,30 @@ fun PoolOperatorHubScreen(
 
         item(key = "pool_operator_node_monitor") {
             PoolOpsMonitorHost(viewModel = viewModel)
+        }
+
+        if (isCompanionNoticeDismissed) {
+            item(key = "pool_operator_restore_notice") {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    TextButton(
+                        onClick = {
+                            isCompanionNoticeDismissed = false
+                            PoolOperatorNoticePrefs.setCompanionNoticeDismissed(context, false)
+                            coroutineScope.launch { listState.animateScrollToItem(0) }
+                        },
+                        modifier = Modifier.testTag("pool_operator_restore_notice_btn")
+                    ) {
+                        Text(
+                            text = "Show ML-PoolOps Operator Suite intro",
+                            color = TextSecondary,
+                            fontSize = 14.sp
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -587,7 +645,9 @@ fun PoolOperatorHubScreen(
 }
 
 @Composable
-private fun PoolOperatorCompanionNoticeCard() {
+private fun PoolOperatorCompanionNoticeCard(
+    onDismiss: () -> Unit
+) {
     val spacing = currentCardSpacing()
     Surface(
         color = SurfaceDark,
@@ -607,7 +667,22 @@ private fun PoolOperatorCompanionNoticeCard() {
                 subtitle = "FOR ML-POOLOPS DESKTOP OPERATORS",
                 iconKind = Mintlayer3dIconKind.POOLOPS_PC_SAFETY,
                 accentColor = NeonCyan,
-                titleColor = NeonCyan
+                titleColor = NeonCyan,
+                trailing = {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("pool_operator_companion_notice_close_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close Dedicated ML-PoolOps Operator Suite notice",
+                            tint = TextMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             )
             Text(
                 text = "This section is for pool operators managing Mintlayer staking pools with the ML-PoolOps PC companion. Harvested rewards sweep directly into your Main Wallet (zero double-sweep fees), while your 40,000+ ML pool pledges stay protected by an isolated Cold Decommission Vault that signs decommission requests right here. Standard delegators can stake directly from Delegate & Pools without ML-PoolOps.",

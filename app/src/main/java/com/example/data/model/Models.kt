@@ -838,6 +838,9 @@ data class Mls01TokenBalance(
     val iconUrl: String = ""
 )
 
+internal fun Double.sanitizedNonNegativeMl(): Double =
+    if (isFinite() && this > 0.0) this else 0.0
+
 data class HdDerivedAddressInfo(
     val address: String,
     val roleLabel: String,
@@ -846,6 +849,8 @@ data class HdDerivedAddressInfo(
     val stakedBalanceMl: Double = 0.0,
     val totalReceivedMl: Double = 0.0,
     val totalSentMl: Double = 0.0,
+    val poolPledgesFundedMl: Double = 0.0,
+    val fundedPoolPledgeCount: Int = 0,
     val txCount: Int = 0,
     val hopDepth: Int = 0,
     val linkedViaAddress: String = "",
@@ -921,6 +926,8 @@ data class WalletSummary(
     val totalSentMl: Double = 0.0,
     val totalStakedHistoricalMl: Double = 0.0,
     val totalUnstakedMl: Double = 0.0,
+    val totalPoolPledgesFundedMl: Double = 0.0,
+    val fundedPoolPledgeCount: Int = 0,
     val netStakingRewardsMl: Double = (stakedBalanceMl + totalUnstakedMl - totalStakedHistoricalMl).coerceAtLeast(0.0),
     val internalChangeHopsCount: Int = 0,
     val dataSourceLabel: String = "Mintlayer Mainnet Indexer API v2 (/address, /spendable-utxos & /all-utxos)",
@@ -959,6 +966,8 @@ data class WalletSummary(
     val singleAddressSentMl: Double = totalSentMl,
     val singleAddressStakedHistoricalMl: Double = totalStakedHistoricalMl,
     val singleAddressUnstakedMl: Double = totalUnstakedMl,
+    val singleAddressPoolPledgesFundedMl: Double = totalPoolPledgesFundedMl,
+    val singleAddressFundedPoolPledgeCount: Int = fundedPoolPledgeCount,
     val singleAddressTxCount: Int = tradeCount,
     val singleAddressSpendableUtxoCount: Int = spendableUtxoCount,
     val singleAddressLockedUtxoCount: Int = lockedUtxoCount,
@@ -999,6 +1008,8 @@ fun WalletSummary.projectForScope(mode: WalletScopeMode): WalletSummary {
     val extFlowCount = singleAddressFlows.count {
         it.flowCategory != WalletFlowCategory.INTERNAL_HD_CHANGE
     }
+    val singlePledgeMl = singleAddressPoolPledgesFundedMl.sanitizedNonNegativeMl()
+    val singlePledgeCount = singleAddressFundedPoolPledgeCount.coerceAtLeast(0)
     val singleNode = derivedAddresses.firstOrNull { it.address.equals(address, ignoreCase = true) }
         ?.copy(
             roleLabel = "Single Searched Address",
@@ -1007,6 +1018,8 @@ fun WalletSummary.projectForScope(mode: WalletScopeMode): WalletSummary {
             stakedBalanceMl = singleAddressStakedMl,
             totalReceivedMl = singleAddressReceivedMl,
             totalSentMl = singleAddressSentMl,
+            poolPledgesFundedMl = singlePledgeMl,
+            fundedPoolPledgeCount = singlePledgeCount,
             txCount = singleAddressTxCount,
             hopDepth = 0,
             utxoVerified = utxoCrossChecked,
@@ -1022,6 +1035,8 @@ fun WalletSummary.projectForScope(mode: WalletScopeMode): WalletSummary {
             stakedBalanceMl = singleAddressStakedMl,
             totalReceivedMl = singleAddressReceivedMl,
             totalSentMl = singleAddressSentMl,
+            poolPledgesFundedMl = singlePledgeMl,
+            fundedPoolPledgeCount = singlePledgeCount,
             txCount = singleAddressTxCount,
             hopDepth = 0,
             utxoVerified = utxoCrossChecked,
@@ -1056,6 +1071,8 @@ fun WalletSummary.projectForScope(mode: WalletScopeMode): WalletSummary {
         totalSentMl = singleAddressSentMl,
         totalStakedHistoricalMl = singleAddressStakedHistoricalMl,
         totalUnstakedMl = singleAddressUnstakedMl,
+        totalPoolPledgesFundedMl = singlePledgeMl,
+        fundedPoolPledgeCount = singlePledgeCount,
         netStakingRewardsMl = singleRewards,
         internalChangeHopsCount = 0,
         totalWithdrawnFromExchanges = cexIn,

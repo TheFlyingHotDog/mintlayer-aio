@@ -277,16 +277,33 @@ class PoolOpsCompanionTest {
                   "effective_apy_percent": 11.4,
                   "delegator_count": 37,
                   "blocks_produced_24h": 3,
+                  "blocks_produced_7d": 12,
+                  "blocks_produced_30d": 41,
+                  "blocks_signed_total": 88,
                   "health_flags": ["HEALTHY", "LOW_LAG"]
+                },
+                {
+                  "pool_id": "mpool1qqqlegacyserver",
+                  "pool_name": "Legacy Server Pool",
+                  "role": "OPERATED",
+                  "blocks_produced_24h": 1
                 }
               ]
             }
         """.trimIndent()
         val pools = PoolOpsCompanionClient.parsePoolsJson(poolsJson)
-        assertEquals(1, pools.size)
+        assertEquals(2, pools.size)
         assertEquals("Alpha Staker", pools[0].poolName)
         assertEquals(3.5, pools[0].marginPercent, 0.001)
+        assertEquals(3, pools[0].blocksProduced24h)
+        assertEquals(12, pools[0].blocksProduced7d)
+        assertEquals(41, pools[0].blocksProduced30d)
+        assertEquals(88, pools[0].blocksSignedTotal)
         assertEquals(listOf("HEALTHY", "LOW_LAG"), pools[0].healthFlags)
+        // Backward-compatible defaults when older ML-PoolOps omits additive 30d/total fields
+        assertEquals(1, pools[1].blocksProduced24h)
+        assertEquals(0, pools[1].blocksProduced30d)
+        assertEquals(0, pools[1].blocksSignedTotal)
 
         // Canonical dedupe keys per POOLOPS_INTEROP.md Section 5
         val decomm = PoolOpsSseEvent(eventId = "e1", eventType = "pool_decommissioned", poolId = "MPool1AbC")

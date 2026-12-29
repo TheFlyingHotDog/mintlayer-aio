@@ -175,7 +175,7 @@ fun WalletDetailBottomSheet(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "DEEP DIVE WALLET DOSSIER",
+                        text = "WALLET OVERVIEW",
                         style = MaterialTheme.typography.titleMedium,
                         color = if (wallet.isSaved) WhaleGold else NeonCyan,
                         fontFamily = RobotoMonoFontFamily,
@@ -384,6 +384,15 @@ fun WalletDetailBottomSheet(
                 val exactStakedMl = String.format(java.util.Locale.US, "%,.2f", wallet.stakedBalanceMl)
                 val exactHistStakedMl = String.format(java.util.Locale.US, "%,.2f", wallet.totalStakedHistoricalMl)
                 val exactUnstakedMl = String.format(java.util.Locale.US, "%,.2f", wallet.totalUnstakedMl)
+                val cleanWalletAddress = wallet.address.trim()
+                val isPoolEntity = cleanWalletAddress.startsWith("mpool1", ignoreCase = true) ||
+                    cleanWalletAddress.startsWith("mpo1", ignoreCase = true)
+                val fundedPoolPledgesMl = if (!isPoolEntity && wallet.totalPoolPledgesFundedMl.isFinite() && wallet.totalPoolPledgesFundedMl > 0.0) {
+                    wallet.totalPoolPledgesFundedMl
+                } else {
+                    0.0
+                }
+                val exactPoolPledgesMl = String.format(java.util.Locale.US, "%,.2f", fundedPoolPledgesMl)
                 val exactReceivedMl = String.format(java.util.Locale.US, "%,.2f", wallet.totalReceivedMl)
                 val exactSentMl = String.format(java.util.Locale.US, "%,.2f", wallet.totalSentMl)
 
@@ -459,6 +468,23 @@ fun WalletDetailBottomSheet(
                         valueColor = if (wallet.totalStakedHistoricalMl > 0.0) MintlayerGreen else TextSecondary,
                         modifier = Modifier.fillMaxWidth().testTag("deep_dive_staking_history_box")
                     )
+                    if (fundedPoolPledgesMl > 0.0) {
+                        val poolCountLabel = if (wallet.fundedPoolPledgeCount > 0) {
+                            "${wallet.fundedPoolPledgeCount} Pool(s) Launched"
+                        } else {
+                            "CreateStakePool"
+                        }
+                        QuickDossierMetricBox(
+                            label = "POOL PLEDGES FUNDED",
+                            value = "$exactPoolPledgesMl ML",
+                            subValue = "$poolCountLabel • Held by mpool1 / Cold Decomm (excl. from Controlled)",
+                            valueColor = WhaleGold,
+                            leadingIcon = {
+                                com.example.ui.components.CoinOrTokenIcon(symbol = "ML", size = 18.dp)
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("deep_dive_pool_pledges_funded_box")
+                        )
+                    }
                     QuickDossierMetricBox(
                         label = "WALLET ADDRESSES",
                         value = "${projection.filteredDerivedAddresses.size.coerceAtLeast(1)} Addresses",

@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppPrivacyAndLockStore
 import com.example.poolops.PoolOpsCompanionTelemetry
@@ -37,6 +38,7 @@ import com.example.ui.components.PoolOpsPoolsAlertTone
 import com.example.ui.components.PoolOpsPoolsSection
 import com.example.ui.components.formatAutopilotCountdownLabel
 import com.example.ui.components.formatBlockLuckSummary
+import com.example.ui.components.formatPoolOpsSaturationPct
 import com.example.ui.components.summarizePoolOpsPools
 import com.example.ui.theme.MyApplicationTheme
 import com.example.widget.MintlayerAioWidgetProvider
@@ -669,5 +671,248 @@ class PoolOpsMonitorAndWidgetUpgradesTest {
         // Tap header toggle -> collapses back
         composeTestRule.onNodeWithTag("poolops_pools_toggle_btn").performScrollTo().performClick()
         composeTestRule.onNodeWithTag("poolops_pools_collapsed_summary").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun upgrade9_walletDossier_displaysPoolPledgesFundedOnlyForOperatorWalletsWithoutInflatingTotalControlled() {
+        val operatorHotWallet = com.example.data.model.WalletSummary(
+            address = "mtc1qxw3ja0000000000000000000000000000000000000006ehppz",
+            liquidBalanceMl = 7.27,
+            lockedBalanceMl = 0.0,
+            stakedBalanceMl = 6_086_097.28,
+            totalControlledMl = 6_086_104.55,
+            estimatedBalance = 6_086_104.55,
+            totalReceivedMl = 6_564_000.0,
+            totalSentMl = 0.0,
+            totalStakedHistoricalMl = 6_083_982.64,
+            totalUnstakedMl = 0.0,
+            netStakingRewardsMl = 2_214.64,
+            totalPoolPledgesFundedMl = 480_000.0,
+            fundedPoolPledgeCount = 12
+        )
+        val retailWallet = operatorHotWallet.copy(
+            address = "mtc1qretail0000000000000000000000000000000000000000000",
+            totalPoolPledgesFundedMl = 0.0,
+            fundedPoolPledgeCount = 0
+        )
+        val directPoolEntity = operatorHotWallet.copy(
+            address = "mpool1qpoolentity0000000000000000000000000000000000000",
+            totalPoolPledgesFundedMl = 40_000.0,
+            fundedPoolPledgeCount = 1
+        )
+        val activeWallet = androidx.compose.runtime.mutableStateOf(operatorHotWallet)
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                com.example.ui.dialogs.WalletDetailBottomSheet(
+                    wallet = activeWallet.value,
+                    onDismiss = {},
+                    onSaveWallet = { _, _, _, _, _ -> },
+                    onRemoveWallet = {}
+                )
+            }
+        }
+
+        // 1. Operator hot wallet renders WALLET OVERVIEW header and POOL PLEDGES FUNDED without adding it to TOTAL CONTROLLED ML
+        composeTestRule.onNodeWithText("WALLET OVERVIEW").assertIsDisplayed()
+        composeTestRule.onNodeWithText("DEEP DIVE WALLET DOSSIER").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("deep_dive_total_controlled_box").assertIsDisplayed()
+        composeTestRule.onNodeWithText("6,086,104.55 ML").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("deep_dive_pool_pledges_funded_box").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("POOL PLEDGES FUNDED").assertIsDisplayed()
+        composeTestRule.onNodeWithText("480,000.00 ML").assertIsDisplayed()
+        composeTestRule.onNodeWithText("12 Pool(s) Launched • Held by mpool1 / Cold Decomm (excl. from Controlled)")
+            .assertIsDisplayed()
+
+        // 2. Retail wallet with 0 pool pledges hides POOL PLEDGES FUNDED cleanly
+        activeWallet.value = retailWallet
+        composeTestRule.waitForIdle()
+        assertEquals(
+            0,
+            composeTestRule.onAllNodesWithTag("deep_dive_pool_pledges_funded_box").fetchSemanticsNodes().size
+        )
+
+        // 3. Direct mpool1 lookup never shows redundant POOL PLEDGES FUNDED box
+        activeWallet.value = directPoolEntity
+        composeTestRule.waitForIdle()
+        assertEquals(
+            0,
+            composeTestRule.onAllNodesWithTag("deep_dive_pool_pledges_funded_box").fetchSemanticsNodes().size
+        )
+    }
+
+    @Test
+    fun upgrade10_poolOperatorSuiteNotice_canBeClosedPersistedAndRestored() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        com.example.ui.screens.PoolOperatorNoticePrefs.setCompanionNoticeDismissed(app, false)
+        val vm = com.example.ui.viewmodel.MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+        val remountEpoch = androidx.compose.runtime.mutableStateOf(0)
+        try {
+            composeTestRule.setContent {
+                MyApplicationTheme {
+                    androidx.compose.runtime.key(remountEpoch.value) {
+                        com.example.ui.screens.PoolOperatorHubScreen(viewModel = vm)
+                    }
+                }
+            }
+
+            // Initially visible with Close button
+            composeTestRule.onNodeWithTag("pool_operator_companion_notice_card").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("pool_operator_companion_notice_close_btn").assertIsDisplayed().performClick()
+            composeTestRule.waitForIdle()
+
+            // Card dismissed & persisted in SharedPreferences; 2-tier custody card stays visible
+            assertEquals(
+                0,
+                composeTestRule.onAllNodesWithTag("pool_operator_companion_notice_card").fetchSemanticsNodes().size
+            )
+            assertTrue(com.example.ui.screens.PoolOperatorNoticePrefs.isCompanionNoticeDismissed(app))
+            composeTestRule.onNodeWithTag("pool_operator_separation_card").assertIsDisplayed()
+
+            // Fresh composition remount must keep the notice hidden from persisted SharedPreferences
+            remountEpoch.value = 1
+            composeTestRule.waitForIdle()
+            assertEquals(
+                0,
+                composeTestRule.onAllNodesWithTag("pool_operator_companion_notice_card").fetchSemanticsNodes().size
+            )
+            composeTestRule.onNodeWithTag("pool_operator_separation_card").assertIsDisplayed()
+
+            // Restore link at bottom brings the intro card back and clears persisted flag
+            composeTestRule.onNodeWithTag("pool_operator_hub_screen")
+                .performScrollToNode(androidx.compose.ui.test.hasTestTag("pool_operator_restore_notice_btn"))
+            composeTestRule.onNodeWithTag("pool_operator_restore_notice_btn").assertIsDisplayed().performClick()
+            composeTestRule.waitForIdle()
+
+            assertEquals(false, com.example.ui.screens.PoolOperatorNoticePrefs.isCompanionNoticeDismissed(app))
+            composeTestRule.onNodeWithTag("pool_operator_hub_screen")
+                .performScrollToNode(androidx.compose.ui.test.hasTestTag("pool_operator_companion_notice_card"))
+            composeTestRule.onNodeWithTag("pool_operator_companion_notice_card").assertIsDisplayed()
+
+            // Fresh composition remount after restore keeps the intro card visible
+            remountEpoch.value = 2
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("pool_operator_companion_notice_card").assertIsDisplayed()
+        } finally {
+            com.example.ui.screens.PoolOperatorNoticePrefs.setCompanionNoticeDismissed(app, false)
+            vm.closeForTest()
+        }
+    }
+
+    @Test
+    fun upgrade11_poolOpsSummaryUsesFleetBlocks24h_formatsSaturationBoundary_andDisplaysTotalBlocks() {
+        // 1. Saturation boundary formatter prevents 99.99% vs 100.01%/100.05% colliding as "100.0%"
+        assertEquals("99.99%", formatPoolOpsSaturationPct(99.99))
+        assertEquals("99.95%", formatPoolOpsSaturationPct(99.95))
+        assertEquals("99.9%", formatPoolOpsSaturationPct(99.94))
+        assertEquals("100.0%", formatPoolOpsSaturationPct(100.0))
+        assertEquals("100.01%", formatPoolOpsSaturationPct(100.01))
+        assertEquals("100.05%", formatPoolOpsSaturationPct(100.05))
+        assertEquals("100.1%", formatPoolOpsSaturationPct(100.06))
+        assertEquals("99.99%", formatPoolOpsSaturationPct(99.999))
+        assertEquals("100.01%", formatPoolOpsSaturationPct(100.001))
+        assertEquals("0.0%", formatPoolOpsSaturationPct(Double.NaN))
+
+        // 2. Authoritative fleetBlocks24h overrides rounded-to-zero or rounded-up operated pool sums
+        val legacyZeroRoundedPools = (1..11).map { idx ->
+            PoolOpsPoolSnapshot(
+                poolId = "mpool1qop${idx.toString().padStart(2, '0')}000000000000000000000000000000000000000000",
+                poolName = "Pool #${idx.toString().padStart(2, '0')}",
+                role = "OPERATED",
+                totalStakedMl = 599_990.0,
+                saturationPercent = 99.99,
+                blocksProduced24h = 0,
+                rewardsEarned24hMl = 0.0
+            )
+        }
+        val legacySummary = summarizePoolOpsPools(legacyZeroRoundedPools, fleetBlocks24h = 5)
+        assertEquals(5, legacySummary.blocks24h)
+
+        val legacyOverRoundedPools = legacyZeroRoundedPools.map { it.copy(blocksProduced24h = 1) }
+        val overRoundedSummary = summarizePoolOpsPools(legacyOverRoundedPools, fleetBlocks24h = 6)
+        assertEquals(6, overRoundedSummary.blocks24h)
+
+        // Mixed operated + watched preserves watched blocks alongside authoritative fleet 24h count
+        val mixedWithWatched = legacyZeroRoundedPools.take(2) + PoolOpsPoolSnapshot(
+            poolId = "mpool1qwatched000000000000000000000000000000000000000000",
+            poolName = "Watched Pool",
+            role = "WATCHED",
+            blocksProduced24h = 2
+        )
+        assertEquals(7, summarizePoolOpsPools(mixedWithWatched, fleetBlocks24h = 5).blocks24h)
+
+        // Watched-only list ignores operated fleetBlocks24h
+        val watchedOnly = listOf(
+            PoolOpsPoolSnapshot(
+                poolId = "mpool1qwatchedonly00000000000000000000000000000000000000",
+                poolName = "Watched Only",
+                role = "WATCHED",
+                blocksProduced24h = 2
+            )
+        )
+        assertEquals(2, summarizePoolOpsPools(watchedOnly, fleetBlocks24h = 9).blocks24h)
+
+        // 3. UI renders exact 99.99% vs 100.01% saturation, collapsed authoritative 24h count, and lifetime Total blocks
+        val uiPools = listOf(
+            PoolOpsPoolSnapshot(
+                poolId = "mpool1qp500000000000000000000000000000000000000000000000",
+                poolName = "Pool #05",
+                role = "OPERATED",
+                totalStakedMl = 599_990.0,
+                operatorPledgeMl = 40_000.0,
+                delegatedBalanceMl = 559_990.0,
+                saturationPercent = 99.99,
+                blocksProduced24h = 0,
+                blocksProduced7d = 0,
+                blocksSignedTotal = 0
+            ),
+            PoolOpsPoolSnapshot(
+                poolId = "mpool1qp600000000000000000000000000000000000000000000000",
+                poolName = "Pool #06",
+                role = "OPERATED",
+                totalStakedMl = 600_103.0,
+                operatorPledgeMl = 40_007.5,
+                delegatedBalanceMl = 559_990.0,
+                saturationPercent = 100.01,
+                blocksProduced24h = 1,
+                blocksProduced7d = 1,
+                blocksSignedTotal = 4
+            ),
+            PoolOpsPoolSnapshot(
+                poolId = "mpool1qp100000000000000000000000000000000000000000000000",
+                poolName = "Pool #01",
+                role = "OPERATED",
+                isDecommissioned = true,
+                statusLabel = "UNBONDING_LOCK",
+                totalStakedMl = 40_225.48,
+                operatorPledgeMl = 40_225.48,
+                saturationPercent = 6.7,
+                blocksProduced24h = 0,
+                blocksProduced7d = 0,
+                blocksSignedTotal = 2
+            )
+        )
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    PoolOpsPoolsSection(
+                        pools = uiPools,
+                        hideBalances = false,
+                        fleetBlocks24h = 5
+                    )
+                }
+            }
+        }
+
+        // Auto-collapsed (>2 pools) surfaces authoritative fleetBlocks24h = 5
+        composeTestRule.onNodeWithTag("poolops_pools_collapsed_summary").assertIsDisplayed()
+        composeTestRule.onNodeWithText("24h: 5 blk", substring = true).assertIsDisplayed()
+
+        // Expand and verify 99.99% vs 100.01% and Total lifetime blocks
+        composeTestRule.onNodeWithTag("poolops_pools_collapsed_summary").performClick()
+        composeTestRule.onNodeWithText("Saturation 99.99%", substring = true).performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Saturation 100.01%", substring = true).performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Total: 4 blk", substring = true).performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Total: 2 blk", substring = true).performScrollTo().assertIsDisplayed()
     }
 }

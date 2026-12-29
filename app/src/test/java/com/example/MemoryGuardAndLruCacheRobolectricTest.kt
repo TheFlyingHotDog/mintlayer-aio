@@ -194,62 +194,65 @@ class MemoryGuardAndLruCacheRobolectricTest {
     fun verifyClusterFlowCapAndDeduplicatedWithdrawalProjection() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val vm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
-
-        val rootAddr = com.example.data.model.MintlayerBech32mCodec.encode(
-            "mtc",
-            ByteArray(21) { idx -> if (idx == 0) 0 else (idx + 7).toByte() }
-        )
-        val childAddresses = (1..20).map { idx ->
-            HdDerivedAddressInfo(
-                address = String.format(Locale.US, "mtc1qchildclusteraddress%022d", idx),
-                roleLabel = "HD Change #$idx",
-                liquidBalanceMl = 100.0,
-                lockedBalanceMl = 0.0,
-                stakedBalanceMl = 0.0,
-                txCount = 2
+        try {
+            val rootAddr = com.example.data.model.MintlayerBech32mCodec.encode(
+                "mtc",
+                ByteArray(21) { idx -> if (idx == 0) 0 else (idx + 7).toByte() }
             )
-        }
-        val oversizedFlows = (1..320).map { idx ->
-            WalletCoinFlowEvent(
-                id = "flow_$idx",
-                txHash = String.format(Locale.US, "tx_hash_%04d", idx),
-                timestamp = 1_732_000_000_000L + idx * 1_000L,
-                isIncoming = false,
-                amountMl = 50.0,
-                totalUsd = 1.0,
-                counterpartyAddress = "mdelg1qtargetdelegation000000000000000001",
-                counterpartyLabel = WalletLabelType.RETAIL,
-                counterpartyName = "Delegation Stake",
-                flowTitle = "STAKED 50 ML",
-                flowDescription = "Staked",
-                flowCategory = WalletFlowCategory.STAKED,
-                derivedAddressUsed = rootAddr
+            val childAddresses = (1..20).map { idx ->
+                HdDerivedAddressInfo(
+                    address = String.format(Locale.US, "mtc1qchildclusteraddress%022d", idx),
+                    roleLabel = "HD Change #$idx",
+                    liquidBalanceMl = 100.0,
+                    lockedBalanceMl = 0.0,
+                    stakedBalanceMl = 0.0,
+                    txCount = 2
+                )
+            }
+            val oversizedFlows = (1..320).map { idx ->
+                WalletCoinFlowEvent(
+                    id = "flow_$idx",
+                    txHash = String.format(Locale.US, "tx_hash_%04d", idx),
+                    timestamp = 1_732_000_000_000L + idx * 1_000L,
+                    isIncoming = false,
+                    amountMl = 50.0,
+                    totalUsd = 1.0,
+                    counterpartyAddress = "mdelg1qtargetdelegation000000000000000001",
+                    counterpartyLabel = WalletLabelType.RETAIL,
+                    counterpartyName = "Delegation Stake",
+                    flowTitle = "STAKED 50 ML",
+                    flowDescription = "Staked",
+                    flowCategory = WalletFlowCategory.STAKED,
+                    derivedAddressUsed = rootAddr
+                )
+            }
+
+            val incoming = WalletSummary(
+                address = rootAddr,
+                clusterRootAddress = rootAddr,
+                estimatedBalance = 2_000.0,
+                liquidBalanceMl = 2_000.0,
+                totalControlledMl = 2_000.0,
+                derivedAddressCount = childAddresses.size,
+                derivedAddresses = childAddresses,
+                liveFlows = oversizedFlows,
+                singleAddressFlows = oversizedFlows,
+                hasSingleAddressSnapshot = true,
+                isAuthoritativeLiveScan = true,
+                network = NetworkType.MAINNET
             )
+
+            val merged = vm.mergeWalletSummariesMonotonically(incoming, incoming)
+            assertEquals("Cluster liveFlows must be capped at 250 entries", 250, merged.liveFlows.size)
+            assertEquals("Single-address flows must be capped at 160 entries", 160, merged.singleAddressFlows.size)
+            assertEquals("Full balance accuracy across all 20 derived addresses must remain intact", 2_000.0, merged.totalControlledMl, 0.001)
+
+            vm.storeAndPersistVerifiedSummary(rootAddr, merged)
+            assertNotNull(vm.verifiedSummariesFlow.value[rootAddr.lowercase()])
+            assertNotNull(vm.verifiedSummariesFlow.value[childAddresses.first().address.lowercase()])
+        } finally {
+            vm.closeForTest()
         }
-
-        val incoming = WalletSummary(
-            address = rootAddr,
-            clusterRootAddress = rootAddr,
-            estimatedBalance = 2_000.0,
-            liquidBalanceMl = 2_000.0,
-            totalControlledMl = 2_000.0,
-            derivedAddressCount = childAddresses.size,
-            derivedAddresses = childAddresses,
-            liveFlows = oversizedFlows,
-            singleAddressFlows = oversizedFlows,
-            hasSingleAddressSnapshot = true,
-            isAuthoritativeLiveScan = true,
-            network = NetworkType.MAINNET
-        )
-
-        val merged = vm.mergeWalletSummariesMonotonically(incoming, incoming)
-        assertEquals("Cluster liveFlows must be capped at 250 entries", 250, merged.liveFlows.size)
-        assertEquals("Single-address flows must be capped at 160 entries", 160, merged.singleAddressFlows.size)
-        assertEquals("Full balance accuracy across all 20 derived addresses must remain intact", 2_000.0, merged.totalControlledMl, 0.001)
-
-        vm.storeAndPersistVerifiedSummary(rootAddr, merged)
-        assertNotNull(vm.verifiedSummariesFlow.value[rootAddr.lowercase()])
-        assertNotNull(vm.verifiedSummariesFlow.value[childAddresses.first().address.lowercase()])
     }
 
     @Test
@@ -273,22 +276,26 @@ class MemoryGuardAndLruCacheRobolectricTest {
         )
 
         val vm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
-        assertEquals("Fresh ViewModel must start with empty primaryWalletAddress", "", vm.notificationPreferences.value.primaryWalletAddress)
-        assertEquals("Fresh ViewModel must start with empty focusedWalletAddress", "", vm.focusedWalletAddress.value)
-        assertEquals("Fresh ViewModel must start with empty search query", "", vm.walletTrackerSearchQuery.value)
+        try {
+            assertEquals("Fresh ViewModel must start with empty primaryWalletAddress", "", vm.notificationPreferences.value.primaryWalletAddress)
+            assertEquals("Fresh ViewModel must start with empty focusedWalletAddress", "", vm.focusedWalletAddress.value)
+            assertEquals("Fresh ViewModel must start with empty search query", "", vm.walletTrackerSearchQuery.value)
 
-        // Pinning a local wallet works on-device, and unpinning clears it back to empty
-        val localWallet = com.example.data.model.MintlayerBech32mCodec.encode(
-            "mtc",
-            ByteArray(21) { idx -> if (idx == 0) 0 else (idx + 29).toByte() }
-        )
-        vm.setPrimaryWalletAddress(localWallet)
-        assertEquals(localWallet, vm.notificationPreferences.value.primaryWalletAddress)
-        assertEquals(localWallet, vm.focusedWalletAddress.value)
+            // Pinning a local wallet works on-device, and unpinning clears it back to empty
+            val localWallet = com.example.data.model.MintlayerBech32mCodec.encode(
+                "mtc",
+                ByteArray(21) { idx -> if (idx == 0) 0 else (idx + 29).toByte() }
+            )
+            vm.setPrimaryWalletAddress(localWallet)
+            assertEquals(localWallet, vm.notificationPreferences.value.primaryWalletAddress)
+            assertEquals(localWallet, vm.focusedWalletAddress.value)
 
-        vm.clearPrimaryWalletAddress()
-        assertEquals("", vm.notificationPreferences.value.primaryWalletAddress)
-        assertEquals("", vm.focusedWalletAddress.value)
-        assertEquals("", vm.walletTrackerSearchQuery.value)
+            vm.clearPrimaryWalletAddress()
+            assertEquals("", vm.notificationPreferences.value.primaryWalletAddress)
+            assertEquals("", vm.focusedWalletAddress.value)
+            assertEquals("", vm.walletTrackerSearchQuery.value)
+        } finally {
+            vm.closeForTest()
+        }
     }
 }

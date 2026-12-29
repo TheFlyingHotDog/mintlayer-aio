@@ -340,6 +340,8 @@ data class PoolOpsPoolSnapshot(
     val delegatorCount: Int = 0,
     val blocksProduced24h: Int = 0,
     val blocksProduced7d: Int = 0,
+    val blocksProduced30d: Int = 0,
+    val blocksSignedTotal: Int = 0,
     val rewardsEarned24hMl: Double = 0.0,
     val lastParameterChangeHeight: Long = 0L,
     val healthFlags: List<String> = emptyList(),
