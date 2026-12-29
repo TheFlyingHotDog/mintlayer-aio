@@ -313,29 +313,41 @@ class DelegationFilterAndTerminologyRobolectricTest {
             .commit()
 
         // Default on fresh/migrated prefs now hides 0 ML emptied delegations
-        val vm1 = MintlayerSurveillanceViewModel(app)
-        assertTrue(vm1.delegationFilterConfig.value.isActive)
-        assertTrue(vm1.delegationFilterConfig.value.hideZeroBalance)
-        assertEquals(0.0, vm1.delegationFilterConfig.value.minAmountMl, 0.001)
+        val vm1 = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+        try {
+            assertTrue(vm1.delegationFilterConfig.value.isActive)
+            assertTrue(vm1.delegationFilterConfig.value.hideZeroBalance)
+            assertEquals(0.0, vm1.delegationFilterConfig.value.minAmountMl, 0.001)
 
-        vm1.setDelegationMinAmountFilter(100.0)
-        assertEquals(100.0, vm1.delegationFilterConfig.value.minAmountMl, 0.001)
-        assertTrue(vm1.delegationFilterConfig.value.hideZeroBalance)
+            vm1.setDelegationMinAmountFilter(100.0)
+            assertEquals(100.0, vm1.delegationFilterConfig.value.minAmountMl, 0.001)
+            assertTrue(vm1.delegationFilterConfig.value.hideZeroBalance)
+        } finally {
+            vm1.closeForTest()
+        }
 
         // New ViewModel instance must restore persisted cutoff from SharedPreferences
-        val vm2 = MintlayerSurveillanceViewModel(app)
-        assertEquals(100.0, vm2.delegationFilterConfig.value.minAmountMl, 0.001)
-        assertTrue(vm2.delegationFilterConfig.value.hideZeroBalance)
+        val vm2 = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+        try {
+            assertEquals(100.0, vm2.delegationFilterConfig.value.minAmountMl, 0.001)
+            assertTrue(vm2.delegationFilterConfig.value.hideZeroBalance)
 
-        // Reset restores ALL (hideZeroBalance = false) and persists explicit override across restarts
-        vm2.resetDelegationFilter()
-        assertFalse(vm2.delegationFilterConfig.value.isActive)
-        assertFalse(vm2.delegationFilterConfig.value.hideZeroBalance)
-        assertEquals(0.0, vm2.delegationFilterConfig.value.minAmountMl, 0.001)
+            // Reset restores ALL (hideZeroBalance = false) and persists explicit override across restarts
+            vm2.resetDelegationFilter()
+            assertFalse(vm2.delegationFilterConfig.value.isActive)
+            assertFalse(vm2.delegationFilterConfig.value.hideZeroBalance)
+            assertEquals(0.0, vm2.delegationFilterConfig.value.minAmountMl, 0.001)
+        } finally {
+            vm2.closeForTest()
+        }
 
-        val vm3 = MintlayerSurveillanceViewModel(app)
-        assertFalse(vm3.delegationFilterConfig.value.isActive)
-        assertFalse(vm3.delegationFilterConfig.value.hideZeroBalance)
+        val vm3 = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+        try {
+            assertFalse(vm3.delegationFilterConfig.value.isActive)
+            assertFalse(vm3.delegationFilterConfig.value.hideZeroBalance)
+        } finally {
+            vm3.closeForTest()
+        }
     }
 
     @Test

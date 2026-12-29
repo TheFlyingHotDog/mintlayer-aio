@@ -355,7 +355,8 @@ class PoolStatusAndStakeAnalyticsRobolectricTest {
     @Test
     fun `MainScreen and GuideScreen expose Stake Analytics and Staking Pool Status View with official terminology`() {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val vm = MintlayerSurveillanceViewModel(app)
+        val vm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+        try {
         vm.openStakingPoolsAnalyticsHub()
 
         composeTestRule.setContent {
@@ -418,5 +419,8 @@ class PoolStatusAndStakeAnalyticsRobolectricTest {
             composeTestRule.onAllNodes(hasText("validator", substring = true, ignoreCase = true))
                 .fetchSemanticsNodes().isNotEmpty()
         )
+        } finally {
+            vm.closeForTest()
+        }
     }
 }

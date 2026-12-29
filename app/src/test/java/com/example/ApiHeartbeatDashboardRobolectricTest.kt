@@ -52,7 +52,8 @@ class ApiHeartbeatDashboardRobolectricTest {
     @Test
     fun `topBarHeartbeatDotReplacesLegacyVitalsAndDeepLinksOnCompactPhone`(): Unit {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val viewModel = MintlayerSurveillanceViewModel(app)
+        val viewModel = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+        try {
         val nowMs = System.currentTimeMillis()
         val liveEndpoints = ApiEndpointId.entries.mapIndexed { idx, endpoint ->
             ApiEndpointHeartbeat(
@@ -213,6 +214,9 @@ class ApiHeartbeatDashboardRobolectricTest {
         if (viewModel.isStreaming.value) {
             viewModel.toggleStream()
         }
+        } finally {
+            viewModel.closeForTest()
+        }
     }
 
     @Test
@@ -297,7 +301,8 @@ class ApiHeartbeatDashboardRobolectricTest {
     @Test
     fun `userGuideDocumentsHeartbeatDashboardWithoutTruncationAndJumpsDirectlyToPane`(): Unit {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val viewModel = MintlayerSurveillanceViewModel(app)
+        val viewModel = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+        try {
         viewModel.setNavIndex(5) // Open User Guide
 
         composeTestRule.setContent {
@@ -333,6 +338,9 @@ class ApiHeartbeatDashboardRobolectricTest {
 
         if (viewModel.isStreaming.value) {
             viewModel.toggleStream()
+        }
+        } finally {
+            viewModel.closeForTest()
         }
     }
 }

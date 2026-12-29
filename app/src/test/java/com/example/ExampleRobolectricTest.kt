@@ -251,7 +251,8 @@ class ExampleRobolectricTest {
   @Test
   fun `verify unified hubs roadmap release info and preferences persistence in ViewModel`() {
     val app = ApplicationProvider.getApplicationContext<android.app.Application>()
-    val vm = com.example.ui.viewmodel.MintlayerSurveillanceViewModel(app)
+    val vm = com.example.ui.viewmodel.MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+    try {
 
     // Default hub is Wallet (0)
     assertEquals(0, vm.currentNavIndex.value)
@@ -324,7 +325,9 @@ class ExampleRobolectricTest {
     assertEquals(0.100, reloaded.priceTargetHighUsd, 0.0001)
     assertEquals(0.010, reloaded.priceTargetLowUsd, 0.0001)
     assertEquals(newPrimaryAddr, reloaded.primaryWalletAddress)
-    vm.closeForTest()
+    } finally {
+      vm.closeForTest()
+    }
   }
 
   @Test
@@ -547,7 +550,8 @@ class ExampleRobolectricTest {
       assertEquals("Must retain 10,000 ML locked total", 10_000.0, mergedCluster.lockedBalanceMl, 0.01)
 
       // 3. Verify ViewModel monotonic merge and multi-wallet retention when switching wallets and tabs
-      val viewModel = com.example.ui.viewmodel.MintlayerSurveillanceViewModel(context)
+      val viewModel = com.example.ui.viewmodel.MintlayerSurveillanceViewModel(context, autoStartNetworkSync = false)
+      try {
       val fullSummaryA = com.example.data.model.WalletSummary(
         address = walletAddrA,
         liquidBalanceMl = 52_000.0,
@@ -578,6 +582,9 @@ class ExampleRobolectricTest {
       assertEquals(52_000.0, mergedVmSummary.liquidBalanceMl, 0.01)
       assertEquals(2, mergedVmSummary.delegations.size)
       assertEquals(2, mergedVmSummary.derivedAddresses.size)
+      } finally {
+        viewModel.closeForTest()
+      }
     } finally {
       repo.close()
       db.close()
@@ -598,7 +605,7 @@ class ExampleRobolectricTest {
       scope = scope,
       autoStartSimulation = false
     )
-    val viewModel = com.example.ui.viewmodel.MintlayerSurveillanceViewModel(context)
+    val viewModel = com.example.ui.viewmodel.MintlayerSurveillanceViewModel(context, autoStartNetworkSync = false)
 
     try {
       val walletAddr = "mtc1qdeepdiveverifiedseedaddress0123456789abc"
@@ -686,6 +693,7 @@ class ExampleRobolectricTest {
       assertEquals(150_000.0, watchlistSeed?.stakedBalanceMl ?: 0.0, 0.01)
       assertEquals(2, watchlistSeed?.delegations?.size ?: 0)
     } finally {
+      viewModel.closeForTest()
       repo.close()
       db.close()
     }
@@ -713,7 +721,8 @@ class ExampleRobolectricTest {
   @Test
   fun verifyAllFourHubsAndFullscreenReset() = kotlinx.coroutines.runBlocking<Unit> {
     val app = ApplicationProvider.getApplicationContext<android.app.Application>()
-    val vm = com.example.ui.viewmodel.MintlayerSurveillanceViewModel(app)
+    val vm = com.example.ui.viewmodel.MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+    try {
 
     // Verify all primary hubs (0..3) + Alerts(4) & Guide(5)
     vm.setNavIndex(0)
@@ -760,7 +769,9 @@ class ExampleRobolectricTest {
     // Verify isRobolectricUnitTest() triggers in local JVM Robolectric test environment
     org.junit.Assert.assertTrue(com.example.ui.components.isRobolectricUnitTest())
     org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-    vm.closeForTest()
+    } finally {
+      vm.closeForTest()
+    }
   }
 
   @Test

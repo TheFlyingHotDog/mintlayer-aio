@@ -1191,59 +1191,68 @@ class UnbondingCountdownTest {
             singleAddressUnbondingLocks = emptyList()
         )
 
-        val vm = MintlayerSurveillanceViewModel(app)
-        val mergedPartial = vm.mergeWalletSummariesMonotonically(previousSummary, partialIncoming)
-        assertEquals(
-            "Partial non-UTXO-cross-checked merge must preserve valid unbondingLocks and drop POOL_STAKER_LOCK",
-            2,
-            mergedPartial.unbondingLocks.size
-        )
-        assertEquals(1, mergedPartial.singleAddressUnbondingLocks.size)
-        assertEquals(seedLock.sourceTxId, mergedPartial.singleAddressUnbondingLocks.first().sourceTxId)
+        val vm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+        val mergedPartial = try {
+            val mp = vm.mergeWalletSummariesMonotonically(previousSummary, partialIncoming)
+            assertEquals(
+                "Partial non-UTXO-cross-checked merge must preserve valid unbondingLocks and drop POOL_STAKER_LOCK",
+                2,
+                mp.unbondingLocks.size
+            )
+            assertEquals(1, mp.singleAddressUnbondingLocks.size)
+            assertEquals(seedLock.sourceTxId, mp.singleAddressUnbondingLocks.first().sourceTxId)
 
-        // UTXO-cross-checked incoming with empty locks MUST clear old spent locks
-        val spentIncoming = partialIncoming.copy(
-            utxoCrossChecked = true,
-            hasSingleAddressSnapshot = true,
-            singleAddressLockedMl = 0.0,
-            lockedBalanceMl = 0.0,
-            unbondingLocks = emptyList(),
-            singleAddressUnbondingLocks = emptyList()
-        )
-        val mergedSpent = vm.mergeWalletSummariesMonotonically(previousSummary, spentIncoming)
-        assertTrue(mergedSpent.unbondingLocks.isEmpty())
-        assertTrue(mergedSpent.singleAddressUnbondingLocks.isEmpty())
+            // UTXO-cross-checked incoming with empty locks MUST clear old spent locks
+            val spentIncoming = partialIncoming.copy(
+                utxoCrossChecked = true,
+                hasSingleAddressSnapshot = true,
+                singleAddressLockedMl = 0.0,
+                lockedBalanceMl = 0.0,
+                unbondingLocks = emptyList(),
+                singleAddressUnbondingLocks = emptyList()
+            )
+            val mergedSpent = vm.mergeWalletSummariesMonotonically(previousSummary, spentIncoming)
+            assertTrue(mergedSpent.unbondingLocks.isEmpty())
+            assertTrue(mergedSpent.singleAddressUnbondingLocks.isEmpty())
 
-        // storeAndPersistVerifiedSummary MUST filter singleAddressUnbondingLocks per HD cluster member!
-        vm.storeAndPersistVerifiedSummary(seedAddr, mergedPartial)
-        val seedStored = vm.verifiedSummariesFlow.value[seedAddr.lowercase()]
-        val childStored = vm.verifiedSummariesFlow.value[childAddr.lowercase()]
-        assertNotNull(seedStored)
-        assertNotNull(childStored)
-        assertEquals(listOf(seedLock.sourceTxId), seedStored!!.singleAddressUnbondingLocks.map { it.sourceTxId })
-        assertEquals(listOf(childLock.sourceTxId), childStored!!.singleAddressUnbondingLocks.map { it.sourceTxId })
-        assertEquals(
-            "Single-Address projection on non-seed HD member must show ONLY that member's locks",
-            listOf(childLock.sourceTxId),
-            childStored.projectForScope(WalletScopeMode.SINGLE_ADDRESS).unbondingLocks.map { it.sourceTxId }
-        )
+            // storeAndPersistVerifiedSummary MUST filter singleAddressUnbondingLocks per HD cluster member!
+            vm.storeAndPersistVerifiedSummary(seedAddr, mp)
+            val seedStored = vm.verifiedSummariesFlow.value[seedAddr.lowercase()]
+            val childStored = vm.verifiedSummariesFlow.value[childAddr.lowercase()]
+            assertNotNull(seedStored)
+            assertNotNull(childStored)
+            assertEquals(listOf(seedLock.sourceTxId), seedStored!!.singleAddressUnbondingLocks.map { it.sourceTxId })
+            assertEquals(listOf(childLock.sourceTxId), childStored!!.singleAddressUnbondingLocks.map { it.sourceTxId })
+            assertEquals(
+                "Single-Address projection on non-seed HD member must show ONLY that member's locks",
+                listOf(childLock.sourceTxId),
+                childStored.projectForScope(WalletScopeMode.SINGLE_ADDRESS).unbondingLocks.map { it.sourceTxId }
+            )
 
-        // Disk persistence round-trip across simulated cold restart (fresh ViewModel instance)
-        vm.persistVerifiedWalletSnapshotToPrefsNow(mergedPartial)
-        val restartedVm = MintlayerSurveillanceViewModel(app)
-        val restoredSeed = restartedVm.verifiedSummariesFlow.value[seedAddr.lowercase()]
-        val restoredChild = restartedVm.verifiedSummariesFlow.value[childAddr.lowercase()]
-        assertNotNull("Restored seed summary must exist after restart", restoredSeed)
-        assertNotNull("Restored child summary must exist after restart", restoredChild)
-        assertEquals(2, restoredSeed!!.unbondingLocks.size)
-        assertEquals(listOf(seedLock.sourceTxId), restoredSeed.singleAddressUnbondingLocks.map { it.sourceTxId })
-        assertEquals(
-            "Restored non-seed member must keep member-scoped singleAddressUnbondingLocks after restart",
-            listOf(childLock.sourceTxId),
-            restoredChild!!.singleAddressUnbondingLocks.map { it.sourceTxId }
-        )
-        assertEquals(UnbondingLockOriginKind.POOL_DECOMMISSION, restoredChild.singleAddressUnbondingLocks.first().originKind)
-        assertEquals(poolId2, restoredChild.singleAddressUnbondingLocks.first().originPoolId)
+            // Disk persistence round-trip across simulated cold restart (fresh ViewModel instance)
+            vm.persistVerifiedWalletSnapshotToPrefsNow(mp)
+            mp
+        } finally {
+            vm.closeForTest()
+        }
+        val restartedVm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+        try {
+            val restoredSeed = restartedVm.verifiedSummariesFlow.value[seedAddr.lowercase()]
+            val restoredChild = restartedVm.verifiedSummariesFlow.value[childAddr.lowercase()]
+            assertNotNull("Restored seed summary must exist after restart", restoredSeed)
+            assertNotNull("Restored child summary must exist after restart", restoredChild)
+            assertEquals(2, restoredSeed!!.unbondingLocks.size)
+            assertEquals(listOf(seedLock.sourceTxId), restoredSeed.singleAddressUnbondingLocks.map { it.sourceTxId })
+            assertEquals(
+                "Restored non-seed member must keep member-scoped singleAddressUnbondingLocks after restart",
+                listOf(childLock.sourceTxId),
+                restoredChild!!.singleAddressUnbondingLocks.map { it.sourceTxId }
+            )
+            assertEquals(UnbondingLockOriginKind.POOL_DECOMMISSION, restoredChild.singleAddressUnbondingLocks.first().originKind)
+            assertEquals(poolId2, restoredChild.singleAddressUnbondingLocks.first().originPoolId)
+        } finally {
+            restartedVm.closeForTest()
+        }
     }
 
     @Test
@@ -1828,7 +1837,8 @@ class UnbondingCountdownTest {
             unbondingLocks = listOf(seedLock, childLock, poolStakerLock),
             singleAddressUnbondingLocks = listOf(seedLock)
         )
-        val vm = MintlayerSurveillanceViewModel(app)
+        val vm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+        try {
 
         // 1a. UTXO-cross-checked zero-locked incoming WITHOUT hasSingleAddressSnapshot MUST clear singleAddressUnbondingLocks too
         val spentNoSingleSnap = WalletSummary(
@@ -1905,6 +1915,9 @@ class UnbondingCountdownTest {
             listOf(childLock.sourceTxId),
             mergedEmptyChild.singleAddressUnbondingLocks.map { it.sourceTxId }
         )
+        } finally {
+            vm.closeForTest()
+        }
 
         // 2. Repeat sync after POOL_STAKER_LOCK was stripped MUST preserve addr1's 40,000 ML active staker lockedAtoms on 503
         val addr0 = receiveAddr0
@@ -3003,7 +3016,8 @@ class UnbondingCountdownTest {
 
         // ViewModel mergeWalletSummariesMonotonically: UTXO-failed locked address preserves lock & spent locks clear lockedUtxoCount
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val vm = MintlayerSurveillanceViewModel(app)
+        val vm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+        try {
         val childAddr = deterministicMtc(0, 75)
         val childLock = WalletUnbondingLockPosition(
             sourceTxId = "ee".repeat(32),
@@ -3065,6 +3079,9 @@ class UnbondingCountdownTest {
         val mergedSpent = vm.mergeWalletSummariesMonotonically(prevSummary, incomingAllSpent)
         assertTrue(mergedSpent.unbondingLocks.isEmpty())
         assertEquals("lockedUtxoCount must drop to 0 once unstakes mature and spend", 0, mergedSpent.lockedUtxoCount)
+        } finally {
+            vm.closeForTest()
+        }
     }
 
     @Test
@@ -3261,7 +3278,8 @@ class UnbondingCountdownTest {
         // ViewModel must NOT overwrite poolOpsObservedBlockTimeSec with short-term 67.5s/block from /pools or /health
         // AND must monotonically propagate synced Mainnet tip height from PoolOps health so all tabs stay block-aligned.
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val vm = MintlayerSurveillanceViewModel(app)
+        val vm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+        try {
         // Unsynced IBD health must NOT advance tip
         vm.applyPoolOpsHealthCountdownAnchor(
             com.example.poolops.PoolOpsHealthSnapshot(
@@ -3314,6 +3332,9 @@ class UnbondingCountdownTest {
             "Synced Mainnet PoolOps health must propagate tip height monotonically so all screens align to #754,705",
             vm.marketOverview.value.latestBlockHeight >= 754_705L
         )
+        } finally {
+            vm.closeForTest()
+        }
 
         MintlayerAioWidgetStore.update(ctx) {
             it.copy(

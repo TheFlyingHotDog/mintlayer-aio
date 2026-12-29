@@ -110,14 +110,14 @@ android {
   testOptions {
     unitTests {
       isIncludeAndroidResources = true
-      all {
-        if (this is org.gradle.api.tasks.testing.Test) {
-          maxHeapSize = "4096m"
-          maxParallelForks = 1
-          forkEvery = 1
-          systemProperty("robolectric.trace", "false")
-          jvmArgs("-XX:+UseG1GC", "--enable-native-access=ALL-UNNAMED")
-        }
+      all { test ->
+        test.maxHeapSize = "4096m"
+        test.maxParallelForks = 1
+        // Recycle the Robolectric worker JVM periodically to bound memory without paying
+        // 60+ cold Robolectric SDK boots in CI.
+        test.forkEvery = 20
+        test.systemProperty("robolectric.trace", "false")
+        test.jvmArgs("-XX:+UseG1GC", "--enable-native-access=ALL-UNNAMED")
       }
     }
   }

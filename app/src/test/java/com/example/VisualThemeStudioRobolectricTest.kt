@@ -89,7 +89,7 @@ class VisualThemeStudioRobolectricTest {
     @Test
     fun curatedTopTenThemesAndSafeMigrationWorkOnCompactPhone() {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val vm = MintlayerSurveillanceViewModel(app)
+        val vm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
         val systemDarkOverride = mutableStateOf(true)
         try {
             if (vm.isStreaming.value) {
@@ -484,6 +484,7 @@ class VisualThemeStudioRobolectricTest {
             if (vm.isStreaming.value) {
                 vm.toggleStream()
             }
+            vm.closeForTest()
         }
     }
 

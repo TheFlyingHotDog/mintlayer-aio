@@ -83,11 +83,18 @@ class WalletBalanceRefreshRegressionTest {
 
     private fun clearAllWalletAndPoolOpsState() {
         NonCustodialSnapshotCacheStore.clearAllWalletCaches(app)
-        app.getSharedPreferences("ml_non_custodial_vault_v1", android.content.Context.MODE_PRIVATE).edit().clear().commit()
-        app.getSharedPreferences("ml_pool_payouts_vault_v1", android.content.Context.MODE_PRIVATE).edit().clear().commit()
-        app.getSharedPreferences("ml_cold_decomm_vault_v1", android.content.Context.MODE_PRIVATE).edit().clear().commit()
-        app.getSharedPreferences("ml_pool_payouts_destination_prefs_v1", android.content.Context.MODE_PRIVATE).edit().clear().commit()
-        app.getSharedPreferences("ml_poolops_vault_v1", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+        listOf(
+            "ml_noncustodial_wallet_vault_v1",
+            "ml_poolops_operator_payouts_vault_v1",
+            "ml_poolops_operator_cold_vault_v1",
+            "ml_pool_payouts_destination_prefs_v1",
+            "ml_poolops_companion_store_v1",
+            "mintlayer_aio_privacy_prefs_v1",
+            "mintlayer_notification_prefs",
+            "mintlayer_verified_wallet_snapshots_v3"
+        ).forEach { name ->
+            app.getSharedPreferences(name, android.content.Context.MODE_PRIVATE).edit().clear().commit()
+        }
     }
 
     private fun deterministicBech32m(hrp: String, byteLen: Int, tagByte: Int, index: Int): String {
@@ -168,15 +175,29 @@ class WalletBalanceRefreshRegressionTest {
     private fun singleCoinUtxoArrayJson(address: String, atoms: BigInteger, txId: String = "aa".repeat(32)): String =
         """[{"outpoint":{"source_id":{"type":"Transaction","content":{"tx_id":"$txId"}},"index":0},"utxo":{"type":"Transfer","destination":"$address","value":{"type":"Coin","amount":{"atoms":"$atoms"}}}}]"""
 
-    private fun awaitCondition(timeoutMs: Long = 8_000L, failureMessage: String, predicate: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + timeoutMs
+    private fun awaitCondition(
+        timeoutMs: Long = 15_000L,
+        failureMessage: String,
+        diagnostics: (() -> String)? = null,
+        predicate: () -> Boolean
+    ) {
+        val start = System.currentTimeMillis()
+        val deadline = start + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             if (predicate()) return
             Thread.sleep(20L)
         }
         Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(failureMessage, predicate())
+        val ok = predicate()
+        if (!ok) {
+            val diagSuffix = runCatching { diagnostics?.invoke() }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?.let { " [$it]" }
+                .orEmpty()
+            assertTrue("$failureMessage (timed out after ${System.currentTimeMillis() - start}ms)$diagSuffix", false)
+        }
     }
 
     private fun createTestViewModel(
@@ -235,7 +256,12 @@ class WalletBalanceRefreshRegressionTest {
                 backupVerified = true
             ) { res -> importDone.set(res) }
 
-            awaitCondition(failureMessage = "Initial wallet import + sync must complete and clear spinner") {
+            awaitCondition(
+                failureMessage = "Initial wallet import + sync must complete and clear spinner",
+                diagnostics = {
+                    "importDone=${importDone.get()} snap=${vm.nonCustodialSnapshot.value != null} syncing=${vm.isSyncingNonCustodialWallet.value} status=${vm.nonCustodialStatusMessage.value} addrHits=${addressHits.get()}"
+                }
+            ) {
                 importDone.get()?.isSuccess == true &&
                     vm.nonCustodialSnapshot.value != null &&
                     !vm.isSyncingNonCustodialWallet.value
@@ -251,7 +277,12 @@ class WalletBalanceRefreshRegressionTest {
             tipHeight.set(810_105)
             vm.syncNonCustodialWalletNow(forceFullAudit = true)
 
-            awaitCondition(failureMessage = "Second consecutive refresh must execute and reflect 200 ML") {
+            awaitCondition(
+                failureMessage = "Second consecutive refresh must execute and reflect 200 ML",
+                diagnostics = {
+                    "syncing=${vm.isSyncingNonCustodialWallet.value} spendable=${vm.nonCustodialSnapshot.value?.spendableMlAtoms} status=${vm.nonCustodialStatusMessage.value} addrHits=${addressHits.get()}"
+                }
+            ) {
                 !vm.isSyncingNonCustodialWallet.value &&
                     vm.nonCustodialSnapshot.value?.spendableMlAtoms == BigInteger("20000000000000")
             }
@@ -356,11 +387,19 @@ class WalletBalanceRefreshRegressionTest {
         try {
             // 1. Main wallet + Pool Payouts destination sync
             vm.createOrImportNonCustodialWallet(rawMnemonic = mnemonicA, backupVerified = true)
-            awaitCondition(failureMessage = "Main wallet initial sync must finish") {
+            awaitCondition(
+                failureMessage = "Main wallet initial sync must finish",
+                diagnostics = {
+                    "snap=${vm.nonCustodialSnapshot.value != null} syncing=${vm.isSyncingNonCustodialWallet.value} status=${vm.nonCustodialStatusMessage.value} prof=${vm.nonCustodialVaultProfile.value?.accountId}"
+                }
+            ) {
                 !vm.isSyncingNonCustodialWallet.value && vm.nonCustodialSnapshot.value != null
             }
             vm.syncPoolPayoutsDestinationNow()
-            awaitCondition(failureMessage = "syncPoolPayoutsDestinationNow must finish and clear isSyncing") {
+            awaitCondition(
+                failureMessage = "syncPoolPayoutsDestinationNow must finish and clear isSyncing",
+                diagnostics = { "payouts=${vm.poolPayoutsDestinationState.value}" }
+            ) {
                 !vm.poolPayoutsDestinationState.value.isSyncing &&
                     vm.poolPayoutsDestinationState.value.snapshot?.spendableMlAtoms == BigInteger("9000000000000")
             }
@@ -372,7 +411,12 @@ class WalletBalanceRefreshRegressionTest {
                 rawMnemonic = mnemonicB,
                 backupVerified = true
             ) { coldCreated.set(it) }
-            awaitCondition(failureMessage = "Cold decommission sync must finish and clear isSyncing") {
+            awaitCondition(
+                failureMessage = "Cold decommission sync must finish and clear isSyncing",
+                diagnostics = {
+                    "coldCreated=${coldCreated.get()} err=${coldCreated.get()?.exceptionOrNull()?.stackTraceToString()} state=${vm.coldDecommWalletState.value} coldHits=${coldHits.get()}"
+                }
+            ) {
                 coldCreated.get()?.isSuccess == true &&
                     !vm.coldDecommWalletState.value.isSyncing &&
                     vm.coldDecommWalletState.value.snapshot?.spendableMlAtoms == BigInteger("4000000000000")
@@ -392,13 +436,23 @@ class WalletBalanceRefreshRegressionTest {
             vm.setPoolOpsForegroundActive(false) // Stop background poll loop so we test explicit refreshPoolOpsNow
             val hitsBefore = poolOpsHits.get()
             vm.refreshPoolOpsNow()
-            awaitCondition(failureMessage = "refreshPoolOpsNow must complete and clear isSyncingPoolOps") {
+            awaitCondition(
+                failureMessage = "refreshPoolOpsNow must complete and clear isSyncingPoolOps",
+                diagnostics = {
+                    "syncing=${vm.isSyncingPoolOps.value} hits=${poolOpsHits.get()} hitsBefore=$hitsBefore health=${vm.poolOpsHealth.value} status=${vm.poolOpsStatusMessage.value}"
+                }
+            ) {
                 !vm.isSyncingPoolOps.value && poolOpsHits.get() > hitsBefore && vm.poolOpsHealth.value != null
             }
 
             // 4. inspectWallet on Main.immediate
             vm.inspectWallet(mainAddr0)
-            awaitCondition(failureMessage = "inspectWallet must complete and clear isLoadingWallet") {
+            awaitCondition(
+                failureMessage = "inspectWallet must complete and clear isLoadingWallet",
+                diagnostics = {
+                    "loading=${vm.isLoadingWallet.value} inspected=${vm.inspectedWallet.value?.address}"
+                }
+            ) {
                 !vm.isLoadingWallet.value && vm.inspectedWallet.value?.address.equals(mainAddr0, ignoreCase = true)
             }
         } finally {

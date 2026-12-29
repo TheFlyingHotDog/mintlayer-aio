@@ -724,9 +724,13 @@ class WalletBalanceAndDelegationAccuracyRobolectricTest {
             assertEquals(0.0, emptiedEntry.stakedAmountMl, 0.001)
             assertTrue(emptiedEntry.isHistoricalUnstaked)
 
-            val vm = MintlayerSurveillanceViewModel(app)
-            val projected = summary.projectForDelegationFilter(vm.delegationFilterConfig.value)
-            assertEquals("Only the 1 active non-zero delegation should be visible by default", listOf(activeDlg), projected.visibleDelegations.map { it.delegationId })
+            val vm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+            try {
+                val projected = summary.projectForDelegationFilter(vm.delegationFilterConfig.value)
+                assertEquals("Only the 1 active non-zero delegation should be visible by default", listOf(activeDlg), projected.visibleDelegations.map { it.delegationId })
+            } finally {
+                vm.closeForTest()
+            }
         } finally {
             repo.close()
             scope.cancel()
@@ -754,16 +758,20 @@ class WalletBalanceAndDelegationAccuracyRobolectricTest {
             .putString("snap_${contaminatedAddr.lowercase()}", fakeV5Json.toString())
             .commit()
 
-        val vm = MintlayerSurveillanceViewModel(app)
-        assertEquals(8, MintlayerSurveillanceViewModel.CURRENT_SNAPSHOT_SCHEMA_VERSION)
-        assertFalse(
-            "Startup migration must wipe pre-v8 legacy wallet snapshots",
-            vm.verifiedSummariesFlow.value.containsKey(contaminatedAddr.lowercase())
-        )
-        assertEquals(
-            MintlayerSurveillanceViewModel.CURRENT_SNAPSHOT_SCHEMA_VERSION,
-            prefs.getInt("snapshot_schema_version", 0)
-        )
+        val vm = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+        try {
+            assertEquals(8, MintlayerSurveillanceViewModel.CURRENT_SNAPSHOT_SCHEMA_VERSION)
+            assertFalse(
+                "Startup migration must wipe pre-v8 legacy wallet snapshots",
+                vm.verifiedSummariesFlow.value.containsKey(contaminatedAddr.lowercase())
+            )
+            assertEquals(
+                MintlayerSurveillanceViewModel.CURRENT_SNAPSHOT_SCHEMA_VERSION,
+                prefs.getInt("snapshot_schema_version", 0)
+            )
+        } finally {
+            vm.closeForTest()
+        }
 
         // 2. Verify live SYNC (forceRefreshWalletSummary + mergeWalletSummariesMonotonically) updates balances DOWNWARD
         val db = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java)

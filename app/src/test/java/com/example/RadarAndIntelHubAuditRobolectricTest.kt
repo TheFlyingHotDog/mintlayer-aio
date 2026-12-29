@@ -76,7 +76,8 @@ class RadarAndIntelHubAuditRobolectricTest {
     @Test
     fun `openDexAndHtlcLimitOrdersIsolateToSwapsAndRestingHeatmapDepthWithoutInflatingSpotTrades`(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val viewModel = MintlayerSurveillanceViewModel(app)
+        val viewModel = MintlayerSurveillanceViewModel(app, autoStartNetworkSync = false)
+        try {
         val nowMs = 1_765_100_000_000L
 
         val makerAddr = validMainnetAddress(91)
@@ -171,6 +172,9 @@ class RadarAndIntelHubAuditRobolectricTest {
             nowTimestampMs = nowMs
         )
         assertEquals(17_500.0, stakeSummary.maturityLockedEstimateMl, 0.01)
+        } finally {
+            viewModel.closeForTest()
+        }
     }
 
     @Test
