@@ -5,11 +5,19 @@ import android.content.Intent
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -18,8 +26,14 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppPrivacyAndLockStore
+import com.example.data.model.AppVisualTheme
 import com.example.poolops.PoolOpsCompanionTelemetry
 import com.example.poolops.PoolOpsCoreUpgradeReadiness
 import com.example.poolops.PoolOpsHarvestQueueTelemetry
@@ -45,6 +59,7 @@ import com.example.ui.components.formatBlockLuckSummary
 import com.example.ui.components.formatPoolOpsSaturationPct
 import com.example.ui.components.resolveVisiblePoolOpsHealthFlags
 import com.example.ui.components.summarizePoolOpsPools
+import com.example.ui.theme.ActiveVisualThemeState
 import com.example.ui.theme.MyApplicationTheme
 import com.example.widget.MintlayerAioWidgetProvider
 import com.example.widget.MintlayerAioWidgetStore
@@ -61,6 +76,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -1219,5 +1235,609 @@ class PoolOpsMonitorAndWidgetUpgradesTest {
             2,
             composeTestRule.onAllNodesWithText("LOW PEERS").fetchSemanticsNodes().size
         )
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w600dp-h915dp-xxhdpi")
+    fun upgrade14_poolOpsPoolRowCard_segmentedFlowAndStakeWrapCleanlyWithCompactLineHeight() {
+        val pool04Full = PoolOpsPoolSnapshot(
+            poolId = "mpool1qpool04wrap",
+            poolName = "Pool #04",
+            role = "OPERATED",
+            totalStakedMl = 600_178.0,
+            operatorPledgeMl = 40_083.0,
+            delegatedBalanceMl = 559_990.0,
+            marginPercent = 0.0,
+            effectiveApyPercent = 16.95,
+            saturationPercent = 100.03,
+            delegatorCount = 1,
+            blocksProduced24h = 5,
+            blocksProduced7d = 11,
+            rewardsEarned24hMl = 565.0,
+            harvestedOutMl = 1_055.0,
+            maturingOutMl = 1_055.0,
+            autoFilledInMl = 559_990.0
+        )
+        val pool04GalaxyWidth = pool04Full.copy(poolId = "mpool1qpool04galaxy")
+        val pool04Wide = pool04Full.copy(poolId = "mpool1qpool04wide")
+        val pool04Clickable = pool04Full.copy(poolId = "mpool1qpool04click")
+        val pool03SingleFlow = pool04Full.copy(
+            poolId = "mpool1qpool03single",
+            poolName = "Pool #03",
+            harvestedOutMl = 0.0,
+            maturingOutMl = 0.0,
+            autoFilledInMl = 559_990.0
+        )
+        val poolHiddenAllFlow = pool04Full.copy(poolId = "mpool1qpool04hidden")
+        val poolNonFiniteAndEmpty = PoolOpsPoolSnapshot(
+            poolId = "mpool1qpoolinvalid",
+            poolName = "Pool Empty",
+            role = "MONITORED",
+            harvestedOutMl = Double.NaN,
+            maturingOutMl = Double.POSITIVE_INFINITY,
+            autoFilledInMl = -10.0
+        )
+        val poolDelegatorsOnly = PoolOpsPoolSnapshot(
+            poolId = "mpool1qdelegonly",
+            poolName = "Pool Delegators Only",
+            role = "MONITORED",
+            delegatorCount = 3,
+            blocksProduced7d = 5
+        )
+        var clickedPoolId: String? = null
+        val monoBigPool = pool04Full.copy(
+            poolId = "mpool1qmonobig",
+            poolName = "Pool #09",
+            totalStakedMl = 2_450_000.0,
+            operatorPledgeMl = 150_000.0,
+            delegatedBalanceMl = 2_300_000.0,
+            rewardsEarned24hMl = 1_565.0
+        )
+        val prevTheme = ActiveVisualThemeState.currentTheme
+        try {
+            ActiveVisualThemeState.currentTheme = AppVisualTheme.OLED_MINT_CHROME
+            composeTestRule.setContent {
+                MyApplicationTheme(visualTheme = AppVisualTheme.OLED_MINT_CHROME, isSystemDarkOverride = true) {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        // Compact phone card (340dp) reproducing Pool #04 overflow under default JetBrains Mono
+                        Box(modifier = Modifier.width(340.dp)) {
+                            PoolOpsPoolRowCard(pool = pool04Full, hideBalances = false)
+                        }
+                        // Standard 412dp phone card width (378dp) where old text split right before "ML" and "delegator"
+                        Box(modifier = Modifier.width(378.dp)) {
+                            PoolOpsPoolRowCard(pool = pool04GalaxyWidth, hideBalances = false)
+                        }
+                        // Wide tablet card where all 3 flow segments fit on a single row
+                        Box(modifier = Modifier.width(560.dp)) {
+                            PoolOpsPoolRowCard(pool = pool04Wide, hideBalances = false)
+                        }
+                        // Clickable card preserves merged text matching & tap inspection
+                        Box(modifier = Modifier.width(340.dp)) {
+                            PoolOpsPoolRowCard(
+                                pool = pool04Clickable,
+                                hideBalances = false,
+                                onInspectPool = { clickedPoolId = it }
+                            )
+                        }
+                        // Single-segment Flow card (Pool #03)
+                        Box(modifier = Modifier.width(340.dp)) {
+                            PoolOpsPoolRowCard(pool = pool03SingleFlow, hideBalances = false)
+                        }
+                        // Privacy-masked 3-segment Flow card
+                        Box(modifier = Modifier.width(340.dp)) {
+                            PoolOpsPoolRowCard(pool = poolHiddenAllFlow, hideBalances = true)
+                        }
+                        // Non-finite/negative flow + zero stake renders neither Flow nor Stake rows
+                        Box(modifier = Modifier.width(340.dp)) {
+                            PoolOpsPoolRowCard(pool = poolNonFiniteAndEmpty, hideBalances = false)
+                        }
+                        // Stake line with delegators + 7d blocks only (no Stake breakdown -> no leading bullet)
+                        Box(modifier = Modifier.width(340.dp)) {
+                            PoolOpsPoolRowCard(pool = poolDelegatorsOnly, hideBalances = false)
+                        }
+                        // Large-stake + 4-digit 24h reward card under JetBrains Mono 340dp: APY wraps atomically (never orphaning "ML)")
+                        // and multi-line Stake seg0 pushes seg1 strictly below seg0.bottom
+                        Box(modifier = Modifier.width(340.dp)) {
+                            PoolOpsPoolRowCard(pool = monoBigPool, hideBalances = false)
+                        }
+                    }
+                }
+            }
+
+            // 1. Phone-width Pool #04 (both 340dp & 378dp): Auto-Fill +559,990 ML wraps cleanly as ONE unbroken segment on row 2
+            //    with symmetric same-row separator (" • ") between seg0 and seg1, and NO bullet at the wrap boundary!
+            listOf(pool04Full.poolId, pool04GalaxyWidth.poolId).forEach { poolId ->
+                val flowContainer = composeTestRule
+                    .onNodeWithTag("poolops_pool_flow_$poolId", useUnmergedTree = true)
+                    .getUnclippedBoundsInRoot()
+                val flowSeg0 = composeTestRule
+                    .onNodeWithTag("poolops_pool_flow_${poolId}_seg_0", useUnmergedTree = true)
+                    .getUnclippedBoundsInRoot()
+                val flowSep0Node = composeTestRule
+                    .onNodeWithTag("poolops_pool_flow_${poolId}_sep_0", useUnmergedTree = true)
+                flowSep0Node.assertIsDisplayed()
+                val flowSep0 = flowSep0Node.getUnclippedBoundsInRoot()
+                val flowSeg1 = composeTestRule
+                    .onNodeWithTag("poolops_pool_flow_${poolId}_seg_1", useUnmergedTree = true)
+                    .getUnclippedBoundsInRoot()
+                val flowSeg2 = composeTestRule
+                    .onNodeWithTag("poolops_pool_flow_${poolId}_seg_2", useUnmergedTree = true)
+                    .getUnclippedBoundsInRoot()
+
+                // Separator across wrap boundary MUST NOT be placed (zero dangling trailing or stray leading bullets)
+                composeTestRule
+                    .onNodeWithTag("poolops_pool_flow_${poolId}_sep_1", useUnmergedTree = true)
+                    .assertIsNotDisplayed()
+
+                assertTrue(
+                    "[$poolId] Same-row Flow separator (' • ') must sit flush between seg0.right (${flowSeg0.right}) and seg1.left (${flowSeg1.left})",
+                    kotlin.math.abs((flowSep0.left - flowSeg0.right).value) <= 1f &&
+                        kotlin.math.abs((flowSep0.right - flowSeg1.left).value) <= 1f &&
+                        flowSep0.width >= 8.dp
+                )
+                assertTrue(
+                    "[$poolId] Wrapped Flow seg 2 must align flush with seg 0 left margin (no leading bullet), got seg0.left=${flowSeg0.left}, seg2.left=${flowSeg2.left}",
+                    kotlin.math.abs((flowSeg2.left - flowSeg0.left).value) <= 1f
+                )
+                assertTrue(
+                    "[$poolId] Flow seg 0 should stay single-line with compact 14.sp lineHeight, got ${flowSeg0.height}",
+                    flowSeg0.height <= 15.dp
+                )
+                assertTrue(
+                    "[$poolId] Flow seg 1 should stay single-line with compact 14.sp lineHeight, got ${flowSeg1.height}",
+                    flowSeg1.height <= 15.dp
+                )
+                assertTrue(
+                    "[$poolId] Auto-Fill +559,990 ML must stay together on a single line (never splitting ML), got ${flowSeg2.height}",
+                    flowSeg2.height <= 15.dp
+                )
+                assertTrue(
+                    "[$poolId] Out and 10d Lock should share row 1 (seg0.top=${flowSeg0.top}, seg1.top=${flowSeg1.top})",
+                    kotlin.math.abs((flowSeg0.top - flowSeg1.top).value) <= 1f
+                )
+                assertTrue(
+                    "[$poolId] Auto-Fill segment must wrap directly onto row 2 without an oversized gap (seg0.bottom=${flowSeg0.bottom}, seg2.top=${flowSeg2.top})",
+                    flowSeg2.top >= flowSeg0.bottom - 0.5.dp && flowSeg2.top <= flowSeg0.bottom + 1.dp
+                )
+                assertTrue(
+                    "[$poolId] Wrapped 2-row Flow container must remain compact (<= 30dp, not ~42dp from inherited 21.sp lineHeight), got ${flowContainer.height}",
+                    flowContainer.height <= 30.dp
+                )
+
+                // 2. Stake line: "1 delegator" and "7d: 11 blk" stay unbroken on row 2 with compact 14.sp lineHeight
+                //    and NO leading bullet before "1 delegator"
+                val stakeContainer = composeTestRule
+                    .onNodeWithTag("poolops_pool_stake_$poolId", useUnmergedTree = true)
+                    .getUnclippedBoundsInRoot()
+                val stakeSeg0 = composeTestRule
+                    .onNodeWithTag("poolops_pool_stake_${poolId}_seg_0", useUnmergedTree = true)
+                    .getUnclippedBoundsInRoot()
+                val stakeSeg1 = composeTestRule
+                    .onNodeWithTag("poolops_pool_stake_${poolId}_seg_1", useUnmergedTree = true)
+                    .getUnclippedBoundsInRoot()
+                val stakeSeg2 = composeTestRule
+                    .onNodeWithTag("poolops_pool_stake_${poolId}_seg_2", useUnmergedTree = true)
+                    .getUnclippedBoundsInRoot()
+
+                // Wrapped boundary sep_0 is suppressed; same-row sep_1 between "1 delegator" and "7d: 11 blk" IS displayed
+                composeTestRule
+                    .onNodeWithTag("poolops_pool_stake_${poolId}_sep_0", useUnmergedTree = true)
+                    .assertIsNotDisplayed()
+                composeTestRule
+                    .onNodeWithTag("poolops_pool_stake_${poolId}_sep_1", useUnmergedTree = true)
+                    .assertIsDisplayed()
+
+                assertTrue(
+                    "[$poolId] Stake breakdown seg 0 should stay single-line at 14.sp lineHeight, got ${stakeSeg0.height}",
+                    stakeSeg0.height <= 15.dp
+                )
+                assertTrue(
+                    "[$poolId] Stake seg 1 ('1 delegator') must stay on a single line instead of splitting '1' from 'delegator', got ${stakeSeg1.height}",
+                    stakeSeg1.height <= 15.dp
+                )
+                assertTrue(
+                    "[$poolId] Stake seg 2 ('7d: 11 blk') must stay on a single line, got ${stakeSeg2.height}",
+                    stakeSeg2.height <= 15.dp
+                )
+                assertTrue(
+                    "[$poolId] '1 delegator' wraps cleanly below the Stake breakdown without oversized gap (seg0.bottom=${stakeSeg0.bottom}, seg1.top=${stakeSeg1.top})",
+                    stakeSeg1.top >= stakeSeg0.bottom - 0.5.dp && stakeSeg1.top <= stakeSeg0.bottom + 1.dp
+                )
+                assertTrue(
+                    "[$poolId] '1 delegator' and '7d: 11 blk' share row 2 cleanly (seg1.top=${stakeSeg1.top}, seg2.top=${stakeSeg2.top})",
+                    kotlin.math.abs((stakeSeg1.top - stakeSeg2.top).value) <= 1f
+                )
+                assertTrue(
+                    "[$poolId] Wrapped 2-row Stake container must remain compact (<= 30dp), got ${stakeContainer.height}",
+                    stakeContainer.height <= 30.dp
+                )
+
+                // Saturation row also uses compact 14.sp lineHeight (14dp label + 3dp gap + 4dp bar = ~21dp, not 28dp)
+                val satBox = composeTestRule
+                    .onNodeWithTag("poolops_pool_saturation_$poolId", useUnmergedTree = true)
+                    .getUnclippedBoundsInRoot()
+                assertTrue(
+                    "[$poolId] Saturation strip must use compact 14.sp lineHeight (<= 23dp total, not ~28dp), got ${satBox.height}",
+                    satBox.height <= 23.dp
+                )
+            }
+
+            // 3. Wide card (560dp): all 3 Flow segments AND both separators stay on one compact row
+            val wideFlowContainer = composeTestRule
+                .onNodeWithTag("poolops_pool_flow_${pool04Wide.poolId}", useUnmergedTree = true)
+                .getUnclippedBoundsInRoot()
+            val wideSeg0 = composeTestRule
+                .onNodeWithTag("poolops_pool_flow_${pool04Wide.poolId}_seg_0", useUnmergedTree = true)
+                .getUnclippedBoundsInRoot()
+            val wideSeg2 = composeTestRule
+                .onNodeWithTag("poolops_pool_flow_${pool04Wide.poolId}_seg_2", useUnmergedTree = true)
+                .getUnclippedBoundsInRoot()
+            composeTestRule
+                .onNodeWithTag("poolops_pool_flow_${pool04Wide.poolId}_sep_0", useUnmergedTree = true)
+                .assertIsDisplayed()
+            composeTestRule
+                .onNodeWithTag("poolops_pool_flow_${pool04Wide.poolId}_sep_1", useUnmergedTree = true)
+                .assertIsDisplayed()
+            assertTrue(
+                "On wide cards all 3 Flow segments should align on a single row (seg0.top=${wideSeg0.top}, seg2.top=${wideSeg2.top})",
+                kotlin.math.abs((wideSeg0.top - wideSeg2.top).value) <= 1f
+            )
+            assertTrue(
+                "Single-row Flow container should be compact (<= 15dp), got ${wideFlowContainer.height}",
+                wideFlowContainer.height <= 15.dp
+            )
+
+            // 4. Semantics integrity: full joined text is exposed ONCE per card (no duplicate TalkBack speech from children/separators)
+            assertEquals(
+                "Exactly 5 cards (340dp, 378dp, wide, clickable, monoBig) should expose the full 3-segment Flow text without duplicate child semantics",
+                5,
+                composeTestRule
+                    .onAllNodesWithText(
+                        "Flow: Out -1,055 ML • 10d Lock 1,055 ML • Auto-Fill +559,990 ML",
+                        useUnmergedTree = true
+                    )
+                    .fetchSemanticsNodes()
+                    .size
+            )
+            assertEquals(
+                "Child segment Text nodes must not duplicate 'Auto-Fill +559,990 ML' in unmerged semantics",
+                6,
+                composeTestRule
+                    .onAllNodesWithText("Auto-Fill +559,990 ML", substring = true, useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .size
+            )
+            assertEquals(
+                "Full APY line should be exposed as one coherent semantics string per matching card (5 Pool #04/#03 cards with +565.0 ML)",
+                5,
+                composeTestRule
+                    .onAllNodesWithText(
+                        "APY 16.95% • Margin 0.0% • 24h: 5 blk (+565.0 ML)",
+                        useUnmergedTree = true
+                    )
+                    .fetchSemanticsNodes()
+                    .size
+            )
+
+            // 4b. APY atomic wrap & multi-line Stake isolation under JetBrains Mono 340dp
+            composeTestRule
+                .onNodeWithTag("poolops_pool_row_${monoBigPool.poolId}")
+                .performScrollTo()
+                .assertIsDisplayed()
+            val monoApySeg0 = composeTestRule
+                .onNodeWithTag("poolops_pool_apy_${monoBigPool.poolId}_seg_0", useUnmergedTree = true)
+                .assertIsDisplayed()
+                .getUnclippedBoundsInRoot()
+            val monoApySeg2 = composeTestRule
+                .onNodeWithTag("poolops_pool_apy_${monoBigPool.poolId}_seg_2", useUnmergedTree = true)
+                .assertIsDisplayed()
+                .getUnclippedBoundsInRoot()
+            composeTestRule
+                .onNodeWithTag("poolops_pool_apy_${monoBigPool.poolId}_sep_0", useUnmergedTree = true)
+                .assertIsDisplayed()
+            composeTestRule
+                .onNodeWithTag("poolops_pool_apy_${monoBigPool.poolId}_sep_1", useUnmergedTree = true)
+                .assertIsNotDisplayed()
+            assertTrue(
+                "APY '24h: 5 blk (+1,565.0 ML)' must stay single-line (never orphaning 'ML)'), got ${monoApySeg2.height}",
+                monoApySeg2.height <= 16.dp
+            )
+            assertTrue(
+                "APY seg 2 must wrap directly below seg 0 (seg0.bottom=${monoApySeg0.bottom}, seg2.top=${monoApySeg2.top})",
+                monoApySeg2.top >= monoApySeg0.bottom - 0.5.dp && monoApySeg2.top <= monoApySeg0.bottom + 1.dp
+            )
+            val monoStake0 = composeTestRule
+                .onNodeWithTag("poolops_pool_stake_${monoBigPool.poolId}_seg_0", useUnmergedTree = true)
+                .getUnclippedBoundsInRoot()
+            val monoStake1 = composeTestRule
+                .onNodeWithTag("poolops_pool_stake_${monoBigPool.poolId}_seg_1", useUnmergedTree = true)
+                .getUnclippedBoundsInRoot()
+            assertTrue(
+                "Large Stake breakdown wraps internally to 2 lines under JetBrains Mono 340dp (got ${monoStake0.height})",
+                monoStake0.height >= 26.dp
+            )
+            assertTrue(
+                "Following Stake segment must NEVER sit side-by-side next to multi-line seg0 (seg0.bottom=${monoStake0.bottom}, seg1.top=${monoStake1.top})",
+                monoStake1.top >= monoStake0.bottom - 0.5.dp
+            )
+
+            // 5. Clickable card preserves merged semantics & inspection click
+            composeTestRule
+                .onNodeWithTag("poolops_pool_row_${pool04Clickable.poolId}")
+                .performScrollTo()
+                .performClick()
+            assertEquals(pool04Clickable.poolId, clickedPoolId)
+
+            // 6. Pool #03 single-segment Flow card renders 1 segment cleanly with zero separators
+            composeTestRule
+                .onNodeWithText("Flow: Auto-Fill +559,990 ML")
+                .performScrollTo()
+                .assertIsDisplayed()
+            assertEquals(
+                0,
+                composeTestRule
+                    .onAllNodesWithTag("poolops_pool_flow_${pool03SingleFlow.poolId}_seg_1", useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .size
+            )
+            assertEquals(
+                0,
+                composeTestRule
+                    .onAllNodesWithTag("poolops_pool_flow_${pool03SingleFlow.poolId}_sep_0", useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .size
+            )
+
+            // 7. Privacy-masked 3-segment Flow card
+            composeTestRule
+                .onNodeWithText("Flow: Out •••• • Lock •••• • In ••••")
+                .performScrollTo()
+                .assertIsDisplayed()
+
+            // 8. Non-finite/negative flow + zero stake emits neither Flow nor Stake containers
+            assertEquals(
+                0,
+                composeTestRule
+                    .onAllNodesWithTag("poolops_pool_flow_${poolNonFiniteAndEmpty.poolId}", useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .size
+            )
+            assertEquals(
+                0,
+                composeTestRule
+                    .onAllNodesWithTag("poolops_pool_stake_${poolNonFiniteAndEmpty.poolId}", useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .size
+            )
+
+            // 9. Stake line with delegators + 7d blocks only omits leading bullet
+            composeTestRule
+                .onNodeWithText("3 delegators • 7d: 5 blk")
+                .performScrollTo()
+                .assertIsDisplayed()
+        } finally {
+            ActiveVisualThemeState.currentTheme = prevTheme
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w600dp-h1200dp-xxhdpi")
+    fun upgrade15_poolOpsPoolRowCard_proportionalThemeFontScaleRtlAndUnboundedWidth() {
+        val pool04BigReward = PoolOpsPoolSnapshot(
+            poolId = "mpool1qapywrap",
+            poolName = "Pool #04",
+            role = "OPERATED",
+            totalStakedMl = 2_450_000.0,
+            operatorPledgeMl = 150_000.0,
+            delegatedBalanceMl = 2_300_000.0,
+            marginPercent = 0.0,
+            effectiveApyPercent = 16.95,
+            saturationPercent = 100.03,
+            delegatorCount = 1,
+            blocksProduced24h = 5,
+            blocksProduced7d = 11,
+            rewardsEarned24hMl = 1_565.0,
+            harvestedOutMl = 1_055.0,
+            maturingOutMl = 1_055.0,
+            autoFilledInMl = 559_990.0
+        )
+        val poolProp300 = pool04BigReward.copy(poolId = "mpool1qprop300")
+        val poolPropFs15 = pool04BigReward.copy(poolId = "mpool1qpropfs15")
+        val poolPropFs20 = pool04BigReward.copy(poolId = "mpool1qpropfs20")
+        val poolRtl = pool04BigReward.copy(poolId = "mpool1qrtl")
+        val poolUnbounded = pool04BigReward.copy(poolId = "mpool1qunbounded")
+
+        val prevTheme = ActiveVisualThemeState.currentTheme
+        try {
+            ActiveVisualThemeState.currentTheme = AppVisualTheme.SYSTEM_AUTO
+            composeTestRule.setContent {
+                val baseDensity = LocalDensity.current
+                MyApplicationTheme(visualTheme = AppVisualTheme.SYSTEM_AUTO, isSystemDarkOverride = true) {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        // A. Narrow 300dp phone card under Plus Jakarta Sans (1.0x): Flow wraps Auto-Fill onto row 2 without stray bullet
+                        Box(modifier = Modifier.width(300.dp)) {
+                            PoolOpsPoolRowCard(pool = poolProp300, hideBalances = false)
+                        }
+                        // B. Proportional Plus Jakarta Sans at 340dp, fontScale = 1.5f
+                        CompositionLocalProvider(
+                            LocalDensity provides Density(baseDensity.density, fontScale = 1.5f)
+                        ) {
+                            Box(modifier = Modifier.width(340.dp)) {
+                                PoolOpsPoolRowCard(pool = poolPropFs15, hideBalances = false)
+                            }
+                        }
+                        // C. Proportional Plus Jakarta Sans at 320dp, fontScale = 2.0f — OVERSATURATED wraps intact without mid-word tear
+                        CompositionLocalProvider(
+                            LocalDensity provides Density(baseDensity.density, fontScale = 2.0f)
+                        ) {
+                            Box(modifier = Modifier.width(320.dp)) {
+                                PoolOpsPoolRowCard(pool = poolPropFs20, hideBalances = false)
+                            }
+                        }
+                        // D. RTL layout direction mirrors seg0 to the right of seg1 on same row
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                            Box(modifier = Modifier.width(420.dp)) {
+                                PoolOpsPoolRowCard(pool = poolRtl, hideBalances = false)
+                            }
+                        }
+                        // E. Unbounded horizontal width renders cleanly on a single row without overflow/crash
+                        Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                            PoolOpsPoolRowCard(pool = poolUnbounded, hideBalances = false)
+                        }
+                    }
+                }
+            }
+
+            // A. Plus Jakarta Sans 300dp (1.0x): Flow wraps Auto-Fill onto row 2 cleanly with sep_0 shown and sep_1 hidden
+            composeTestRule
+                .onNodeWithTag("poolops_pool_row_${poolProp300.poolId}")
+                .performScrollTo()
+                .assertIsDisplayed()
+            val prop300Flow0 = composeTestRule
+                .onNodeWithTag("poolops_pool_flow_${poolProp300.poolId}_seg_0", useUnmergedTree = true)
+                .assertIsDisplayed()
+                .getUnclippedBoundsInRoot()
+            val prop300Flow2 = composeTestRule
+                .onNodeWithTag("poolops_pool_flow_${poolProp300.poolId}_seg_2", useUnmergedTree = true)
+                .assertIsDisplayed()
+                .getUnclippedBoundsInRoot()
+            composeTestRule
+                .onNodeWithTag("poolops_pool_flow_${poolProp300.poolId}_sep_0", useUnmergedTree = true)
+                .assertIsDisplayed()
+            composeTestRule
+                .onNodeWithTag("poolops_pool_flow_${poolProp300.poolId}_sep_1", useUnmergedTree = true)
+                .assertIsNotDisplayed()
+            assertTrue(
+                "Plus Jakarta Sans 300dp: Auto-Fill stays single-line (<= 15dp), got ${prop300Flow2.height}",
+                prop300Flow2.height <= 15.dp
+            )
+            assertTrue(
+                "Plus Jakarta Sans 300dp: Auto-Fill wraps directly below row 1 (seg0.bottom=${prop300Flow0.bottom}, seg2.top=${prop300Flow2.top})",
+                prop300Flow2.top >= prop300Flow0.bottom - 0.5.dp && prop300Flow2.top <= prop300Flow0.bottom + 1.dp
+            )
+
+            // B. Proportional Plus Jakarta Sans at 340dp, fontScale = 1.5f:
+            //    APY wraps atomically, multi-line Stake seg0 isolates seg1 below, and Flow wraps Auto-Fill cleanly
+            composeTestRule
+                .onNodeWithTag("poolops_pool_row_${poolPropFs15.poolId}")
+                .performScrollTo()
+                .assertIsDisplayed()
+            val fs15Apy2 = composeTestRule
+                .onNodeWithTag("poolops_pool_apy_${poolPropFs15.poolId}_seg_2", useUnmergedTree = true)
+                .assertIsDisplayed()
+                .getUnclippedBoundsInRoot()
+            composeTestRule
+                .onNodeWithTag("poolops_pool_apy_${poolPropFs15.poolId}_sep_0", useUnmergedTree = true)
+                .assertIsDisplayed()
+            composeTestRule
+                .onNodeWithTag("poolops_pool_apy_${poolPropFs15.poolId}_sep_1", useUnmergedTree = true)
+                .assertIsNotDisplayed()
+            assertTrue(
+                "At 1.5x fontScale, APY '24h: 5 blk (+1,565.0 ML)' stays single-line (<= 24dp), got ${fs15Apy2.height}",
+                fs15Apy2.height <= 24.dp
+            )
+            val fs15Stake0 = composeTestRule
+                .onNodeWithTag("poolops_pool_stake_${poolPropFs15.poolId}_seg_0", useUnmergedTree = true)
+                .assertIsDisplayed()
+                .getUnclippedBoundsInRoot()
+            val fs15Stake1 = composeTestRule
+                .onNodeWithTag("poolops_pool_stake_${poolPropFs15.poolId}_seg_1", useUnmergedTree = true)
+                .assertIsDisplayed()
+                .getUnclippedBoundsInRoot()
+            assertTrue(
+                "At 1.5x fontScale, Stake seg1 must sit strictly below multi-line seg0 (seg0.bottom=${fs15Stake0.bottom}, seg1.top=${fs15Stake1.top})",
+                fs15Stake1.top >= fs15Stake0.bottom - 0.5.dp
+            )
+            val fs15Flow0 = composeTestRule
+                .onNodeWithTag("poolops_pool_flow_${poolPropFs15.poolId}_seg_0", useUnmergedTree = true)
+                .assertIsDisplayed()
+                .getUnclippedBoundsInRoot()
+            val fs15Flow2 = composeTestRule
+                .onNodeWithTag("poolops_pool_flow_${poolPropFs15.poolId}_seg_2", useUnmergedTree = true)
+                .assertIsDisplayed()
+                .getUnclippedBoundsInRoot()
+            composeTestRule
+                .onNodeWithTag("poolops_pool_flow_${poolPropFs15.poolId}_sep_0", useUnmergedTree = true)
+                .assertIsDisplayed()
+            composeTestRule
+                .onNodeWithTag("poolops_pool_flow_${poolPropFs15.poolId}_sep_1", useUnmergedTree = true)
+                .assertIsNotDisplayed()
+            assertTrue(
+                "At 1.5x fontScale, Auto-Fill segment stays single-line (<= 23dp), got ${fs15Flow2.height}",
+                fs15Flow2.height <= 23.dp
+            )
+            assertTrue(
+                "At 1.5x fontScale, Auto-Fill wraps directly below row 1 (seg0.bottom=${fs15Flow0.bottom}, seg2.top=${fs15Flow2.top})",
+                fs15Flow2.top >= fs15Flow0.bottom - 0.5.dp && fs15Flow2.top <= fs15Flow0.bottom + 1.dp
+            )
+
+            // C. Proportional theme at 320dp, fontScale = 2.0f:
+            //    All 3 Flow segments stack cleanly without separators, and Saturation strip stays compact (<= 68dp for 2 lines + bar, not ~91dp mid-word tear)
+            composeTestRule
+                .onNodeWithTag("poolops_pool_row_${poolPropFs20.poolId}")
+                .performScrollTo()
+                .assertIsDisplayed()
+            composeTestRule
+                .onNodeWithTag("poolops_pool_flow_${poolPropFs20.poolId}_seg_0", useUnmergedTree = true)
+                .assertIsDisplayed()
+            composeTestRule
+                .onNodeWithTag("poolops_pool_flow_${poolPropFs20.poolId}_seg_1", useUnmergedTree = true)
+                .assertIsDisplayed()
+            composeTestRule
+                .onNodeWithTag("poolops_pool_flow_${poolPropFs20.poolId}_seg_2", useUnmergedTree = true)
+                .assertIsDisplayed()
+            composeTestRule
+                .onNodeWithTag("poolops_pool_flow_${poolPropFs20.poolId}_sep_0", useUnmergedTree = true)
+                .assertIsNotDisplayed()
+            composeTestRule
+                .onNodeWithTag("poolops_pool_flow_${poolPropFs20.poolId}_sep_1", useUnmergedTree = true)
+                .assertIsNotDisplayed()
+            val fs20Sat = composeTestRule
+                .onNodeWithTag("poolops_pool_saturation_${poolPropFs20.poolId}", useUnmergedTree = true)
+                .assertIsDisplayed()
+                .getUnclippedBoundsInRoot()
+            assertTrue(
+                "At 2.0x fontScale 320dp, Saturation + OVERSATURATED must wrap cleanly without mid-word tear (<= 68dp), got ${fs20Sat.height}",
+                fs20Sat.height <= 68.dp
+            )
+
+            // D. RTL layout mirrors seg0 to the right of seg1 on the same row
+            composeTestRule
+                .onNodeWithTag("poolops_pool_row_${poolRtl.poolId}")
+                .performScrollTo()
+                .assertIsDisplayed()
+            val rtlFlow0 = composeTestRule
+                .onNodeWithTag("poolops_pool_flow_${poolRtl.poolId}_seg_0", useUnmergedTree = true)
+                .assertIsDisplayed()
+                .getUnclippedBoundsInRoot()
+            val rtlFlow1 = composeTestRule
+                .onNodeWithTag("poolops_pool_flow_${poolRtl.poolId}_seg_1", useUnmergedTree = true)
+                .assertIsDisplayed()
+                .getUnclippedBoundsInRoot()
+            assertTrue(
+                "In RTL layout, seg 0 must sit to the right of seg 1 (seg0.left=${rtlFlow0.left}, seg1.right=${rtlFlow1.right})",
+                rtlFlow0.left > rtlFlow1.right
+            )
+
+            // E. Unbounded horizontal layout keeps all 3 Flow segments on 1 single row
+            composeTestRule
+                .onNodeWithTag("poolops_pool_row_${poolUnbounded.poolId}")
+                .performScrollTo()
+                .assertIsDisplayed()
+            val unbFlow0 = composeTestRule
+                .onNodeWithTag("poolops_pool_flow_${poolUnbounded.poolId}_seg_0", useUnmergedTree = true)
+                .getUnclippedBoundsInRoot()
+            val unbFlow2 = composeTestRule
+                .onNodeWithTag("poolops_pool_flow_${poolUnbounded.poolId}_seg_2", useUnmergedTree = true)
+                .getUnclippedBoundsInRoot()
+            assertTrue(
+                "In unbounded horizontal container, all Flow segments stay on one row (seg0.top=${unbFlow0.top}, seg2.top=${unbFlow2.top})",
+                kotlin.math.abs((unbFlow0.top - unbFlow2.top).value) <= 1f
+            )
+        } finally {
+            ActiveVisualThemeState.currentTheme = prevTheme
+        }
     }
 }

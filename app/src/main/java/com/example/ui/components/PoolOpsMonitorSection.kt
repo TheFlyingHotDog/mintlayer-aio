@@ -75,12 +75,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
@@ -3034,6 +3044,7 @@ internal fun PoolOpsPoolRowCard(
                 fontFamily = RobotoMonoFontFamily,
                 fontWeight = FontWeight.Black,
                 fontSize = 12.5.sp,
+                lineHeight = 16.sp,
                 modifier = Modifier.weight(1f),
                 softWrap = true
             )
@@ -3076,18 +3087,22 @@ internal fun PoolOpsPoolRowCard(
             }
         }
         val rewardsDisplay = if (hideBalances) "•••• ML" else "${String.format(Locale.US, "%,.1f", pool.rewardsEarned24hMl)} ML"
-        Text(
-            text = "APY ${String.format(Locale.US, "%.2f%%", pool.effectiveApyPercent)} • Margin ${String.format(Locale.US, "%.1f%%", pool.marginPercent)} • 24h: ${pool.blocksProduced24h} blk (+$rewardsDisplay)",
+        PoolOpsInlineSegmentedLine(
+            segments = listOf(
+                "APY ${String.format(Locale.US, "%.2f%%", pool.effectiveApyPercent)}",
+                "Margin ${String.format(Locale.US, "%.1f%%", pool.marginPercent)}",
+                "24h: ${pool.blocksProduced24h} blk (+$rewardsDisplay)"
+            ),
             color = TextSecondary,
-            fontFamily = RobotoMonoFontFamily,
             fontSize = 11.sp,
-            softWrap = true
+            lineHeight = 15.sp,
+            testTagPrefix = "poolops_pool_apy_${pool.poolId}"
         )
         if (pool.totalStakedMl > 0.0 || pool.operatorPledgeMl > 0.0 || pool.delegatorCount > 0 || pool.blocksProduced7d > 0 || pool.blocksSignedTotal > 0) {
             val totalStakeStr = if (hideBalances) "•••• ML" else "${String.format(Locale.US, "%,.0f", pool.totalStakedMl)} ML"
             val pledgeStr = if (hideBalances) "••••" else String.format(Locale.US, "%,.0f", pool.operatorPledgeMl)
             val delgStr = if (hideBalances) "••••" else String.format(Locale.US, "%,.0f", pool.delegatedBalanceMl)
-            val detailParts = buildList {
+            val detailSegments = buildList {
                 if (pool.totalStakedMl > 0.0 || pool.operatorPledgeMl > 0.0) {
                     add("Stake $totalStakeStr ($pledgeStr pledge / $delgStr delg)")
                 }
@@ -3103,14 +3118,14 @@ internal fun PoolOpsPoolRowCard(
                 if (pool.costPerBlockMl > 0.0) {
                     add("Cost ${String.format(Locale.US, "%.1f", pool.costPerBlockMl)} ML")
                 }
-            }.joinToString(" • ")
-            if (detailParts.isNotBlank()) {
-                Text(
-                    text = detailParts,
+            }
+            if (detailSegments.isNotEmpty()) {
+                PoolOpsInlineSegmentedLine(
+                    segments = detailSegments,
                     color = TextMuted,
-                    fontFamily = RobotoMonoFontFamily,
                     fontSize = 10.5.sp,
-                    softWrap = true
+                    lineHeight = 14.sp,
+                    testTagPrefix = "poolops_pool_stake_${pool.poolId}"
                 )
             }
         }
@@ -3118,7 +3133,7 @@ internal fun PoolOpsPoolRowCard(
         val safeMaturingOut = pool.maturingOutMl.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
         val safeAutoFilledIn = pool.autoFilledInMl.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
         if (safeHarvestedOut > 0.0 || safeMaturingOut > 0.0 || safeAutoFilledIn > 0.0) {
-            val flowParts = buildList {
+            val flowSegments = buildList {
                 if (safeHarvestedOut > 0.0) {
                     add(
                         if (hideBalances) "Out ••••"
@@ -3137,14 +3152,17 @@ internal fun PoolOpsPoolRowCard(
                         else "Auto-Fill +${String.format(Locale.US, "%,.0f", safeAutoFilledIn)} ML"
                     )
                 }
-            }.joinToString(" • ")
-            Text(
-                text = "Flow: $flowParts",
-                color = PurpleAccent,
-                fontFamily = RobotoMonoFontFamily,
-                fontSize = 10.sp,
-                softWrap = true
-            )
+            }
+            if (flowSegments.isNotEmpty()) {
+                PoolOpsInlineSegmentedLine(
+                    segments = flowSegments,
+                    color = PurpleAccent,
+                    fontSize = 10.sp,
+                    lineHeight = 14.sp,
+                    prefix = "Flow: ",
+                    testTagPrefix = "poolops_pool_flow_${pool.poolId}"
+                )
+            }
         }
         if (satPct > 0.0 && !pool.isDecommissioned) {
             Column(
@@ -3153,17 +3171,19 @@ internal fun PoolOpsPoolRowCard(
                     .testTag("poolops_pool_saturation_${pool.poolId}"),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
                         text = "Saturation ${formatPoolOpsSaturationPct(satPct)}",
                         color = satAccent,
                         fontFamily = RobotoMonoFontFamily,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 10.sp
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                        modifier = Modifier.padding(end = 8.dp)
                     )
                     if (satPct >= 85.0) {
                         Text(
@@ -3171,7 +3191,8 @@ internal fun PoolOpsPoolRowCard(
                             color = satAccent,
                             fontFamily = RobotoMonoFontFamily,
                             fontWeight = FontWeight.Black,
-                            fontSize = 9.5.sp
+                            fontSize = 9.5.sp,
+                            lineHeight = 14.sp
                         )
                     }
                 }
@@ -3239,6 +3260,178 @@ internal fun PoolOpsPoolRowCard(
         }
     }
 }
+
+/**
+ * Renders a compact bullet-separated telemetry line as a flow-wrapping [Layout] of atomic segments
+ * so multi-token segments (e.g., `Auto-Fill +559,990 ML`, `1 delegator`, `24h: 5 blk (+565.0 ML)`)
+ * wrap cleanly as whole units without splitting trailing units or leaving oversized vertical gaps.
+ *
+ * Places `" • "` separators ONLY between adjacent segments that sit on the same row — suppressing
+ * both dangling trailing bullets on wrapped rows and stray leading bullets at the start of
+ * continuation rows — while matching the active theme's font metrics and Android fontScale
+ * symmetrically on both sides of the bullet. If a single segment is wider than the available width
+ * and wraps internally across multiple lines, it occupies its own row so subsequent segments never
+ * render side-by-side next to it.
+ *
+ * Exposes the full joined ASCII-space string on the container semantics node (while clearing
+ * duplicate text semantics on individual segment/separator [Text] nodes) so TalkBack and existing
+ * UI text matchers read the line as one coherent utterance while segment and separator placement
+ * remain inspectable via [testTagPrefix].
+ */
+@Composable
+private fun PoolOpsInlineSegmentedLine(
+    segments: List<String>,
+    color: Color,
+    fontSize: TextUnit,
+    lineHeight: TextUnit,
+    prefix: String = "",
+    testTagPrefix: String? = null
+) {
+    val nonEmptySegments = segments.filter { it.isNotBlank() }
+    if (nonEmptySegments.isEmpty()) return
+    val fullSemanticText = buildString {
+        if (prefix.isNotEmpty()) append(prefix)
+        append(nonEmptySegments.joinToString(" • "))
+    }
+    Layout(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (testTagPrefix != null) Modifier.testTag(testTagPrefix) else Modifier)
+            .semantics { text = AnnotatedString(fullSemanticText) },
+        content = {
+            nonEmptySegments.forEachIndexed { index, segment ->
+                val rawDisplay = if (index == 0 && prefix.isNotEmpty()) "$prefix$segment" else segment
+                Text(
+                    text = bindPoolOpsNonBreakingUnits(rawDisplay),
+                    color = color,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontSize = fontSize,
+                    lineHeight = lineHeight,
+                    softWrap = true,
+                    modifier = Modifier.clearAndSetSemantics {
+                        if (testTagPrefix != null) {
+                            testTag = "${testTagPrefix}_seg_$index"
+                        }
+                    }
+                )
+            }
+            for (sepIndex in 0 until (nonEmptySegments.size - 1)) {
+                Text(
+                    text = " • ",
+                    color = color,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontSize = fontSize,
+                    lineHeight = lineHeight,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.clearAndSetSemantics {
+                        if (testTagPrefix != null) {
+                            testTag = "${testTagPrefix}_sep_$sepIndex"
+                        }
+                    }
+                )
+            }
+        }
+    ) { measurables, constraints ->
+        val n = nonEmptySegments.size
+        val hasBoundedWidth = constraints.hasBoundedWidth
+        val maxWidth = if (hasBoundedWidth) constraints.maxWidth else Int.MAX_VALUE
+        val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+
+        val segPlaceables = ArrayList<Placeable>(n)
+        for (i in 0 until n) {
+            segPlaceables.add(measurables[i].measure(childConstraints))
+        }
+        val sepPlaceables = ArrayList<Placeable>((n - 1).coerceAtLeast(0))
+        for (i in n until measurables.size) {
+            sepPlaceables.add(measurables[i].measure(childConstraints))
+        }
+        val singleLineHeight = sepPlaceables.firstOrNull()?.height ?: 0
+
+        val placedPlaceables = ArrayList<Placeable>(n * 2)
+        val placedXs = IntArray(n * 2)
+        val placedYs = IntArray(n * 2)
+        var placedCount = 0
+
+        var currentX = 0
+        var currentY = 0
+        var currentRowHeight = 0
+        var maxRowWidth = 0
+        var currentRowHasMultiLine = false
+
+        for (i in 0 until n) {
+            val seg = segPlaceables[i]
+            val isMultiLine = singleLineHeight > 0 && seg.height > singleLineHeight + (singleLineHeight / 2)
+            if (i == 0) {
+                placedPlaceables.add(seg)
+                placedXs[placedCount] = 0
+                placedYs[placedCount] = 0
+                placedCount++
+                currentX = seg.width
+                currentRowHeight = seg.height
+                maxRowWidth = maxOf(maxRowWidth, currentX)
+                currentRowHasMultiLine = isMultiLine
+            } else {
+                val sep = sepPlaceables[i - 1]
+                val neededWidth = currentX.toLong() + sep.width.toLong() + seg.width.toLong()
+                val fitsOnCurrentRow =
+                    !currentRowHasMultiLine &&
+                        !isMultiLine &&
+                        (!hasBoundedWidth || neededWidth <= maxWidth.toLong())
+
+                if (fitsOnCurrentRow) {
+                    placedPlaceables.add(sep)
+                    placedXs[placedCount] = currentX
+                    placedYs[placedCount] = currentY
+                    placedCount++
+                    currentX += sep.width
+
+                    placedPlaceables.add(seg)
+                    placedXs[placedCount] = currentX
+                    placedYs[placedCount] = currentY
+                    placedCount++
+                    currentX += seg.width
+
+                    currentRowHeight = maxOf(currentRowHeight, sep.height, seg.height)
+                    maxRowWidth = maxOf(maxRowWidth, currentX)
+                } else {
+                    currentY += currentRowHeight
+                    currentX = 0
+                    currentRowHeight = seg.height
+                    currentRowHasMultiLine = isMultiLine
+
+                    placedPlaceables.add(seg)
+                    placedXs[placedCount] = 0
+                    placedYs[placedCount] = currentY
+                    placedCount++
+                    currentX = seg.width
+                    maxRowWidth = maxOf(maxRowWidth, currentX)
+                }
+            }
+        }
+
+        val totalWidth = constraints.constrainWidth(maxRowWidth)
+        val totalHeight = constraints.constrainHeight(currentY + currentRowHeight)
+
+        layout(totalWidth, totalHeight) {
+            for (k in 0 until placedCount) {
+                placedPlaceables[k].placeRelative(x = placedXs[k], y = placedYs[k])
+            }
+        }
+    }
+}
+
+/**
+ * Binds trailing numeric units (`ML`, `blk`, `pledge`, `delg`, `delegator(s)`) with non-breaking
+ * spaces for visual display only (semantics retain plain ASCII spaces) so even if a single segment
+ * must wrap internally on very narrow widths or 2.0x font scale, trailing units never orphan alone.
+ */
+private fun bindPoolOpsNonBreakingUnits(raw: String): String = raw
+    .replace(" ML", "\u00A0ML")
+    .replace(" blk", "\u00A0blk")
+    .replace(" pledge", "\u00A0pledge")
+    .replace(" delg", "\u00A0delg")
+    .replace(" delegator", "\u00A0delegator")
 
 /**
  * Normalizes, deduplicates, and filters `pool.healthFlags` for `PoolOpsPoolRowCard`:
