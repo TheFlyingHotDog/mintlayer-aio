@@ -936,7 +936,7 @@ private fun StakingPoolStatusItemCard(
 ) {
     val bech32mMode = LocalBech32mDisplayMode.current
     val statusColor = when {
-        pool.isDecommissioned || pool.statusLabel == "DECOMMISSIONED" -> FieryRed
+        pool.isDecommissioned || pool.statusLabel == "DECOMMISSIONED" || pool.statusLabel == "OVERSATURATED" || pool.saturationPercent >= 100.0 -> FieryRed
         pool.statusLabel == "NEAR SATURATION" || pool.saturationPercent >= 85.0 -> WhaleGold
         pool.statusLabel == "OPTIMAL YIELD" -> MintlayerGreen
         pool.statusLabel == "HIGH PLEDGE" -> NeonCyan
@@ -1023,7 +1023,7 @@ private fun StakingPoolStatusItemCard(
             // Saturation Bar
             val satRatio = (pool.saturationPercent / 100.0).toFloat().coerceIn(0.03f, 1f)
             val satColor = when {
-                pool.isDecommissioned -> FieryRed
+                pool.isDecommissioned || pool.saturationPercent >= 100.0 -> FieryRed
                 pool.saturationPercent >= 85.0 -> WhaleGold
                 else -> MintlayerGreen
             }
@@ -1047,7 +1047,7 @@ private fun StakingPoolStatusItemCard(
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
-                        text = "Saturation: ${String.format(Locale.US, "%.1f%%", pool.saturationPercent)} (${formatPoolMlShort(pool.totalStakedMl)} ML / $${formatPoolMlShort(pool.totalStakedMl * spotPriceUsd)})",
+                        text = "Saturation: ${formatPoolOpsSaturationPct(pool.saturationPercent)} (${formatPoolMlShort(pool.totalStakedMl)} ML / $${formatPoolMlShort(pool.totalStakedMl * spotPriceUsd)})",
                         color = TextPrimary,
                         fontFamily = RobotoMonoFontFamily,
                         fontSize = 14.sp,

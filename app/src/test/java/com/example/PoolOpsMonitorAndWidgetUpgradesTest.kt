@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -42,6 +43,7 @@ import com.example.ui.components.PoolOpsPoolsSection
 import com.example.ui.components.formatAutopilotCountdownLabel
 import com.example.ui.components.formatBlockLuckSummary
 import com.example.ui.components.formatPoolOpsSaturationPct
+import com.example.ui.components.resolveVisiblePoolOpsHealthFlags
 import com.example.ui.components.summarizePoolOpsPools
 import com.example.ui.theme.MyApplicationTheme
 import com.example.widget.MintlayerAioWidgetProvider
@@ -1107,5 +1109,115 @@ class PoolOpsMonitorAndWidgetUpgradesTest {
         assertEquals(0.0, cleared.autoFillTotalStakedMl, 0.001)
         assertEquals(0.0, cleared.autoFillHarvestedOutMl, 0.001)
         assertEquals(0L, cleared.autoFillLastStakedAtMs)
+    }
+
+    @Test
+    fun upgrade13_poolOpsHealthFlags_suppressRedundantSaturationBadges_andStandaloneOversaturatedState() {
+        // 1. Pure filter helper: suppresses NEAR_SATURATION/OVERSATURATED when bar shows saturation or pool is decommissioned,
+        //    preserves unrelated operational flags (e.g. LOW_PEERS), deduplicates case-insensitively, and handles fallback payloads.
+        val oversatLegacyFlagPool = PoolOpsPoolSnapshot(
+            poolId = "mpool1qoverlegacy000000000000000000000000000000000000000",
+            poolName = "Pool #09",
+            role = "OPERATED",
+            totalStakedMl = 600_442.0,
+            operatorPledgeMl = 40_030.0,
+            delegatedBalanceMl = 559_990.0,
+            saturationPercent = 100.07,
+            healthFlags = listOf("NEAR_SATURATION")
+        )
+        assertEquals(emptyList<String>(), resolveVisiblePoolOpsHealthFlags(oversatLegacyFlagPool))
+
+        val oversatNewFlagPool = oversatLegacyFlagPool.copy(
+            poolId = "mpool1qovernew000000000000000000000000000000000000000000",
+            poolName = "Pool #10",
+            healthFlags = listOf("OVERSATURATED", "low_peers", "LOW_PEERS")
+        )
+        assertEquals(listOf("LOW_PEERS"), resolveVisiblePoolOpsHealthFlags(oversatNewFlagPool))
+
+        val nearSatWithPeerFlagPool = PoolOpsPoolSnapshot(
+            poolId = "mpool1qnearflag00000000000000000000000000000000000000000",
+            poolName = "Pool #11",
+            role = "OPERATED",
+            saturationPercent = 91.2,
+            healthFlags = listOf("NEAR_SATURATION", "LOW_PEERS")
+        )
+        assertEquals(listOf("LOW_PEERS"), resolveVisiblePoolOpsHealthFlags(nearSatWithPeerFlagPool))
+
+        val decommWithStaleSatFlag = PoolOpsPoolSnapshot(
+            poolId = "mpool1qdecommsat0000000000000000000000000000000000000000",
+            poolName = "Pool #01",
+            role = "OPERATED",
+            isDecommissioned = true,
+            statusLabel = "UNBONDING_LOCK",
+            saturationPercent = 100.2,
+            healthFlags = listOf("decommissioned", "NEAR_SATURATION", "OVERSATURATED")
+        )
+        assertEquals(listOf("DECOMMISSIONED"), resolveVisiblePoolOpsHealthFlags(decommWithStaleSatFlag))
+        assertEquals(0, summarizePoolOpsPools(listOf(decommWithStaleSatFlag)).healthFlagPoolCount)
+
+        // Fallback payload omitting numeric saturation (0.0) still drops NEAR_SATURATION when OVERSATURATED is present
+        val fallbackZeroSat = PoolOpsPoolSnapshot(
+            poolId = "mpool1qfallback00000000000000000000000000000000000000000",
+            poolName = "Pool Fallback",
+            saturationPercent = 0.0,
+            healthFlags = listOf("NEAR_SATURATION", "OVERSATURATED")
+        )
+        assertEquals(listOf("OVERSATURATED"), resolveVisiblePoolOpsHealthFlags(fallbackZeroSat))
+
+        // 2. Standalone MintlayerStakingMath.resolvePoolStatusLabel distinguishes OVERSATURATED (>= 100%) vs NEAR SATURATION (85..99.99%)
+        assertEquals(
+            "OVERSATURATED",
+            com.example.data.model.MintlayerStakingMath.resolvePoolStatusLabel(
+                operatorPledgeMl = 40_000.0,
+                marginPercent = 0.0,
+                saturationPercent = 100.0,
+                isDecommissioned = false
+            )
+        )
+        assertEquals(
+            "OVERSATURATED",
+            com.example.data.model.MintlayerStakingMath.resolvePoolStatusLabel(
+                operatorPledgeMl = 40_000.0,
+                marginPercent = 0.0,
+                saturationPercent = 100.1,
+                isDecommissioned = false
+            )
+        )
+        assertEquals(
+            "NEAR SATURATION",
+            com.example.data.model.MintlayerStakingMath.resolvePoolStatusLabel(
+                operatorPledgeMl = 40_000.0,
+                marginPercent = 0.0,
+                saturationPercent = 99.99,
+                isDecommissioned = false
+            )
+        )
+
+        // 3. Compose UI verification: PoolOpsPoolRowCard renders bar status ONCE with zero contradictory/duplicate yellow chips
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    PoolOpsPoolRowCard(pool = oversatLegacyFlagPool)
+                    PoolOpsPoolRowCard(pool = oversatNewFlagPool)
+                    PoolOpsPoolRowCard(pool = nearSatWithPeerFlagPool)
+                }
+            }
+        }
+
+        // Pool #09 & #10 (100.07%): exactly 2 OVERSATURATED labels (one per bar, zero duplicate chips),
+        // and only 1 NEAR SATURATION label total (on Pool #11's bar, zero yellow chip under Pool #09/#10 or #11)
+        assertEquals(
+            2,
+            composeTestRule.onAllNodesWithText("OVERSATURATED").fetchSemanticsNodes().size
+        )
+        assertEquals(
+            1,
+            composeTestRule.onAllNodesWithText("NEAR SATURATION").fetchSemanticsNodes().size
+        )
+        // Non-saturation operational chip LOW PEERS still renders cleanly on Pool #10 and Pool #11
+        assertEquals(
+            2,
+            composeTestRule.onAllNodesWithText("LOW PEERS").fetchSemanticsNodes().size
+        )
     }
 }

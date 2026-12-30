@@ -100,7 +100,7 @@ fun StakingPoolDetailBottomSheet(
     val bech32mMode = LocalBech32mDisplayMode.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val statusColor = when {
-        pool.isDecommissioned || pool.statusLabel == "DECOMMISSIONED" -> FieryRed
+        pool.isDecommissioned || pool.statusLabel == "DECOMMISSIONED" || pool.statusLabel == "OVERSATURATED" || pool.saturationPercent >= 100.0 -> FieryRed
         pool.statusLabel == "NEAR SATURATION" || pool.saturationPercent >= 85.0 -> WhaleGold
         pool.statusLabel == "OPTIMAL YIELD" -> MintlayerGreen
         else -> NeonCyan
@@ -270,8 +270,12 @@ fun StakingPoolDetailBottomSheet(
                 )
                 SheetMetricLine(
                     label = "Pool Saturation Level",
-                    value = "${String.format(Locale.US, "%.1f%%", pool.saturationPercent)} of Protocol Cap",
-                    accent = if (pool.saturationPercent >= 85.0) WhaleGold else MintlayerGreen
+                    value = "${com.example.ui.components.formatPoolOpsSaturationPct(pool.saturationPercent)} of Protocol Cap",
+                    accent = when {
+                        pool.saturationPercent >= 100.0 -> FieryRed
+                        pool.saturationPercent >= 85.0 -> WhaleGold
+                        else -> MintlayerGreen
+                    }
                 )
                 SheetMetricLine(
                     label = "Operator Margin & Block Cost",

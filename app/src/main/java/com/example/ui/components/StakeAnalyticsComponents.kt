@@ -345,6 +345,7 @@ fun PoolConcentrationAndApyChartCard(
                                     val barH = chartH * barRatio
                                     val barColor = when {
                                         pool.isDecommissioned -> chartRed.copy(alpha = 0.7f)
+                                        pool.saturationPercent >= 100.0 -> chartRed.copy(alpha = 0.85f)
                                         pool.saturationPercent >= 85.0 -> chartGold.copy(alpha = 0.85f)
                                         else -> chartCyan.copy(alpha = 0.8f)
                                     }

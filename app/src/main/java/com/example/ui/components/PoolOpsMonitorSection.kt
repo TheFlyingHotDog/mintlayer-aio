@@ -2766,15 +2766,17 @@ internal fun summarizePoolOpsPools(
             if (flag.isEmpty()) return@any false
             if (p.isDecommissioned && flag == "DECOMMISSIONED") return@any false
             if (p.isUnbonding && flag == "UNBONDING") return@any false
-            if (!p.isDecommissioned && satPct >= 85.0 && (flag == "NEAR_SATURATION" || flag == "OVERSATURATED")) {
+            if ((p.isDecommissioned || satPct >= 85.0) && (flag == "NEAR_SATURATION" || flag == "OVERSATURATED")) {
                 return@any false
             }
             true
         }
     }
     val hasCriticalFlag = pools.any { p ->
-        p.healthFlags.any { f ->
-            f.contains("DECOMM", ignoreCase = true) || f.contains("DISABLED", ignoreCase = true)
+        p.healthFlags.any { raw ->
+            val f = raw.trim().uppercase(Locale.US)
+            if (p.isDecommissioned && (f == "NEAR_SATURATION" || f == "OVERSATURATED")) return@any false
+            f.contains("DECOMM") || f.contains("DISABLED") || f.contains("OVERSAT") || f.contains("ZERO_YIELD")
         }
     }
     val alertTone = when {
@@ -3200,16 +3202,23 @@ internal fun PoolOpsPoolRowCard(
                 anchorMs = anchorMs
             )
         }
-        if (pool.healthFlags.isNotEmpty() || pool.isDecommissioned) {
-            val allFlags = if (pool.isDecommissioned && "DECOMMISSIONED" !in pool.healthFlags) {
-                listOf("DECOMMISSIONED") + pool.healthFlags
-            } else pool.healthFlags
+        val visibleFlags = resolveVisiblePoolOpsHealthFlags(pool)
+        if (visibleFlags.isNotEmpty()) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                allFlags.forEach { flag ->
-                    val flagColor = if (flag.contains("DECOMM") || flag.contains("DISABLED")) FieryRed else WhaleGold
+                visibleFlags.forEach { flag ->
+                    val flagColor = if (
+                        flag.contains("DECOMM", ignoreCase = true) ||
+                        flag.contains("DISABLED", ignoreCase = true) ||
+                        flag.contains("OVERSAT", ignoreCase = true) ||
+                        flag.contains("ZERO_YIELD", ignoreCase = true)
+                    ) {
+                        FieryRed
+                    } else {
+                        WhaleGold
+                    }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
@@ -3227,6 +3236,34 @@ internal fun PoolOpsPoolRowCard(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Normalizes, deduplicates, and filters `pool.healthFlags` for `PoolOpsPoolRowCard`:
+ * - Suppresses `NEAR_SATURATION` / `OVERSATURATED` whenever the pool is decommissioned
+ *   or the saturation progress bar already renders `NEAR SATURATION` (>= 85%) / `OVERSATURATED` (>= 100%).
+ * - In fallback payloads where `saturationPercent` is missing (0.0), suppresses `NEAR_SATURATION`
+ *   if `OVERSATURATED` is also present.
+ */
+internal fun resolveVisiblePoolOpsHealthFlags(pool: PoolOpsPoolSnapshot): List<String> {
+    val satPct = pool.saturationPercent.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+    val normalized = LinkedHashSet<String>()
+    if (pool.isDecommissioned) {
+        normalized.add("DECOMMISSIONED")
+    }
+    pool.healthFlags.forEach { raw ->
+        val clean = raw.trim().uppercase(Locale.US)
+        if (clean.isNotEmpty()) normalized.add(clean)
+    }
+    val suppressSaturationChips = pool.isDecommissioned || satPct >= 85.0
+    val hasOversaturated = "OVERSATURATED" in normalized
+    return normalized.filter { flag ->
+        when (flag) {
+            "NEAR_SATURATION" -> !suppressSaturationChips && !hasOversaturated
+            "OVERSATURATED" -> !suppressSaturationChips
+            else -> true
         }
     }
 }

@@ -322,7 +322,7 @@ Returns live snapshots of pools operated or tracked in `ML-PoolOps`. Effective A
 }
 ```
 - `role`: `"OPERATED" | "WATCHED"`.
-- `health_flags`: optional array of machine-readable warnings, e.g. `["STAKING_DISABLED", "UNBONDING", "NEAR_SATURATION", "LOW_PEERS", "TIP_LAGGING", "DECOMMISSIONED", "MARGIN_CHANGED"]`.
+- `health_flags`: optional array of machine-readable warnings, e.g. `["STAKING_DISABLED", "UNBONDING", "NEAR_SATURATION", "OVERSATURATED", "ZERO_YIELD", "HIGH_COST", "LOW_PEERS", "TIP_LAGGING", "DECOMMISSIONED", "MARGIN_CHANGED"]` (`NEAR_SATURATION` for active pools at `85%–99.99%`, mutually exclusive with `OVERSATURATED` at `>= 100%`; omitted on decommissioned pools).
 
 ---
 

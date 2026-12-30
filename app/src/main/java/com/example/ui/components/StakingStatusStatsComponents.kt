@@ -535,14 +535,14 @@ fun DelegationTargetPoolStatusBox(
     modifier: Modifier = Modifier
 ) {
     val statusColor = when {
-        delegation.isPoolDecommissioned || delegation.poolStatusLabel == "DECOMMISSIONED" -> FieryRed
+        delegation.isPoolDecommissioned || delegation.poolStatusLabel == "DECOMMISSIONED" || delegation.poolStatusLabel == "OVERSATURATED" || delegation.poolSaturationPercent >= 100.0 -> FieryRed
         delegation.poolStatusLabel == "NEAR SATURATION" || delegation.poolSaturationPercent >= 85.0 -> WhaleGold
         delegation.poolStatusLabel == "OPTIMAL YIELD" -> MintlayerGreen
         delegation.poolStatusLabel == "HIGH PLEDGE" -> NeonCyan
         else -> PurpleAccent
     }
     val satColor = when {
-        delegation.isPoolDecommissioned -> FieryRed
+        delegation.isPoolDecommissioned || delegation.poolSaturationPercent >= 100.0 -> FieryRed
         delegation.poolSaturationPercent >= 85.0 -> WhaleGold
         else -> MintlayerGreen
     }
@@ -633,7 +633,7 @@ fun DelegationTargetPoolStatusBox(
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
-                    text = "Saturation: ${String.format(Locale.US, "%.1f%%", delegation.poolSaturationPercent)} (Pool Stake: ${String.format(Locale.US, "%,.0f", delegation.poolTotalStakedMl)} ML)",
+                    text = "Saturation: ${formatPoolOpsSaturationPct(delegation.poolSaturationPercent)} (Pool Stake: ${String.format(Locale.US, "%,.0f", delegation.poolTotalStakedMl)} ML)",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSecondary,
                     fontFamily = RobotoMonoFontFamily,

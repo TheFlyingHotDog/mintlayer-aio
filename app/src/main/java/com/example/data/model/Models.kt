@@ -790,14 +790,16 @@ object MintlayerStakingMath {
         val subsidy = blockSubsidyMl.takeIf { it.isFinite() && it > 0.0 } ?: CURRENT_ERA_BLOCK_SUBSIDY_ML
         val safeCost = costPerBlockMl.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: subsidy
         val safeMargin = marginPercent.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0) ?: 100.0
+        val safeSat = saturationPercent.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
         val costShareRatio = safeCost / subsidy
         return when {
             isDecommissioned -> "DECOMMISSIONED"
             safeCost >= subsidy || safeMargin >= 100.0 -> "ZERO YIELD"
             costShareRatio >= 0.50 -> "HIGH COST"
-            saturationPercent >= 85.0 -> "NEAR SATURATION"
+            safeSat >= 100.0 -> "OVERSATURATED"
+            safeSat >= 85.0 -> "NEAR SATURATION"
             operatorPledgeMl >= 500_000.0 -> "HIGH PLEDGE"
-            safeMargin <= 2.5 && costShareRatio <= 0.15 && saturationPercent < 80.0 -> "OPTIMAL YIELD"
+            safeMargin <= 2.5 && costShareRatio <= 0.15 && safeSat < 80.0 -> "OPTIMAL YIELD"
             else -> "ACTIVE POOL"
         }
     }
@@ -2398,7 +2400,7 @@ fun List<StakingPoolLeaderboardEntry>.filterAndSortPools(
             PoolFilterStatus.ACTIVE -> !isDecomm
             PoolFilterStatus.OPTIMAL_YIELD -> pool.statusLabel == "OPTIMAL YIELD" && !isDecomm
             PoolFilterStatus.HIGH_PLEDGE -> (pool.statusLabel == "HIGH PLEDGE" || pool.operatorPledgeMl >= 500_000.0) && !isDecomm
-            PoolFilterStatus.NEAR_SATURATION -> (pool.statusLabel == "NEAR SATURATION" || pool.saturationPercent >= 80.0) && !isDecomm
+            PoolFilterStatus.NEAR_SATURATION -> (pool.statusLabel == "NEAR SATURATION" || pool.statusLabel == "OVERSATURATED" || pool.saturationPercent >= 80.0) && !isDecomm
             PoolFilterStatus.DECOMMISSIONED -> isDecomm
         }
         val matchesQuery = cleanQuery.isEmpty() ||
