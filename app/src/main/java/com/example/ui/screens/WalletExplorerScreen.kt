@@ -30,7 +30,9 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.LockClock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -105,6 +107,7 @@ import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
 
 private enum class AddressBookTypeFilter {
     ALL,
+    PINNED,
     WALLETS,
     POOLS
 }
@@ -133,10 +136,14 @@ fun WalletExplorerScreen(
         trackedWallets.count { it.address.trim().startsWith("mpool1", ignoreCase = true) }
     }
     val walletCount = (trackedWallets.size - poolCount).coerceAtLeast(0)
+    val pinnedCount = remember(trackedWallets) {
+        trackedWallets.count { it.isPinned }
+    }
 
-    LaunchedEffect(poolCount, walletCount) {
+    LaunchedEffect(poolCount, walletCount, pinnedCount) {
         if ((typeFilter == AddressBookTypeFilter.POOLS && poolCount == 0) ||
-            (typeFilter == AddressBookTypeFilter.WALLETS && walletCount == 0)
+            (typeFilter == AddressBookTypeFilter.WALLETS && walletCount == 0) ||
+            (typeFilter == AddressBookTypeFilter.PINNED && pinnedCount == 0)
         ) {
             typeFilter = AddressBookTypeFilter.ALL
         }
@@ -156,6 +163,7 @@ fun WalletExplorerScreen(
             val isPool = wallet.address.trim().startsWith("mpool1", ignoreCase = true)
             val matchesType = when (typeFilter) {
                 AddressBookTypeFilter.ALL -> true
+                AddressBookTypeFilter.PINNED -> wallet.isPinned
                 AddressBookTypeFilter.POOLS -> isPool
                 AddressBookTypeFilter.WALLETS -> !isPool
             }
@@ -225,7 +233,7 @@ fun WalletExplorerScreen(
                                 }
                             )
 
-                            if (poolCount > 0 && walletCount > 0) {
+                            if ((poolCount > 0 && walletCount > 0) || pinnedCount > 0) {
                                 Recessed3dWell(
                                     containerColor = SurfaceRecessed,
                                     accentColor = NeonCyan,
@@ -238,11 +246,17 @@ fun WalletExplorerScreen(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        listOf(
-                                            Triple(AddressBookTypeFilter.ALL, "All (${trackedWallets.size})", NeonCyan to OnAccentPrimary),
-                                            Triple(AddressBookTypeFilter.WALLETS, "Wallets ($walletCount)", MintlayerGreen to OnAccentSecondary),
-                                            Triple(AddressBookTypeFilter.POOLS, "Pools ($poolCount)", WhaleGold to OnAccentWarning)
-                                        ).forEach { (filterOption, label, colors) ->
+                                        val filterOptions = buildList {
+                                            add(Triple(AddressBookTypeFilter.ALL, "All (${trackedWallets.size})", NeonCyan to OnAccentPrimary))
+                                            if (pinnedCount > 0) {
+                                                add(Triple(AddressBookTypeFilter.PINNED, "Pinned ($pinnedCount)", WhaleGold to OnAccentWarning))
+                                            }
+                                            if (poolCount > 0 && walletCount > 0) {
+                                                add(Triple(AddressBookTypeFilter.WALLETS, "Wallets ($walletCount)", MintlayerGreen to OnAccentSecondary))
+                                                add(Triple(AddressBookTypeFilter.POOLS, "Pools ($poolCount)", WhaleGold to OnAccentWarning))
+                                            }
+                                        }
+                                        filterOptions.forEach { (filterOption, label, colors) ->
                                             val (accent, onAccent) = colors
                                             val isSel = typeFilter == filterOption
                                             Tactile3dPill(
@@ -330,6 +344,14 @@ fun WalletExplorerScreen(
                             verifiedSummary = liveVerified,
                             isFocused = focusedWalletSummary?.address?.equals(wallet.address, ignoreCase = true) == true,
                             onFocusFlow = openInspection,
+                            onTogglePin = { pinned ->
+                                viewModel.setTrackedWalletPinned(wallet.address, pinned)
+                                Toast.makeText(
+                                    context,
+                                    if (pinned) "Pinned ${wallet.nickname} to top & Search" else "Unpinned ${wallet.nickname}",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
                             onToggleAlerts = { enabled ->
                                 viewModel.setTrackedWalletAlertsEnabled(wallet.address, enabled)
                                 Toast.makeText(
@@ -366,6 +388,23 @@ fun WalletExplorerScreen(
                     "Saved • Alerts ${if (alertsEnabled) "ON" else "OFF"}",
                     Toast.LENGTH_SHORT
                 ).show()
+            },
+            onAddWithPin = { address, nickname, category, notes, alertsEnabled, isPinned ->
+                viewModel.saveTrackedWallet(
+                    address = address,
+                    nickname = nickname,
+                    category = category,
+                    notes = notes,
+                    alertsEnabled = alertsEnabled,
+                    isPinned = isPinned
+                )
+                showAddDialog = false
+                val pinSuffix = if (isPinned) " • Pinned" else ""
+                Toast.makeText(
+                    context,
+                    "Saved • Alerts ${if (alertsEnabled) "ON" else "OFF"}$pinSuffix",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         )
     }
@@ -393,6 +432,7 @@ fun SavedWalletCard(
     verifiedSummary: WalletSummary? = null,
     isFocused: Boolean = false,
     onFocusFlow: () -> Unit = {},
+    onTogglePin: (Boolean) -> Unit = {},
     onToggleAlerts: (Boolean) -> Unit = {},
     onInspect: () -> Unit,
     onDelete: () -> Unit,
@@ -421,39 +461,89 @@ fun SavedWalletCard(
         border = CardDefaults.outlinedCardBorder().copy(
             width = AppThemeBorderWidth,
             brush = SolidColor(
-                if (isFocused) NeonCyan else typeBadgeColor.copy(alpha = 0.4f)
+                when {
+                    isFocused -> NeonCyan
+                    wallet.isPinned -> WhaleGold.copy(alpha = 0.72f)
+                    else -> typeBadgeColor.copy(alpha = 0.4f)
+                }
             )
         )
     ) {
         @OptIn(ExperimentalLayoutApi::class)
         Column(modifier = Modifier.padding(spacing.cardInternalPadding)) {
-            // Row 1: Clean Address Type Pill on left, Alert Toggle + Delete on right
+            // Row 1: Address Type & Pinned Badges on left, Pin + Alert Toggle + Delete on right
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(typeBadgeColor.copy(alpha = 0.16f))
-                        .border(1.dp, typeBadgeColor.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                        .testTag("saved_wallet_type_badge_${wallet.address}")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = typeBadgeLabel,
-                        color = typeBadgeColor,
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp
-                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(typeBadgeColor.copy(alpha = 0.16f))
+                            .border(1.dp, typeBadgeColor.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("saved_wallet_type_badge_${wallet.address}")
+                    ) {
+                        Text(
+                            text = typeBadgeLabel,
+                            color = typeBadgeColor,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp
+                        )
+                    }
+
+                    if (wallet.isPinned) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(WhaleGold.copy(alpha = 0.18f))
+                                .border(1.dp, WhaleGold.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                                .testTag("saved_wallet_pinned_badge_${wallet.address}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PushPin,
+                                contentDescription = null,
+                                tint = WhaleGold,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = "PINNED",
+                                color = WhaleGold,
+                                fontFamily = RobotoMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.5.sp
+                            )
+                        }
+                    }
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    IconButton(
+                        onClick = { onTogglePin(!wallet.isPinned) },
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("toggle_wallet_pin_${wallet.address}")
+                    ) {
+                        Icon(
+                            imageVector = if (wallet.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                            contentDescription = if (wallet.isPinned) "Unpin" else "Pin to top",
+                            tint = if (wallet.isPinned) WhaleGold else TextMuted,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+
                     // Per-Wallet Alert Toggle Pill Button
                     val alertColor = if (alertsEnabled) MintlayerGreen else TextMuted
                     Box(
@@ -730,13 +820,15 @@ fun SavedWalletCard(
 @Composable
 fun AddWalletDialog(
     onDismiss: () -> Unit,
-    onAdd: (address: String, nickname: String, category: String, notes: String, alertsEnabled: Boolean) -> Unit
+    onAdd: (address: String, nickname: String, category: String, notes: String, alertsEnabled: Boolean) -> Unit,
+    onAddWithPin: ((address: String, nickname: String, category: String, notes: String, alertsEnabled: Boolean, isPinned: Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
     var address by remember { mutableStateOf("") }
     var nickname by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
     var alertsEnabled by remember { mutableStateOf(true) }
+    var isPinned by remember { mutableStateOf(false) }
 
     val bech32mResult = remember(address) {
         MintlayerBech32mCodec.validate(address)
@@ -908,6 +1000,44 @@ fun AddWalletDialog(
                         )
                     )
                 }
+
+                // Pin to Top & Search Shortcuts Toggle in Add Dialog
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(SurfaceElevated)
+                        .border(1.dp, if (isPinned) WhaleGold.copy(alpha = 0.6f) else BorderSubtle, RoundedCornerShape(8.dp))
+                        .clickable { isPinned = !isPinned }
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .testTag("add_dialog_pin_toggle"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "Pin to Top & Search Shortcuts",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isPinned) WhaleGold else TextSecondary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (isPinned) "Pinned at top of Address Book and in Search shortcuts" else "Keep in normal Address Book order",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted
+                        )
+                    }
+                    Switch(
+                        checked = isPinned,
+                        onCheckedChange = null,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = OnAccentWarning,
+                            checkedTrackColor = WhaleGold,
+                            uncheckedThumbColor = TextMuted,
+                            uncheckedTrackColor = SurfaceDark
+                        )
+                    )
+                }
             }
         },
         confirmButton = {
@@ -927,13 +1057,26 @@ fun AddWalletDialog(
                             isDelegation -> "Delegation ${cleanAddr.take(12)}"
                             else -> "Wallet ${cleanAddr.take(10)}"
                         }
-                        onAdd(
-                            cleanAddr,
-                            nickname.trim().ifBlank { defaultName },
-                            autoCategory,
-                            notes.trim(),
-                            alertsEnabled
-                        )
+                        val resolvedName = nickname.trim().ifBlank { defaultName }
+                        val resolvedNotes = notes.trim()
+                        if (onAddWithPin != null) {
+                            onAddWithPin(
+                                cleanAddr,
+                                resolvedName,
+                                autoCategory,
+                                resolvedNotes,
+                                alertsEnabled,
+                                isPinned
+                            )
+                        } else {
+                            onAdd(
+                                cleanAddr,
+                                resolvedName,
+                                autoCategory,
+                                resolvedNotes,
+                                alertsEnabled
+                            )
+                        }
                     }
                 },
                 enabled = isMainnetValid,

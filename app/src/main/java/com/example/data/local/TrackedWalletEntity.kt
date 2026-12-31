@@ -15,5 +15,7 @@ data class TrackedWalletEntity(
     val minAlertAmount: Double = 5000.0,
     val savedTimestamp: Long = System.currentTimeMillis(),
     val lastActiveTimestamp: Long = System.currentTimeMillis(),
-    val cachedBalance: Double = 0.0
+    val cachedBalance: Double = 0.0,
+    val isPinned: Boolean = false,
+    val pinnedTimestamp: Long = 0L
 )

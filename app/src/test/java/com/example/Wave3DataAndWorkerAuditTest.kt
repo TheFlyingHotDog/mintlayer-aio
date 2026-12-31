@@ -15,6 +15,7 @@ import com.example.data.local.AppPrivacyAndLockStore
 import com.example.data.local.BackgroundAlertCheckpoints
 import com.example.data.local.OnChainAlertCategory
 import com.example.data.local.OnChainAlertRule
+import com.example.data.local.TrackedWalletEntity
 import com.example.data.model.AlertTransactionType
 import com.example.data.model.ExchangeType
 import com.example.data.model.MintlayerBech32mCodec
@@ -58,6 +59,7 @@ import java.math.BigInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -830,24 +832,24 @@ class Wave3DataAndWorkerAuditTest {
     }
 
     // =========================================================================
-    // 9. P2-17: Room MIGRATION_1_2 -> 2_3 -> 3_4 chain, exportSchema = true, no destructive wipe
+    // 9. P2-17: Room MIGRATION_1_2 -> 2_3 -> 3_4 -> 4_5 chain, exportSchema = true, no destructive wipe
     // =========================================================================
 
     @Test
     fun p2_17_roomMigrationsChainV1ToV4PreservesWatchlistAndExportsSchema() {
-        // @Database has BINARY retention, so verify the KSP-exported v4 Room schema JSON directly
-        val schemaFile = File("schemas/com.example.data.local.AppDatabase/4.json")
+        // @Database has BINARY retention, so verify the KSP-exported v5 Room schema JSON directly
+        val schemaFile = File("schemas/com.example.data.local.AppDatabase/5.json")
         assertTrue(
             "Room exportSchema = true must emit schema snapshot at ${schemaFile.absolutePath}",
             schemaFile.isFile && schemaFile.length() > 500L
         )
         val schemaJson = JSONObject(schemaFile.readText())
-        assertEquals(4, schemaJson.getJSONObject("database").getInt("version"))
+        assertEquals(5, schemaJson.getJSONObject("database").getInt("version"))
 
         val chain = AppDatabase.ALL_MIGRATIONS.map { it.startVersion to it.endVersion }
-        assertEquals(listOf(1 to 2, 2 to 3, 3 to 4), chain)
+        assertEquals(listOf(1 to 2, 2 to 3, 3 to 4, 4 to 5), chain)
 
-        // Execute real SQLite v1 -> v2 -> v3 -> v4 migration on a legacy v1 tracked_wallets table
+        // Execute real SQLite v1 -> v2 -> v3 -> v4 -> v5 migration on a legacy v1 tracked_wallets table
         val dbFile = File(app.cacheDir, "wave3_migration_test_${System.nanoTime()}.db")
         val watchedAddr = validMtcAddress(0, 7)
         try {
@@ -879,15 +881,22 @@ class Wave3DataAndWorkerAuditTest {
                 AppDatabase.MIGRATION_1_2.migrate(sqliteDb)
                 AppDatabase.MIGRATION_2_3.migrate(sqliteDb)
                 AppDatabase.MIGRATION_3_4.migrate(sqliteDb)
+                AppDatabase.MIGRATION_4_5.migrate(sqliteDb)
+                // Re-running MIGRATION_4_5 must be safely idempotent via PRAGMA table_info guard
+                AppDatabase.MIGRATION_4_5.migrate(sqliteDb)
 
-                // Verify watched wallet row survived intact with migrated columns
-                sqliteDb.query("SELECT address, nickname, notes, alertOnWithdrawal, cachedBalance FROM tracked_wallets").use { c ->
-                    assertTrue("Existing watched wallet must survive v1->v4 migration", c.moveToFirst())
+                // Verify watched wallet row survived intact with migrated v2 + v5 columns
+                sqliteDb.query(
+                    "SELECT address, nickname, notes, alertOnWithdrawal, cachedBalance, isPinned, pinnedTimestamp FROM tracked_wallets"
+                ).use { c ->
+                    assertTrue("Existing watched wallet must survive v1->v5 migration", c.moveToFirst())
                     assertEquals(watchedAddr, c.getString(0))
                     assertEquals("Treasury Cold Vault", c.getString(1))
                     assertEquals("", c.getString(2))
                     assertEquals(1, c.getInt(3))
                     assertEquals(0.0, c.getDouble(4), 1e-9)
+                    assertEquals(0, c.getInt(5))
+                    assertEquals(0L, c.getLong(6))
                 }
 
                 // Verify v3 and v4 tables were created
@@ -901,8 +910,133 @@ class Wave3DataAndWorkerAuditTest {
                 sqliteDb.close()
                 helper.close()
             }
+
+            // Re-open a fresh v1 SQLite database via Room.databaseBuilder so RoomOpenDelegate.onValidateSchema
+            // exercises the real v1 -> v5 migration chain end-to-end against compiled AppDatabase_Impl.
+            val roomMigFile = File(app.cacheDir, "wave3_room_open_v1_to_v5_${System.nanoTime()}.db")
+            try {
+                val seedHelper = FrameworkSQLiteOpenHelperFactory().create(
+                    SupportSQLiteOpenHelper.Configuration.builder(app)
+                        .name(roomMigFile.absolutePath)
+                        .callback(object : SupportSQLiteOpenHelper.Callback(1) {
+                            override fun onCreate(db: SupportSQLiteDatabase) {
+                                db.execSQL(
+                                    """
+                                    CREATE TABLE `tracked_wallets` (
+                                        `address` TEXT NOT NULL,
+                                        `nickname` TEXT NOT NULL,
+                                        `category` TEXT NOT NULL,
+                                        PRIMARY KEY(`address`)
+                                    )
+                                    """.trimIndent()
+                                )
+                                db.execSQL(
+                                    "INSERT INTO `tracked_wallets` (`address`, `nickname`, `category`) VALUES (?, ?, ?)",
+                                    arrayOf(watchedAddr, "Treasury Cold Vault", "Whale")
+                                )
+                            }
+                            override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                        })
+                        .build()
+                )
+                seedHelper.writableDatabase.close()
+                seedHelper.close()
+
+                val migratedRoomDb = Room.databaseBuilder(
+                    app,
+                    AppDatabase::class.java,
+                    roomMigFile.absolutePath
+                )
+                    .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE)
+                    .addMigrations(*AppDatabase.ALL_MIGRATIONS)
+                    .allowMainThreadQueries()
+                    .build()
+                try {
+                    val migratedRow = runBlocking { migratedRoomDb.trackedWalletDao().getWalletDirect(watchedAddr) }
+                    assertNotNull("Room.databaseBuilder v1->v5 migration must preserve existing wallet row", migratedRow)
+                    assertEquals(watchedAddr, migratedRow!!.address)
+                    assertEquals("Treasury Cold Vault", migratedRow.nickname)
+                    assertFalse(migratedRow.isPinned)
+                    assertEquals(0L, migratedRow.pinnedTimestamp)
+                    assertEquals(5, migratedRoomDb.openHelper.writableDatabase.version)
+                } finally {
+                    migratedRoomDb.close()
+                }
+            } finally {
+                roomMigFile.delete()
+                File("${roomMigFile.absolutePath}-wal").delete()
+                File("${roomMigFile.absolutePath}-shm").delete()
+            }
         } finally {
             dbFile.delete()
+        }
+    }
+
+    @Test
+    fun trackedWalletDao_ordersPinnedFirstAndUpdatesCaseInsensitivelyWithoutResurrectingDeletedRows() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val dao = db.trackedWalletDao()
+            val addrOld = validMtcAddress(1, 1)
+            val addrMid = validMtcAddress(1, 2)
+            val addrNew = validMtcAddress(1, 3)
+            val addrMissing = validMtcAddress(1, 4)
+
+            dao.insertWallet(
+                TrackedWalletEntity(
+                    address = addrOld,
+                    nickname = "Older Wallet",
+                    category = "Personal",
+                    savedTimestamp = 1_000L
+                )
+            )
+            dao.insertWallet(
+                TrackedWalletEntity(
+                    address = addrMid,
+                    nickname = "Middle Wallet",
+                    category = "Personal",
+                    savedTimestamp = 2_000L
+                )
+            )
+            dao.insertWallet(
+                TrackedWalletEntity(
+                    address = addrNew,
+                    nickname = "Newer Wallet",
+                    category = "Personal",
+                    savedTimestamp = 3_000L
+                )
+            )
+
+            // Default unpinned sort: newest savedTimestamp first
+            assertEquals(
+                listOf(addrNew, addrMid, addrOld),
+                dao.getAllTrackedWallets().first().map { it.address }
+            )
+
+            // Case-insensitive pin update moves addrOld above newer unpinned rows
+            dao.updatePinState(addrOld.uppercase(), isPinned = true, pinnedTimestamp = 10_000L)
+            assertEquals(
+                listOf(addrOld, addrNew, addrMid),
+                dao.getAllTrackedWallets().first().map { it.address }
+            )
+
+            // More recently pinned addrMid floats above earlier-pinned addrOld
+            dao.updatePinState(addrMid, isPinned = true, pinnedTimestamp = 20_000L)
+            assertEquals(
+                listOf(addrMid, addrOld, addrNew),
+                dao.getAllTrackedWallets().first().map { it.address }
+            )
+
+            // Pure SQL updatePinState must never resurrect a deleted or missing row
+            dao.deleteWallet(addrOld)
+            dao.updatePinState(addrOld, isPinned = true, pinnedTimestamp = 30_000L)
+            dao.updatePinState(addrMissing, isPinned = true, pinnedTimestamp = 30_000L)
+            assertNull(dao.getWalletDirect(addrOld))
+            assertNull(dao.getWalletDirect(addrMissing))
+        } finally {
+            db.close()
         }
     }
 

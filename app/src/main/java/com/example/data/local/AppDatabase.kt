@@ -13,7 +13,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DiscoveredVenueEntity::class,
         SeenDexOrderEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -123,10 +123,31 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val existingColumns = HashSet<String>()
+                db.query("PRAGMA table_info(`tracked_wallets`)").use { cursor ->
+                    val nameIdx = cursor.getColumnIndex("name")
+                    while (cursor.moveToNext()) {
+                        if (nameIdx >= 0) {
+                            existingColumns.add(cursor.getString(nameIdx).lowercase())
+                        }
+                    }
+                }
+                if ("ispinned" !in existingColumns) {
+                    db.execSQL("ALTER TABLE `tracked_wallets` ADD COLUMN `isPinned` INTEGER NOT NULL DEFAULT 0")
+                }
+                if ("pinnedtimestamp" !in existingColumns) {
+                    db.execSQL("ALTER TABLE `tracked_wallets` ADD COLUMN `pinnedTimestamp` INTEGER NOT NULL DEFAULT 0")
+                }
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
             MIGRATION_2_3,
-            MIGRATION_3_4
+            MIGRATION_3_4,
+            MIGRATION_4_5
         )
 
         fun getDatabase(context: Context): AppDatabase {

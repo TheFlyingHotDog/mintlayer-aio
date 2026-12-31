@@ -31,7 +31,9 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -88,6 +90,7 @@ import com.example.ui.theme.MintlayerGreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.OnAccentPrimary
 import com.example.ui.theme.OnAccentSecondary
+import com.example.ui.theme.OnAccentWarning
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
@@ -115,6 +118,9 @@ fun WalletDetailBottomSheet(
     onOpenInTracker: ((address: String) -> Unit)? = null,
     onSaveWallet: (address: String, nickname: String, category: String, notes: String, alertsEnabled: Boolean) -> Unit,
     onToggleWalletAlerts: (address: String, enabled: Boolean) -> Unit = { _, _ -> },
+    isPinned: Boolean = false,
+    onToggleWalletPinned: (address: String, pinned: Boolean) -> Unit = { _, _ -> },
+    onSaveWalletWithPin: ((address: String, nickname: String, category: String, notes: String, alertsEnabled: Boolean, isPinned: Boolean) -> Unit)? = null,
     onRemoveWallet: (address: String) -> Unit,
     delegationFilterConfig: DelegationFilterConfig = DelegationFilterConfig(),
     onResetDelegationFilter: () -> Unit = {},
@@ -141,6 +147,7 @@ fun WalletDetailBottomSheet(
     var selectedLabelType by remember(wallet.address) { mutableStateOf(wallet.walletLabel) }
     var notes by remember(wallet.address) { mutableStateOf(wallet.notes) }
     var alertsEnabled by remember(wallet.address, wallet.alertEnabled) { mutableStateOf(wallet.alertEnabled) }
+    var pinnedState by remember(wallet.address, isPinned) { mutableStateOf(isPinned) }
     var showRemoveWatchlistConfirm by remember(wallet.address) { mutableStateOf(false) }
 
     ModalBottomSheet(
@@ -1040,6 +1047,46 @@ fun WalletDetailBottomSheet(
                         )
                     }
 
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Pin to Top & Search Shortcuts Toggle in Edit Mode
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(SurfaceElevated)
+                            .border(1.dp, if (pinnedState) WhaleGold.copy(alpha = 0.6f) else BorderSubtle, RoundedCornerShape(8.dp))
+                            .clickable { pinnedState = !pinnedState }
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .testTag("wallet_detail_edit_pin_toggle"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "Pin to Top & Search Shortcuts",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (pinnedState) WhaleGold else TextSecondary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (pinnedState) "Pinned at top of Address Book and in Search shortcuts" else "Keep in normal Address Book order",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted
+                            )
+                        }
+                        Switch(
+                            checked = pinnedState,
+                            onCheckedChange = null,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = OnAccentWarning,
+                                checkedTrackColor = WhaleGold,
+                                uncheckedThumbColor = TextMuted,
+                                uncheckedTrackColor = SurfaceDark
+                            )
+                        )
+                    }
+
                     Spacer(modifier = Modifier.height(14.dp))
 
                     Row(
@@ -1048,13 +1095,25 @@ fun WalletDetailBottomSheet(
                     ) {
                         Button(
                             onClick = {
-                                onSaveWallet(
-                                    wallet.address,
-                                    nickname.ifBlank { selectedLabelType.displayName },
-                                    selectedLabelType.displayName,
-                                    notes,
-                                    alertsEnabled
-                                )
+                                val resolvedNickname = nickname.ifBlank { selectedLabelType.displayName }
+                                if (onSaveWalletWithPin != null) {
+                                    onSaveWalletWithPin(
+                                        wallet.address,
+                                        resolvedNickname,
+                                        selectedLabelType.displayName,
+                                        notes,
+                                        alertsEnabled,
+                                        pinnedState
+                                    )
+                                } else {
+                                    onSaveWallet(
+                                        wallet.address,
+                                        resolvedNickname,
+                                        selectedLabelType.displayName,
+                                        notes,
+                                        alertsEnabled
+                                    )
+                                }
                                 isEditing = false
                                 Toast.makeText(context, "Saved as ${selectedLabelType.displayName}", Toast.LENGTH_SHORT).show()
                             },
@@ -1172,6 +1231,62 @@ fun WalletDetailBottomSheet(
                                     colors = SwitchDefaults.colors(
                                         checkedThumbColor = OnAccentSecondary,
                                         checkedTrackColor = MintlayerGreen,
+                                        uncheckedThumbColor = TextMuted,
+                                        uncheckedTrackColor = SurfaceElevated
+                                    )
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            // Quick Pin Toggle Row on Saved Dossier View
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(SurfaceDark)
+                                    .border(
+                                        1.dp,
+                                        if (pinnedState) WhaleGold.copy(alpha = 0.6f) else BorderSubtle,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable {
+                                        val next = !pinnedState
+                                        pinnedState = next
+                                        onToggleWalletPinned(wallet.address, next)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    .testTag("wallet_detail_view_pin_toggle"),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (pinnedState) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                                        contentDescription = null,
+                                        tint = if (pinnedState) WhaleGold else TextMuted,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (pinnedState) "Pinned to Top & Search: ON" else "Pin to Top & Search Shortcuts",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (pinnedState) WhaleGold else TextMuted,
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        softWrap = true,
+                                        modifier = Modifier
+                                    )
+                                }
+                                Switch(
+                                    checked = pinnedState,
+                                    onCheckedChange = null,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = OnAccentWarning,
+                                        checkedTrackColor = WhaleGold,
                                         uncheckedThumbColor = TextMuted,
                                         uncheckedTrackColor = SurfaceElevated
                                     )

@@ -735,57 +735,29 @@ fun PoolOpsMonitorHost(
                     )
                 }
 
-                // Portable Watchlist Sync Strip
+                // Portable Address Book Sync Strip
                 HorizontalDivider(color = BorderSubtle.copy(alpha = 0.7f))
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            viewModel.syncPoolOpsWatchlistPull { res ->
-                                res.onSuccess { cnt ->
-                                    Toast.makeText(context, "Synced $cnt PoolOps watchlist entry(ies)", Toast.LENGTH_SHORT).show()
-                                }.onFailure { err ->
-                                    Toast.makeText(context, err.message ?: "Watchlist sync failed", Toast.LENGTH_LONG).show()
-                                }
+                PoolOpsAddressBookSyncStrip(
+                    onSyncToAddressBook = {
+                        viewModel.syncPoolOpsWatchlistPull { res ->
+                            res.onSuccess { cnt ->
+                                Toast.makeText(context, "Saved $cnt PoolOps entry(ies) to Address Book", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.message ?: "Address Book sync failed", Toast.LENGTH_LONG).show()
                             }
-                        },
-                        border = BorderStroke(1.dp, MintlayerGreen.copy(alpha = 0.65f)),
-                        modifier = Modifier.defaultMinSize(minHeight = 38.dp).testTag("poolops_pull_watchlist_btn")
-                    ) {
-                        Icon(Icons.Default.Sync, contentDescription = null, tint = MintlayerGreen, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("SYNC WATCHLIST", color = MintlayerGreen, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            val json = viewModel.exportPoolOpsWatchlistJson()
-                            val copied = copyPlainTextToClipboardSafe(context, "ML PoolOps Watchlist JSON", json)
-                            Toast.makeText(
-                                context,
-                                if (copied) "Copied PoolOps watchlist JSON" else "Unable to copy watchlist JSON (too large)",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        },
-                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.65f)),
-                        modifier = Modifier.defaultMinSize(minHeight = 38.dp).testTag("poolops_copy_watchlist_btn")
-                    ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("EXPORT JSON", color = NeonCyan, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                    }
-                    OutlinedButton(
-                        onClick = { showImportJsonDialog = true },
-                        border = BorderStroke(1.dp, WhaleGold.copy(alpha = 0.65f)),
-                        modifier = Modifier.defaultMinSize(minHeight = 38.dp).testTag("poolops_import_watchlist_btn")
-                    ) {
-                        Icon(Icons.Default.UploadFile, contentDescription = null, tint = WhaleGold, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("IMPORT JSON", color = WhaleGold, fontFamily = RobotoMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                    }
-                }
+                        }
+                    },
+                    onExportJson = {
+                        val json = viewModel.exportPoolOpsWatchlistJson()
+                        val copied = copyPlainTextToClipboardSafe(context, "ML PoolOps Watchlist JSON", json)
+                        Toast.makeText(
+                            context,
+                            if (copied) "Copied Address Book JSON" else "Unable to copy Address Book JSON (too large)",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onImportJson = { showImportJsonDialog = true }
+                )
             }
         }
     }
@@ -861,7 +833,7 @@ fun PoolOpsMonitorHost(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Paste an ml-poolops v1 watchlist JSON bundle to merge pools, delegations, and addresses into your Saved Addresses.",
+                        text = "Paste an ml-poolops v1 watchlist JSON bundle to merge pools, self-delegations, and wallets into your Address Book (unpinned by default).",
                         color = TextSecondary,
                         fontSize = 12.5.sp
                     )
@@ -903,7 +875,7 @@ fun PoolOpsMonitorHost(
                         viewModel.importPoolOpsWatchlistJson(jsonInput) { res ->
                             res.onSuccess { count ->
                                 showImportJsonDialog = false
-                                Toast.makeText(context, "Imported $count address(es) from JSON", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Imported $count entry(ies) into Address Book", Toast.LENGTH_SHORT).show()
                             }.onFailure { err ->
                                 Toast.makeText(context, "Invalid JSON: ${err.message}", Toast.LENGTH_LONG).show()
                             }
@@ -4357,6 +4329,93 @@ internal fun PoolOpsLiveEventsSection(
                 softWrap = true,
                 modifier = Modifier.testTag("poolops_events_overflow_note")
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PoolOpsAddressBookSyncStrip(
+    onSyncToAddressBook: () -> Unit,
+    onExportJson: () -> Unit,
+    onImportJson: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = "ADDRESS BOOK SYNC",
+            color = TextSecondary,
+            fontFamily = RobotoMonoFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 11.5.sp
+        )
+        Text(
+            text = "Adds your operated pools, self-delegations, and harvest/cold wallets to your Address Book (unpinned by default).",
+            color = TextMuted,
+            fontSize = 11.5.sp,
+            lineHeight = 15.5.sp,
+            softWrap = true,
+            modifier = Modifier.testTag("poolops_address_book_sync_hint")
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            OutlinedButton(
+                onClick = onSyncToAddressBook,
+                border = BorderStroke(1.dp, MintlayerGreen.copy(alpha = 0.65f)),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 38.dp)
+                    .testTag("poolops_pull_watchlist_btn")
+            ) {
+                Icon(Icons.Default.Sync, contentDescription = null, tint = MintlayerGreen, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "SYNC TO ADDRESS BOOK",
+                    color = MintlayerGreen,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp
+                )
+            }
+            OutlinedButton(
+                onClick = onExportJson,
+                border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.65f)),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 38.dp)
+                    .testTag("poolops_copy_watchlist_btn")
+            ) {
+                Icon(Icons.Default.ContentCopy, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "EXPORT JSON",
+                    color = NeonCyan,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp
+                )
+            }
+            OutlinedButton(
+                onClick = onImportJson,
+                border = BorderStroke(1.dp, WhaleGold.copy(alpha = 0.65f)),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 38.dp)
+                    .testTag("poolops_import_watchlist_btn")
+            ) {
+                Icon(Icons.Default.UploadFile, contentDescription = null, tint = WhaleGold, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "IMPORT JSON",
+                    color = WhaleGold,
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp
+                )
+            }
         }
     }
 }

@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface TrackedWalletDao {
-    @Query("SELECT * FROM tracked_wallets ORDER BY savedTimestamp DESC")
+    @Query("SELECT * FROM tracked_wallets ORDER BY isPinned DESC, pinnedTimestamp DESC, savedTimestamp DESC")
     fun getAllTrackedWallets(): Flow<List<TrackedWalletEntity>>
 
     @Query("SELECT * FROM tracked_wallets WHERE LOWER(address) = LOWER(:address) LIMIT 1")
@@ -43,6 +43,12 @@ interface TrackedWalletDao {
             "WHERE LOWER(address) = LOWER(:address)"
     )
     suspend fun updateAlertFlags(address: String, alertOnWithdrawal: Boolean, alertOnTrade: Boolean)
+
+    @Query(
+        "UPDATE tracked_wallets SET isPinned = :isPinned, pinnedTimestamp = :pinnedTimestamp " +
+            "WHERE LOWER(address) = LOWER(:address)"
+    )
+    suspend fun updatePinState(address: String, isPinned: Boolean, pinnedTimestamp: Long)
 
     @Query("DELETE FROM tracked_wallets WHERE LOWER(address) = LOWER(:address)")
     suspend fun deleteWallet(address: String)

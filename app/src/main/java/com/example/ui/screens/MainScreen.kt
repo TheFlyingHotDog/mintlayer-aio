@@ -31,19 +31,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -87,14 +92,18 @@ import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.TrackedWalletEntity
+import com.example.data.model.Bech32mValidationStatus
 import com.example.data.model.MintlayerBech32mCodec
 import com.example.data.model.TelemetryHeartbeatState
+import com.example.data.model.formatBech32mIdentifier
 import com.example.ui.components.AppUpdateNoticeBanner
 import com.example.ui.components.DropdownOverlayHost
 import com.example.ui.components.LocalBech32mDisplayMode
@@ -142,6 +151,8 @@ import com.example.ui.theme.appTheme3dSunkenWell
 import com.example.ui.theme.appThemeTactileSurface
 import com.example.ui.theme.visualThemeAtmosphereBackdrop
 import com.example.ui.viewmodel.MintlayerSurveillanceViewModel
+import com.example.ui.viewmodel.filterAddressBookForSearch
+import com.example.ui.viewmodel.resolveAddressBookLookup
 import com.example.util.AppSelfUpdateState
 import com.example.util.AppSelfUpdater
 import com.example.util.AppUpdateChecker
@@ -192,10 +203,6 @@ fun MainScreen(
         stakingPoolLeaderboard
             .filter { it.poolId.isNotBlank() && it.poolName.isNotBlank() }
             .associate { it.poolId.trim().lowercase(java.util.Locale.US) to it.poolName }
-    }
-
-    val quickPresets = remember(trackedWallets) {
-        trackedWallets.take(4).map { it.nickname to it.address }
     }
 
     var lastPrimaryHubIndex by remember { mutableIntStateOf(0) }
@@ -492,13 +499,16 @@ fun MainScreen(
                 if (isSearchDialogOpen) {
                     WalletAndTxSearchDialog(
                         initialQuery = globalSearchQuery,
-                        quickPresets = quickPresets,
+                        trackedWallets = trackedWallets,
+                        onTogglePin = { address, pinned ->
+                            viewModel.setTrackedWalletPinned(address, pinned)
+                        },
                         onDismiss = { isSearchDialogOpen = false },
                         onSubmitAddress = { submittedQuery ->
-                            val clean = submittedQuery.trim()
-                            if (clean.isNotEmpty()) {
-                                viewModel.setGlobalSearchQuery(clean)
-                                viewModel.openWalletInLiveTracker(clean)
+                            val resolved = viewModel.resolveAddressBookLookup(submittedQuery)
+                            if (resolved.isNotEmpty()) {
+                                viewModel.setGlobalSearchQuery(resolved)
+                                viewModel.openWalletInLiveTracker(resolved)
                             }
                             isSearchDialogOpen = false
                             focusManager.clearFocus()
@@ -508,6 +518,9 @@ fun MainScreen(
 
                 // Inspected Wallet BottomSheet
                 inspectedWallet?.let { walletSummary ->
+                    val inspectedIsPinned = trackedWallets.any {
+                        it.address.equals(walletSummary.address, ignoreCase = true) && it.isPinned
+                    }
                     WalletDetailBottomSheet(
                         wallet = walletSummary,
                         currentPriceUsd = market.price,
@@ -521,6 +534,13 @@ fun MainScreen(
                         },
                         onToggleWalletAlerts = { address, enabled ->
                             viewModel.setTrackedWalletAlertsEnabled(address, enabled)
+                        },
+                        isPinned = inspectedIsPinned,
+                        onToggleWalletPinned = { address, pinned ->
+                            viewModel.setTrackedWalletPinned(address, pinned)
+                        },
+                        onSaveWalletWithPin = { address, nickname, category, notes, alertsEnabled, pinned ->
+                            viewModel.saveTrackedWallet(address, nickname, category, notes, alertsEnabled, isPinned = pinned)
                         },
                         onRemoveWallet = { address ->
                             viewModel.removeTrackedWallet(address)
@@ -895,14 +915,18 @@ private fun TopUtilityAndGlobalSearchHeader(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun WalletAndTxSearchDialog(
+internal fun WalletAndTxSearchDialog(
     initialQuery: String,
-    quickPresets: List<Pair<String, String>>,
+    trackedWallets: List<TrackedWalletEntity>,
+    onTogglePin: (address: String, pinned: Boolean) -> Unit,
     onDismiss: () -> Unit,
-    onSubmitAddress: (String) -> Unit
+    onSubmitAddress: (String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val bech32mMode = LocalBech32mDisplayMode.current
     var query by remember(initialQuery) { mutableStateOf(initialQuery) }
+    var showPinPicker by remember { mutableStateOf(false) }
     val trimmedQuery = query.trim()
     val looksLikeBech32Candidate = trimmedQuery.contains('1') &&
         trimmedQuery.none { it.isWhitespace() } &&
@@ -910,11 +934,30 @@ private fun WalletAndTxSearchDialog(
     val searchBech32 = remember(trimmedQuery) {
         if (looksLikeBech32Candidate) MintlayerBech32mCodec.validate(trimmedQuery) else null
     }
+    val pinnedWallets = remember(trackedWallets) {
+        trackedWallets.filter { it.isPinned }
+    }
+    val matchingWallets = remember(trackedWallets, trimmedQuery) {
+        if (trimmedQuery.isNotEmpty()) {
+            filterAddressBookForSearch(trackedWallets, trimmedQuery).take(8)
+        } else {
+            emptyList()
+        }
+    }
+    val submitCurrentQuery: () -> Unit = {
+        if (trimmedQuery.isNotEmpty()) {
+            onSubmitAddress(resolveAddressBookLookup(trimmedQuery, trackedWallets))
+        }
+    }
+    val visibleSearchBech32 = searchBech32?.takeIf { diagnostic ->
+        diagnostic.status != Bech32mValidationStatus.UNRECOGNIZED_PREFIX ||
+            (matchingWallets.isEmpty() && trimmedQuery.length >= 26)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SurfaceDark,
-        modifier = Modifier.testTag("wallet_search_dialog"),
+        modifier = modifier.testTag("wallet_search_dialog"),
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -938,7 +981,9 @@ private fun WalletAndTxSearchDialog(
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedTextField(
@@ -959,9 +1004,7 @@ private fun WalletAndTxSearchDialog(
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(
-                        onSearch = {
-                            if (trimmedQuery.isNotEmpty()) onSubmitAddress(trimmedQuery)
-                        }
+                        onSearch = { submitCurrentQuery() }
                     ),
                     trailingIcon = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1016,14 +1059,14 @@ private fun WalletAndTxSearchDialog(
                         .testTag("wallet_tracker_search_input")
                 )
 
-                if (searchBech32 != null) {
+                if (visibleSearchBech32 != null) {
                     Text(
-                        text = if (searchBech32.isValidMainnet) {
-                            "✓ ${searchBech32.diagnosticMessage}"
+                        text = if (visibleSearchBech32.isValidMainnet) {
+                            "✓ ${visibleSearchBech32.diagnosticMessage}"
                         } else {
-                            "⚠ ${searchBech32.diagnosticMessage}"
+                            "⚠ ${visibleSearchBech32.diagnosticMessage}"
                         },
-                        color = if (searchBech32.isValidMainnet) MintlayerGreen else FieryRed,
+                        color = if (visibleSearchBech32.isValidMainnet) MintlayerGreen else FieryRed,
                         fontFamily = RobotoMonoFontFamily,
                         fontSize = 14.sp,
                         softWrap = true,
@@ -1033,43 +1076,265 @@ private fun WalletAndTxSearchDialog(
                     )
                 }
 
-                if (quickPresets.isNotEmpty()) {
+                if (matchingWallets.isNotEmpty()) {
                     Text(
-                        text = "SAVED SHORTCUTS",
+                        text = "ADDRESS BOOK MATCHES",
                         color = TextSecondary,
                         fontFamily = RobotoMonoFontFamily,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
+                        fontSize = 12.5.sp,
                         softWrap = true
                     )
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("search_address_book_matches_list"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        quickPresets.forEach { (label, addr) ->
+                        matchingWallets.forEach { wallet ->
+                            val displayName = wallet.nickname.ifBlank {
+                                formatBech32mIdentifier(wallet.address, bech32mMode)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(SurfaceElevated)
+                                    .border(
+                                        1.dp,
+                                        if (wallet.isPinned) WhaleGold.copy(alpha = 0.55f) else BorderSubtle,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { onSubmitAddress(wallet.address) }
+                                        .padding(vertical = 4.dp, horizontal = 2.dp)
+                                        .testTag("search_match_row_${wallet.address}")
+                                ) {
+                                    Text(
+                                        text = displayName,
+                                        color = TextPrimary,
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = formatBech32mIdentifier(wallet.address, bech32mMode),
+                                        color = NeonCyan,
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onTogglePin(wallet.address, !wallet.isPinned) },
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .testTag("search_match_pin_${wallet.address}")
+                                ) {
+                                    Icon(
+                                        imageVector = if (wallet.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                                        contentDescription = if (wallet.isPinned) "Unpin $displayName" else "Pin $displayName",
+                                        tint = if (wallet.isPinned) WhaleGold else TextMuted,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("search_pinned_shortcuts_section"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "PINNED SHORTCUTS",
+                            color = TextSecondary,
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            softWrap = true
+                        )
+                        if (trackedWallets.isNotEmpty()) {
                             Box(
                                 modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(AppThemeChipCornerRadius))
-                                    .appTheme3dGlossPill(
-                                        containerColor = SurfaceElevated,
-                                        accentColor = NeonCyan,
-                                        cornerRadius = AppThemeChipCornerRadius,
-                                        isSelected = false
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (showPinPicker) WhaleGold.copy(alpha = 0.2f) else SurfaceElevated)
+                                    .border(
+                                        1.dp,
+                                        if (showPinPicker) WhaleGold.copy(alpha = 0.7f) else NeonCyan.copy(alpha = 0.55f),
+                                        RoundedCornerShape(6.dp)
                                     )
-                                    .clickable { onSubmitAddress(addr) }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                contentAlignment = Alignment.Center
+                                    .clickable { showPinPicker = !showPinPicker }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                                    .testTag("toggle_search_pin_picker_btn")
                             ) {
                                 Text(
-                                    text = label,
-                                    color = NeonCyan,
+                                    text = if (showPinPicker) "Done" else "+ Pin",
+                                    color = if (showPinPicker) WhaleGold else NeonCyan,
                                     fontFamily = RobotoMonoFontFamily,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                    softWrap = true
+                                    fontSize = 12.sp
                                 )
+                            }
+                        }
+                    }
+
+                    if (pinnedWallets.isNotEmpty()) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            pinnedWallets.forEach { wallet ->
+                                val label = wallet.nickname.ifBlank {
+                                    formatBech32mIdentifier(wallet.address, bech32mMode)
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(AppThemeChipCornerRadius))
+                                        .appTheme3dGlossPill(
+                                            containerColor = SurfaceElevated,
+                                            accentColor = WhaleGold,
+                                            cornerRadius = AppThemeChipCornerRadius,
+                                            isSelected = false
+                                        ),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f, fill = false)
+                                            .clickable { onSubmitAddress(wallet.address) }
+                                            .padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 4.dp)
+                                            .testTag("search_pinned_chip_${wallet.address}"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.PushPin,
+                                            contentDescription = null,
+                                            tint = WhaleGold,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = label,
+                                            color = NeonCyan,
+                                            fontFamily = RobotoMonoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .defaultMinSize(minWidth = 34.dp, minHeight = 36.dp)
+                                            .clickable { onTogglePin(wallet.address, false) }
+                                            .padding(horizontal = 6.dp, vertical = 6.dp)
+                                            .testTag("unpin_search_shortcut_${wallet.address}"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Unpin $label",
+                                            tint = TextMuted,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = if (trackedWallets.isNotEmpty()) {
+                                "No pinned shortcuts yet. Tap + Pin or pin any entry in Address Book."
+                            } else {
+                                "Save and pin an address or pool in Address Book for quick shortcuts."
+                            },
+                            color = TextMuted,
+                            fontSize = 12.5.sp,
+                            softWrap = true,
+                            modifier = Modifier.testTag("search_pinned_shortcuts_empty_hint")
+                        )
+                    }
+
+                    if (showPinPicker && trackedWallets.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("search_pin_picker_list"),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            trackedWallets.forEach { wallet ->
+                                val displayName = wallet.nickname.ifBlank {
+                                    formatBech32mIdentifier(wallet.address, bech32mMode)
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (wallet.isPinned) WhaleGold.copy(alpha = 0.12f) else SurfaceRecessed)
+                                        .border(
+                                            1.dp,
+                                            if (wallet.isPinned) WhaleGold.copy(alpha = 0.6f) else BorderSubtle,
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable { onTogglePin(wallet.address, !wallet.isPinned) }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                                        .testTag("search_pin_picker_row_${wallet.address}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (wallet.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                                        contentDescription = null,
+                                        tint = if (wallet.isPinned) WhaleGold else TextMuted,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = displayName,
+                                            color = TextPrimary,
+                                            fontFamily = RobotoMonoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = formatBech32mIdentifier(wallet.address, bech32mMode),
+                                            color = TextMuted,
+                                            fontFamily = RobotoMonoFontFamily,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        text = if (wallet.isPinned) "PINNED" else "Pin",
+                                        color = if (wallet.isPinned) WhaleGold else NeonCyan,
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.5.sp
+                                    )
+                                }
                             }
                         }
                     }
@@ -1078,7 +1343,7 @@ private fun WalletAndTxSearchDialog(
         },
         confirmButton = {
             Tactile3dButton(
-                onClick = { onSubmitAddress(trimmedQuery) },
+                onClick = submitCurrentQuery,
                 enabled = trimmedQuery.isNotEmpty(),
                 containerColor = NeonCyan,
                 contentColor = OnAccentPrimary,

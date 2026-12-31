@@ -5900,13 +5900,82 @@ class MintlayerRepository(
         _telemetryHeartbeat.value = state
     }
 
+    private val trackedWalletDbMutex = Mutex()
+
+    private suspend fun upsertTrackedWalletRowLocked(
+        clean: String,
+        nickname: String,
+        category: String,
+        notes: String,
+        alertOnWithdrawal: Boolean,
+        minAlertAmount: Double,
+        initialBalance: Double,
+        isPinned: Boolean?,
+        pinnedTimestampOverride: Long? = null
+    ) {
+        withContext(Dispatchers.IO) {
+            val existing = trackedWalletDao.getWalletDirect(clean)
+            val canonicalAddr = existing?.address ?: clean.lowercase(Locale.US)
+            val preservedBalance = if (initialBalance > 0.0) {
+                initialBalance
+            } else {
+                existing?.cachedBalance ?: 0.0
+            }
+            val resolvedPinned = isPinned ?: (existing?.isPinned ?: false)
+            val resolvedPinnedTimestamp = when {
+                !resolvedPinned -> 0L
+                pinnedTimestampOverride != null && pinnedTimestampOverride > 0L -> pinnedTimestampOverride
+                existing?.isPinned == true && existing.pinnedTimestamp > 0L -> existing.pinnedTimestamp
+                else -> System.currentTimeMillis()
+            }
+            val entity = TrackedWalletEntity(
+                address = canonicalAddr,
+                nickname = nickname.ifBlank { existing?.nickname ?: "Tracked Wallet" },
+                category = category,
+                notes = notes,
+                alertOnWithdrawal = alertOnWithdrawal,
+                alertOnTrade = alertOnWithdrawal,
+                minAlertAmount = minAlertAmount,
+                savedTimestamp = existing?.savedTimestamp ?: System.currentTimeMillis(),
+                lastActiveTimestamp = System.currentTimeMillis(),
+                cachedBalance = preservedBalance,
+                isPinned = resolvedPinned,
+                pinnedTimestamp = resolvedPinnedTimestamp
+            )
+            trackedWalletDao.insertWallet(entity)
+        }
+    }
+
     suspend fun saveTrackedWallet(
         address: String,
         nickname: String,
         category: String,
         notes: String = "",
         alertOnWithdrawal: Boolean = true,
-        minAlertAmount: Double = 5000.0
+        minAlertAmount: Double = 5000.0,
+        isPinned: Boolean? = null
+    ) {
+        saveTrackedWalletInternal(
+            address = address,
+            nickname = nickname,
+            category = category,
+            notes = notes,
+            alertOnWithdrawal = alertOnWithdrawal,
+            minAlertAmount = minAlertAmount,
+            isPinned = isPinned,
+            replaceOriginalAddress = null
+        )
+    }
+
+    private suspend fun saveTrackedWalletInternal(
+        address: String,
+        nickname: String,
+        category: String,
+        notes: String,
+        alertOnWithdrawal: Boolean,
+        minAlertAmount: Double,
+        isPinned: Boolean?,
+        replaceOriginalAddress: String?
     ) {
         val extracted = extractLinkedAddressesFromText(address)
         val clean = (extracted.firstOrNull() ?: address).trim()
@@ -5943,28 +6012,47 @@ class MintlayerRepository(
         }
 
         val initialBalance = computeDeterministicTotalControlledMl(clean)
+        val cleanOld = replaceOriginalAddress?.trim()?.takeIf { it.isNotEmpty() }
 
-        withContext(Dispatchers.IO) {
-            val existing = trackedWalletDao.getWalletDirect(clean)
-            val canonicalAddr = existing?.address ?: clean.lowercase(Locale.US)
-            val preservedBalance = if (initialBalance > 0.0) {
-                initialBalance
-            } else {
-                existing?.cachedBalance ?: 0.0
+        trackedWalletDbMutex.withLock {
+            var effectiveMinAlert = minAlertAmount
+            var effectivePinned = isPinned
+            var preservedPinnedTimestamp: Long? = null
+            if (cleanOld != null) {
+                withContext(Dispatchers.IO) {
+                    val existingOld = trackedWalletDao.getWalletDirect(cleanOld)
+                    if (existingOld != null) {
+                        effectiveMinAlert = existingOld.minAlertAmount
+                        if (effectivePinned == null) {
+                            effectivePinned = existingOld.isPinned
+                        }
+                        if (effectivePinned == true && existingOld.pinnedTimestamp > 0L) {
+                            preservedPinnedTimestamp = existingOld.pinnedTimestamp
+                        }
+                    }
+                    if (!cleanOld.equals(clean, ignoreCase = true)) {
+                        trackedWalletDao.deleteWallet(cleanOld)
+                    }
+                }
             }
-            val entity = TrackedWalletEntity(
-                address = canonicalAddr,
-                nickname = nickname.ifBlank { existing?.nickname ?: "Tracked Wallet" },
+            upsertTrackedWalletRowLocked(
+                clean = clean,
+                nickname = nickname,
                 category = category,
                 notes = notes,
                 alertOnWithdrawal = alertOnWithdrawal,
-                alertOnTrade = alertOnWithdrawal,
-                minAlertAmount = minAlertAmount,
-                savedTimestamp = existing?.savedTimestamp ?: System.currentTimeMillis(),
-                lastActiveTimestamp = System.currentTimeMillis(),
-                cachedBalance = preservedBalance
+                minAlertAmount = effectiveMinAlert,
+                initialBalance = initialBalance,
+                isPinned = effectivePinned,
+                pinnedTimestampOverride = preservedPinnedTimestamp
             )
-            trackedWalletDao.insertWallet(entity)
+        }
+
+        if (cleanOld != null && !cleanOld.equals(clean, ignoreCase = true)) {
+            val oldKey = cleanOld.lowercase()
+            userLabeledExchangeWallets.remove(oldKey)
+            userLabeledGenericExchangeNames.remove(oldKey)
+            userLabeledRetailOverrides.remove(oldKey)
         }
 
         val isSavedExchangeCategory = WalletLabelType.fromCategoryString(category) == WalletLabelType.EXCHANGE_WALLET ||
@@ -6027,10 +6115,32 @@ class MintlayerRepository(
         }
     }
 
+    suspend fun setWalletPinned(address: String, pinned: Boolean) {
+        val clean = address.trim()
+        if (clean.isBlank()) return
+        trackedWalletDbMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val existing = trackedWalletDao.getWalletDirect(clean) ?: return@withContext
+                val pinnedTimestamp = when {
+                    !pinned -> 0L
+                    existing.isPinned && existing.pinnedTimestamp > 0L -> existing.pinnedTimestamp
+                    else -> System.currentTimeMillis()
+                }
+                trackedWalletDao.updatePinState(
+                    address = clean,
+                    isPinned = pinned,
+                    pinnedTimestamp = pinnedTimestamp
+                )
+            }
+        }
+    }
+
     suspend fun removeTrackedWallet(address: String) {
         val cleanKey = address.trim().lowercase()
-        withContext(Dispatchers.IO) {
-            trackedWalletDao.deleteWallet(address.trim())
+        trackedWalletDbMutex.withLock {
+            withContext(Dispatchers.IO) {
+                trackedWalletDao.deleteWallet(address.trim())
+            }
         }
         userLabeledExchangeWallets.remove(cleanKey)
         userLabeledGenericExchangeNames.remove(cleanKey)
@@ -6057,39 +6167,18 @@ class MintlayerRepository(
         nickname: String,
         category: String,
         notes: String = "",
-        alertOnWithdrawal: Boolean = true
+        alertOnWithdrawal: Boolean = true,
+        isPinned: Boolean? = null
     ) {
-        val cleanOld = originalAddress.trim()
-        val cleanNew = newAddress.trim()
-        if (MintlayerNetwork.isTestnetAddress(cleanNew)) {
-            throw IllegalArgumentException("Testnet addresses ($cleanNew) are excluded from surveillance. Only Mintlayer Mainnet addresses (mtc1..., mpool1..., mdelg1...) can be tracked.")
-        }
-        if (!MintlayerNetwork.isMainnetAddress(cleanNew)) {
-            throw IllegalArgumentException("Invalid or non-Mainnet address ($cleanNew). Only Mintlayer Mainnet addresses (mtc1..., mpool1..., mdelg1...) can be tracked.")
-        }
-        var preservedMinAlert = 5000.0
-        withContext(Dispatchers.IO) {
-            val existingOld = trackedWalletDao.getWalletDirect(cleanOld)
-            if (existingOld != null) {
-                preservedMinAlert = existingOld.minAlertAmount
-            }
-            if (!cleanOld.equals(cleanNew, ignoreCase = true)) {
-                trackedWalletDao.deleteWallet(cleanOld)
-            }
-        }
-        if (!cleanOld.equals(cleanNew, ignoreCase = true)) {
-            val oldKey = cleanOld.lowercase()
-            userLabeledExchangeWallets.remove(oldKey)
-            userLabeledGenericExchangeNames.remove(oldKey)
-            userLabeledRetailOverrides.remove(oldKey)
-        }
-        saveTrackedWallet(
-            address = cleanNew,
+        saveTrackedWalletInternal(
+            address = newAddress,
             nickname = nickname,
             category = category,
             notes = notes,
             alertOnWithdrawal = alertOnWithdrawal,
-            minAlertAmount = preservedMinAlert
+            minAlertAmount = 5000.0,
+            isPinned = isPinned,
+            replaceOriginalAddress = originalAddress
         )
     }
 

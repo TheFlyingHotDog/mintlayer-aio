@@ -3137,7 +3137,7 @@ class MintlayerSurveillanceViewModel internal constructor(
             val res = poolOpsClient.fetchWatchlist(config, token)
             res.onSuccess { bundle ->
                 val count = applyPoolOpsWatchlistEntries(bundle.entries)
-                _poolOpsStatusMessage.value = "Synced $count watchlist entry(ies) from ${config.label}"
+                _poolOpsStatusMessage.value = "Saved $count PoolOps entry(ies) to Address Book from ${config.label}"
                 onResult(Result.success(count))
             }.onFailure { err ->
                 onResult(Result.failure(err))
@@ -9000,8 +9000,11 @@ class MintlayerSurveillanceViewModel internal constructor(
         }
     }
 
+    fun resolveAddressBookLookup(rawQuery: String): String =
+        com.example.ui.viewmodel.resolveAddressBookLookup(rawQuery, trackedWallets.value)
+
     fun openWalletInLiveTracker(address: String) {
-        val clean = address.trim()
+        val clean = resolveAddressBookLookup(address)
         if (clean.isNotBlank()) {
             if (clean.startsWith("mpool1", ignoreCase = true)) {
                 val matchingPool = _liveFetchedPools.value.firstOrNull {
@@ -9099,6 +9102,7 @@ class MintlayerSurveillanceViewModel internal constructor(
         category: String,
         notes: String,
         alertsEnabled: Boolean = true,
+        isPinned: Boolean? = null,
         onSuccess: (() -> Unit)? = null,
         onError: ((String) -> Unit)? = null
     ) {
@@ -9120,7 +9124,8 @@ class MintlayerSurveillanceViewModel internal constructor(
                     nickname = nickname,
                     category = category,
                     notes = notes,
-                    alertOnWithdrawal = alertsEnabled
+                    alertOnWithdrawal = alertsEnabled,
+                    isPinned = isPinned
                 )
                 val curPrimary = _notificationPreferences.value.primaryWalletAddress.trim()
                 if (curPrimary.isBlank() || MintlayerNetwork.isLegacySyntheticPlaceholderAddress(curPrimary)) {
@@ -9174,6 +9179,14 @@ class MintlayerSurveillanceViewModel internal constructor(
         }
     }
 
+    fun setTrackedWalletPinned(address: String, pinned: Boolean) {
+        val clean = address.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            repository.setWalletPinned(clean, pinned)
+        }
+    }
+
     fun removeTrackedWallet(address: String) {
         val clean = address.trim()
         viewModelScope.launch {
@@ -9208,6 +9221,7 @@ class MintlayerSurveillanceViewModel internal constructor(
         category: String,
         notes: String,
         alertsEnabled: Boolean = true,
+        isPinned: Boolean? = null,
         onSuccess: (() -> Unit)? = null,
         onError: ((String) -> Unit)? = null
     ) {
@@ -9229,7 +9243,8 @@ class MintlayerSurveillanceViewModel internal constructor(
                     nickname = nickname,
                     category = category,
                     notes = notes,
-                    alertOnWithdrawal = alertsEnabled
+                    alertOnWithdrawal = alertsEnabled,
+                    isPinned = isPinned
                 )
                 if (_rawInspectedWallet.value?.address.equals(originalAddress, ignoreCase = true) ||
                     _rawInspectedWallet.value?.address.equals(cleanNew, ignoreCase = true)
@@ -10228,4 +10243,43 @@ class MintlayerSurveillanceViewModel internal constructor(
             }
         }
     }
+}
+
+fun filterAddressBookForSearch(
+    entries: List<TrackedWalletEntity>,
+    rawQuery: String
+): List<TrackedWalletEntity> {
+    val clean = rawQuery.trim()
+    if (clean.isEmpty()) return emptyList()
+    return entries
+        .mapNotNull { entry ->
+            val trimmedNick = entry.nickname.trim()
+            val matchTier = when {
+                trimmedNick.equals(clean, ignoreCase = true) -> 0
+                trimmedNick.startsWith(clean, ignoreCase = true) -> 1
+                trimmedNick.contains(clean, ignoreCase = true) -> 2
+                entry.address.contains(clean, ignoreCase = true) -> 3
+                entry.notes.contains(clean, ignoreCase = true) -> 4
+                else -> null
+            }
+            matchTier?.let { it to entry }
+        }
+        .sortedBy { it.first }
+        .map { it.second }
+}
+
+fun resolveAddressBookLookup(
+    rawQuery: String,
+    entries: List<TrackedWalletEntity>
+): String {
+    val clean = rawQuery.trim()
+    if (clean.isEmpty()) return ""
+    if (MintlayerNetwork.isTestnetAddress(clean) || MintlayerBech32mCodec.validate(clean).isValidMainnet) {
+        return clean
+    }
+    return filterAddressBookForSearch(entries, clean)
+        .firstOrNull()
+        ?.address
+        ?.trim()
+        ?: clean
 }
