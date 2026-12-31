@@ -1197,12 +1197,28 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
             }
         }
 
+        internal const val HEADER_EMBLEM_MIN_WIDTH_DP = 190
+
+        internal data class WidgetHeaderActionSizing(
+            val buttonSizeDp: Float,
+            val gapDp: Float
+        )
+
+        internal fun resolveHeaderActionSizing(widthTier: WidgetWidthTier): WidgetHeaderActionSizing {
+            return when (widthTier) {
+                WidgetWidthTier.COMPACT -> WidgetHeaderActionSizing(buttonSizeDp = 32f, gapDp = 12f)
+                WidgetWidthTier.STANDARD -> WidgetHeaderActionSizing(buttonSizeDp = 34f, gapDp = 14f)
+                WidgetWidthTier.WIDE -> WidgetHeaderActionSizing(buttonSizeDp = 36f, gapDp = 16f)
+            }
+        }
+
         internal fun buildRemoteViews(
             context: Context,
             appWidgetId: Int,
             snap: MintlayerWidgetSnapshot,
             isPoolOpsLayout: Boolean,
-            sizeProfile: WidgetSizeProfile = WidgetSizeProfile.DEFAULT
+            sizeProfile: WidgetSizeProfile = WidgetSizeProfile.DEFAULT,
+            sdkInt: Int = Build.VERSION.SDK_INT
         ): RemoteViews {
             val defaultPreset = if (isPoolOpsLayout) WidgetPreset.POOLOPS else WidgetPreset.BASIC
             val cfg = MintlayerWidgetConfigStore.load(context, appWidgetId, defaultPreset)
@@ -1251,7 +1267,14 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                     views.setInt(R.id.widget_preset_badge, "setBackgroundResource", R.drawable.widget_pill_violet)
                 }
             }
-            // Hide preset pill when narrow (< 220dp) so header title + gear + refresh never clip
+            // Hide decorative emblem on ultra-narrow widgets (< 190dp) so the title retains
+            // comfortable readable width alongside the enlarged, separated action buttons (API 30 & 31+)
+            views.setViewVisibility(
+                R.id.widget_emblem_frame,
+                if (sizeProfile.widthDp < HEADER_EMBLEM_MIN_WIDTH_DP) View.GONE else View.VISIBLE
+            )
+
+            // Hide preset pill when narrow (< 220dp) so header title + gear + refresh stay clean and compact
             views.setViewVisibility(
                 R.id.widget_preset_badge,
                 if (isCompact) View.GONE else View.VISIBLE
@@ -1259,13 +1282,44 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
             views.setTextViewTextSize(
                 R.id.widget_preset_badge,
                 TypedValue.COMPLEX_UNIT_SP,
-                if (isWide) 11.5f else 10.5f
+                if (isWide) 11.5f else 11f
             )
+
+            // Responsive enlarged & separated Settings / Refresh action buttons (API 31+; API 30 uses 34dp / 14dp XML defaults)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && sdkInt >= Build.VERSION_CODES.S) {
+                val actionSizing = resolveHeaderActionSizing(sizeProfile.widthTier)
+                views.setViewLayoutWidth(
+                    R.id.widget_config_btn,
+                    actionSizing.buttonSizeDp,
+                    TypedValue.COMPLEX_UNIT_DIP
+                )
+                views.setViewLayoutHeight(
+                    R.id.widget_config_btn,
+                    actionSizing.buttonSizeDp,
+                    TypedValue.COMPLEX_UNIT_DIP
+                )
+                views.setViewLayoutMargin(
+                    R.id.widget_config_btn,
+                    RemoteViews.MARGIN_END,
+                    actionSizing.gapDp,
+                    TypedValue.COMPLEX_UNIT_DIP
+                )
+                views.setViewLayoutWidth(
+                    R.id.widget_refresh_btn,
+                    actionSizing.buttonSizeDp,
+                    TypedValue.COMPLEX_UNIT_DIP
+                )
+                views.setViewLayoutHeight(
+                    R.id.widget_refresh_btn,
+                    actionSizing.buttonSizeDp,
+                    TypedValue.COMPLEX_UNIT_DIP
+                )
+            }
 
             // Attach vertically scrollable ListView cards (API 31+ atomic RemoteCollectionItems;
             // API 24-30 fallback via BIND_REMOTEVIEWS MintlayerWidgetRemoteViewsService)
             views.setEmptyView(R.id.widget_cards_list, R.id.widget_cards_empty)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && sdkInt >= Build.VERSION_CODES.S) {
                 val cardItems = MintlayerWidgetCardBuilder.buildCardItems(
                     context = context,
                     appWidgetId = appWidgetId,
@@ -1292,7 +1346,9 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                 views.setRemoteAdapter(R.id.widget_cards_list, serviceIntent)
             }
 
-            // Tap Header / Empty state -> Open Mintlayer AIO (PoolOps widget routes directly to Pool Operator Hub)
+            // Tap Brand Area / Empty state -> Open Mintlayer AIO (PoolOps widget routes directly to Pool Operator Hub).
+            // Scoped to widget_header_brand rather than widget_header_bar so the separation gap between Settings
+            // and Refresh remains a neutral dead-zone that cannot accidentally launch MainActivity.
             val openIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 if (isPoolOpsLayout) {
@@ -1306,7 +1362,7 @@ class MintlayerAioWidgetProvider : AppWidgetProvider() {
                 openIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            views.setOnClickPendingIntent(R.id.widget_header_bar, openPi)
+            views.setOnClickPendingIntent(R.id.widget_header_brand, openPi)
             views.setOnClickPendingIntent(R.id.widget_cards_empty, openPi)
 
             // Tap any scrollable ListView card -> Open Mintlayer AIO via explicit-component PendingIntent template

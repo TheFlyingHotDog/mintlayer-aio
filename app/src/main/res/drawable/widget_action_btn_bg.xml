@@ -4,7 +4,7 @@
     <item>
         <shape android:shape="rectangle">
             <solid android:color="#040B16" />
-            <corners android:radius="14dp" />
+            <corners android:radius="999dp" />
             <stroke
                 android:width="0.75dp"
                 android:color="#193452" />
@@ -19,26 +19,28 @@
                 android:endColor="#0F1F36"
                 android:startColor="#1A3250"
                 android:type="linear" />
-            <corners android:radius="14dp" />
+            <corners android:radius="999dp" />
             <stroke
                 android:width="1dp"
                 android:color="#335C87" />
         </shape>
     </item>
 
-    <!-- Subtle top specular rim highlight -->
+    <!-- Concentric top specular rim highlight (stays strictly inside the circular face at any size) -->
     <item
-        android:bottom="14dp"
-        android:left="2dp"
-        android:right="2dp"
+        android:bottom="3dp"
+        android:left="1dp"
+        android:right="1dp"
         android:top="1dp">
         <shape android:shape="rectangle">
             <gradient
                 android:angle="270"
+                android:centerColor="#00FFFFFF"
+                android:centerY="0.48"
                 android:endColor="#00FFFFFF"
-                android:startColor="#24FFFFFF"
+                android:startColor="#26FFFFFF"
                 android:type="linear" />
-            <corners android:radius="12dp" />
+            <corners android:radius="999dp" />
         </shape>
     </item>
 </layer-list>

@@ -5,9 +5,9 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_mintlayer_bg"
     android:orientation="vertical"
-    android:paddingStart="11dp"
+    android:paddingStart="8dp"
     android:paddingTop="9dp"
-    android:paddingEnd="11dp"
+    android:paddingEnd="8dp"
     android:paddingBottom="10dp">
 
     <!-- Luminous Top Accent Glow Bar (PoolOps Emerald-Gold-Cyan) -->
@@ -27,78 +27,104 @@
         android:id="@+id/widget_header_bar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:baselineAligned="false"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
-        <FrameLayout
-            android:id="@+id/widget_emblem_frame"
-            android:layout_width="30dp"
-            android:layout_height="30dp"
-            android:background="@drawable/widget_emblem_pill_bg"
-            android:padding="2dp">
-
-            <ImageView
-                android:id="@+id/widget_brand_emblem"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:contentDescription="ML-PoolOps Fleet"
-                android:scaleType="fitCenter"
-                android:src="@drawable/ic_mintlayer_aio_badge" />
-        </FrameLayout>
-
-        <TextView
-            android:id="@+id/widget_title"
+        <RelativeLayout
+            android:id="@+id/widget_header_brand"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="7dp"
-            android:layout_marginEnd="4dp"
-            android:layout_weight="1"
-            android:ellipsize="end"
-            android:fontFamily="sans-serif"
-            android:includeFontPadding="false"
-            android:maxLines="1"
-            android:text="ML-PoolOps Fleet"
-            android:textColor="#FFFFFF"
-            android:textSize="15sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/widget_preset_badge"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
             android:layout_marginEnd="5dp"
-            android:background="@drawable/widget_pill_emerald"
-            android:ellipsize="end"
-            android:fontFamily="sans-serif-medium"
-            android:includeFontPadding="false"
-            android:maxLines="1"
-            android:paddingStart="7dp"
-            android:paddingTop="3dp"
-            android:paddingEnd="7dp"
-            android:paddingBottom="3dp"
-            android:text="POOLOPS"
-            android:textColor="#45F0A1"
-            android:textSize="11sp"
-            android:textStyle="bold" />
+            android:layout_weight="1">
+
+            <FrameLayout
+                android:id="@+id/widget_emblem_frame"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:layout_alignParentStart="true"
+                android:layout_centerVertical="true"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/widget_emblem_pill_bg"
+                android:padding="2dp">
+
+                <ImageView
+                    android:id="@+id/widget_brand_emblem"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="ML-PoolOps Fleet"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_mintlayer_aio_badge" />
+            </FrameLayout>
+
+            <LinearLayout
+                android:id="@+id/widget_title_block"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_alignWithParentIfMissing="true"
+                android:layout_centerVertical="true"
+                android:layout_toEndOf="@id/widget_emblem_frame"
+                android:gravity="center_vertical"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/widget_title"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:fontFamily="sans-serif"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:text="ML-PoolOps Fleet"
+                    android:textColor="#FFFFFF"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/widget_preset_badge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:background="@drawable/widget_pill_emerald"
+                    android:ellipsize="end"
+                    android:fontFamily="sans-serif-medium"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:paddingStart="6dp"
+                    android:paddingTop="1.5dp"
+                    android:paddingEnd="6dp"
+                    android:paddingBottom="2dp"
+                    android:text="POOLOPS"
+                    android:textColor="#45F0A1"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+        </RelativeLayout>
 
         <ImageView
             android:id="@+id/widget_config_btn"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_marginEnd="5dp"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_marginEnd="14dp"
             android:background="@drawable/widget_action_btn_bg"
             android:contentDescription="Customize widget"
-            android:padding="5dp"
+            android:paddingStart="6dp"
+            android:paddingTop="5dp"
+            android:paddingEnd="6dp"
+            android:paddingBottom="7dp"
             android:scaleType="fitCenter"
             android:src="@drawable/widget_ic_settings" />
 
         <ImageView
             android:id="@+id/widget_refresh_btn"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
             android:background="@drawable/widget_action_btn_bg"
             android:contentDescription="Refresh telemetry"
-            android:padding="5dp"
+            android:paddingStart="6dp"
+            android:paddingTop="5dp"
+            android:paddingEnd="6dp"
+            android:paddingBottom="7dp"
             android:scaleType="fitCenter"
             android:src="@drawable/widget_ic_refresh" />
     </LinearLayout>

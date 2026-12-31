@@ -384,6 +384,279 @@ class Wave2WidgetAndLockAuditTest {
         }
     }
 
+    @Test
+    fun widgets_headerSettingsAndRefreshIcons_areEnlargedSeparatedAndFitAllWidthTiers() {
+        val density = ctx.resources.displayMetrics.density
+        val minBadgePx = android.util.TypedValue.applyDimension(
+            android.util.TypedValue.COMPLEX_UNIT_SP,
+            11f,
+            ctx.resources.displayMetrics
+        )
+        val snap = sampleSensitiveSnapshot()
+        val testWidgetId = 905
+        MintlayerWidgetConfigStore.save(ctx, testWidgetId, MintlayerWidgetConfig.forPreset(WidgetPreset.BASIC))
+
+        try {
+            val inflater = android.view.LayoutInflater.from(ctx)
+
+            // 1. Verify concentric 3D button specular highlight (no half-height corner overhang outside circular face)
+            val actionBg = ctx.getDrawable(R.drawable.widget_action_btn_bg) as android.graphics.drawable.LayerDrawable
+            assertEquals("Action button drawable must have 3 layers (ledge, face, specular)", 3, actionBg.numberOfLayers)
+            assertEquals(kotlin.math.round(1f * density).toInt(), actionBg.getLayerInsetLeft(2))
+            assertEquals(kotlin.math.round(1f * density).toInt(), actionBg.getLayerInsetTop(2))
+            assertEquals(kotlin.math.round(1f * density).toInt(), actionBg.getLayerInsetRight(2))
+            assertEquals(kotlin.math.round(3f * density).toInt(), actionBg.getLayerInsetBottom(2))
+
+            // 2. Verify raw initialLayout XML defaults, vector icon intrinsic size, >=11sp badge, and zero overflow at 140dp minResizeWidth
+            for (layoutRes in listOf(R.layout.widget_mintlayer_aio, R.layout.widget_poolops_fleet)) {
+                val rawRoot = inflater.inflate(layoutRes, FrameLayout(ctx), false)
+                val rawCfg = rawRoot.findViewById<android.widget.ImageView>(R.id.widget_config_btn)
+                val rawRef = rawRoot.findViewById<android.widget.ImageView>(R.id.widget_refresh_btn)
+                val rawBadge = rawRoot.findViewById<TextView>(R.id.widget_preset_badge)
+                val cfgLp = rawCfg.layoutParams as android.view.ViewGroup.MarginLayoutParams
+                val refLp = rawRef.layoutParams as android.view.ViewGroup.MarginLayoutParams
+                val expected34Px = kotlin.math.round(34f * density).toInt()
+                val expected14Px = kotlin.math.round(14f * density).toInt()
+                assertEquals(expected34Px, cfgLp.width)
+                assertEquals(expected34Px, cfgLp.height)
+                assertEquals(expected14Px, cfgLp.marginEnd)
+                assertEquals(expected34Px, refLp.width)
+                assertEquals(expected34Px, refLp.height)
+                // Inner icon area is 22dp x 22dp (up from legacy 18dp) and optically centered above 2dp 3D bottom ledge
+                assertEquals(kotlin.math.round(22f * density).toInt(), cfgLp.width - rawCfg.paddingStart - rawCfg.paddingEnd)
+                assertEquals(kotlin.math.round(22f * density).toInt(), cfgLp.height - rawCfg.paddingTop - rawCfg.paddingBottom)
+                assertEquals(kotlin.math.round(24f * density).toInt(), rawCfg.drawable.intrinsicWidth)
+                assertEquals(kotlin.math.round(24f * density).toInt(), rawRef.drawable.intrinsicWidth)
+                assertTrue("Badge XML textSize must be >= 11sp (no SmallSp)", rawBadge.textSize >= minBadgePx - 0.01f)
+
+                // Measure raw initialLayout at minResizeWidth (140dp) — refresh button must NEVER clip off right edge
+                val minW = kotlin.math.round(140f * density).toInt()
+                val minH = kotlin.math.round(140f * density).toInt()
+                rawRoot.measure(
+                    View.MeasureSpec.makeMeasureSpec(minW, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(minH, View.MeasureSpec.EXACTLY)
+                )
+                rawRoot.layout(0, 0, minW, minH)
+                val rawHeader = rawRoot.findViewById<View>(R.id.widget_header_bar)
+                val rawTitleBlock = rawRoot.findViewById<View>(R.id.widget_title_block)
+                assertTrue("initialLayout refreshBtn must stay inside header at 140dp", rawRef.right <= rawHeader.width)
+                assertTrue("initialLayout titleBlock must retain positive width at 140dp", rawTitleBlock.width > 0)
+            }
+
+            // 3. Verify live RemoteViews measure & layout across BOTH API 31+ (SDK 34) and API 30 fallback,
+            //    for BOTH widgets across COMPACT (140/160/189/190dp), STANDARD (220/280dp), and WIDE (340dp)
+            val cases = listOf(
+                Triple(140, 140, WidgetWidthTier.COMPACT),
+                Triple(160, 140, WidgetWidthTier.COMPACT),
+                Triple(189, 160, WidgetWidthTier.COMPACT),
+                Triple(190, 160, WidgetWidthTier.COMPACT),
+                Triple(220, 260, WidgetWidthTier.STANDARD),
+                Triple(280, 320, WidgetWidthTier.STANDARD),
+                Triple(340, 440, WidgetWidthTier.WIDE)
+            )
+            for (simulatedSdk in listOf(android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE, android.os.Build.VERSION_CODES.R)) {
+                val isApi31Plus = simulatedSdk >= android.os.Build.VERSION_CODES.S
+                for (isPoolOpsLayout in listOf(false, true)) {
+                    for ((widthDp, heightDp, expectedTier) in cases) {
+                        val profile = WidgetSizeProfile.fromDimensions(widthDp, heightDp)
+                        assertEquals(expectedTier, profile.widthTier)
+                        val expectedBtnDp = if (isApi31Plus) {
+                            MintlayerAioWidgetProvider.resolveHeaderActionSizing(expectedTier).buttonSizeDp
+                        } else {
+                            34f
+                        }
+                        val expectedGapDp = if (isApi31Plus) {
+                            MintlayerAioWidgetProvider.resolveHeaderActionSizing(expectedTier).gapDp
+                        } else {
+                            14f
+                        }
+
+                        val shell = MintlayerAioWidgetProvider.buildRemoteViews(
+                            context = ctx,
+                            appWidgetId = testWidgetId,
+                            snap = snap,
+                            isPoolOpsLayout = isPoolOpsLayout,
+                            sizeProfile = profile,
+                            sdkInt = simulatedSdk
+                        ).apply(ctx, FrameLayout(ctx))
+
+                        val widthPx = kotlin.math.round(widthDp * density).toInt()
+                        val heightPx = kotlin.math.round(heightDp * density).toInt()
+                        shell.measure(
+                            View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(heightPx, View.MeasureSpec.EXACTLY)
+                        )
+                        shell.layout(0, 0, widthPx, heightPx)
+
+                        val header = shell.findViewById<View>(R.id.widget_header_bar)
+                        val headerBrand = shell.findViewById<View>(R.id.widget_header_brand)
+                        val emblem = shell.findViewById<View>(R.id.widget_emblem_frame)
+                        val titleBlock = shell.findViewById<View>(R.id.widget_title_block)
+                        val badge = shell.findViewById<TextView>(R.id.widget_preset_badge)
+                        val configBtn = shell.findViewById<android.widget.ImageView>(R.id.widget_config_btn)
+                        val refreshBtn = shell.findViewById<android.widget.ImageView>(R.id.widget_refresh_btn)
+
+                        assertNotNull(header)
+                        assertNotNull(headerBrand)
+                        assertNotNull(emblem)
+                        assertNotNull(titleBlock)
+                        assertNotNull(configBtn)
+                        assertNotNull(refreshBtn)
+                        assertEquals(View.VISIBLE, configBtn.visibility)
+                        assertEquals(View.VISIBLE, refreshBtn.visibility)
+
+                        // Separation gap must be a neutral dead-zone (header container not clickable; brand area + buttons clickable)
+                        assertFalse("Header container must not capture dead-zone gap taps", header.hasOnClickListeners())
+                        assertTrue("Brand area must open app on tap", headerBrand.hasOnClickListeners())
+                        assertTrue("Settings button must be clickable", configBtn.hasOnClickListeners())
+                        assertTrue("Refresh button must be clickable", refreshBtn.hasOnClickListeners())
+
+                        // Emblem hides cleanly below 190dp so ultra-narrow widgets keep readable title width
+                        val expectEmblemVis = if (widthDp < MintlayerAioWidgetProvider.HEADER_EMBLEM_MIN_WIDTH_DP) {
+                            View.GONE
+                        } else {
+                            View.VISIBLE
+                        }
+                        assertEquals("Emblem visibility at ${widthDp}dp (sdk=$simulatedSdk)", expectEmblemVis, emblem.visibility)
+
+                        val expectedBtnPx = kotlin.math.round(expectedBtnDp * density).toInt()
+                        val expectedGapPx = kotlin.math.round(expectedGapDp * density).toInt()
+                        assertEquals("Settings width at ${widthDp}dp (sdk=$simulatedSdk, poolOps=$isPoolOpsLayout)", expectedBtnPx, configBtn.width)
+                        assertEquals("Settings height at ${widthDp}dp (sdk=$simulatedSdk, poolOps=$isPoolOpsLayout)", expectedBtnPx, configBtn.height)
+                        assertEquals("Refresh width at ${widthDp}dp (sdk=$simulatedSdk, poolOps=$isPoolOpsLayout)", expectedBtnPx, refreshBtn.width)
+                        assertEquals("Refresh height at ${widthDp}dp (sdk=$simulatedSdk, poolOps=$isPoolOpsLayout)", expectedBtnPx, refreshBtn.height)
+
+                        assertTrue("Action buttons must be larger than legacy 28dp", expectedBtnDp >= 32f)
+                        val actualGapPx = refreshBtn.left - configBtn.right
+                        assertEquals("Gap between Settings and Refresh at ${widthDp}dp (sdk=$simulatedSdk)", expectedGapPx, actualGapPx)
+                        assertTrue("Gap must be at least 12dp (up from legacy 5dp)", actualGapPx >= kotlin.math.round(12f * density).toInt())
+
+                        assertTrue("Refresh button must stay within header bounds at ${widthDp}dp (sdk=$simulatedSdk)", refreshBtn.right <= header.width)
+                        assertTrue("Settings button must not overlap brand area at ${widthDp}dp (sdk=$simulatedSdk)", configBtn.left >= headerBrand.right)
+
+                        val minTitleDp = when {
+                            widthDp <= 140 -> 38f
+                            widthDp <= 160 -> 58f
+                            widthDp < 220 -> 50f
+                            widthDp < 280 -> 70f
+                            else -> 130f
+                        }
+                        assertTrue(
+                            "Title block must retain >= ${minTitleDp}dp at ${widthDp}dp (sdk=$simulatedSdk), got ${titleBlock.width / density}dp",
+                            titleBlock.width >= kotlin.math.round(minTitleDp * density).toInt()
+                        )
+
+                        if (expectedTier != WidgetWidthTier.COMPACT) {
+                            assertEquals(View.VISIBLE, badge.visibility)
+                            assertTrue(
+                                "Visible preset badge must be >= 11sp at ${widthDp}dp",
+                                badge.textSize >= minBadgePx - 0.01f
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 4. Verify RTL layout direction preserves exact separation and alignment with emblem both GONE (140dp) and VISIBLE (280dp)
+            for ((rtlWidthDp, rtlTier) in listOf(140 to WidgetWidthTier.COMPACT, 280 to WidgetWidthTier.STANDARD)) {
+                val rtlProfile = WidgetSizeProfile.fromDimensions(rtlWidthDp, 280)
+                val rtlSizing = MintlayerAioWidgetProvider.resolveHeaderActionSizing(rtlTier)
+                val rtlShell = MintlayerAioWidgetProvider.buildRemoteViews(
+                    context = ctx,
+                    appWidgetId = testWidgetId,
+                    snap = snap,
+                    isPoolOpsLayout = false,
+                    sizeProfile = rtlProfile
+                ).apply(ctx, FrameLayout(ctx))
+                rtlShell.layoutDirection = View.LAYOUT_DIRECTION_RTL
+                val rtlW = kotlin.math.round(rtlWidthDp * density).toInt()
+                val rtlH = kotlin.math.round(280f * density).toInt()
+                rtlShell.measure(
+                    View.MeasureSpec.makeMeasureSpec(rtlW, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(rtlH, View.MeasureSpec.EXACTLY)
+                )
+                rtlShell.layout(0, 0, rtlW, rtlH)
+                val rtlHeader = rtlShell.findViewById<View>(R.id.widget_header_bar)
+                val rtlBrand = rtlShell.findViewById<View>(R.id.widget_header_brand)
+                val rtlTitle = rtlShell.findViewById<View>(R.id.widget_title_block)
+                val rtlCfg = rtlShell.findViewById<View>(R.id.widget_config_btn)
+                val rtlRef = rtlShell.findViewById<View>(R.id.widget_refresh_btn)
+                assertEquals(
+                    "RTL separation between Settings and Refresh at ${rtlWidthDp}dp must match MARGIN_END",
+                    kotlin.math.round(rtlSizing.gapDp * density).toInt(),
+                    rtlCfg.left - rtlRef.right
+                )
+                assertTrue("RTL Refresh must stay >= 0 left bound at ${rtlWidthDp}dp", rtlRef.left >= 0)
+                assertTrue("RTL Brand must stay to the right of Settings at ${rtlWidthDp}dp", rtlBrand.left >= rtlCfg.right)
+                assertTrue("RTL Brand must stay within header right bound at ${rtlWidthDp}dp", rtlBrand.right <= rtlHeader.width)
+                assertTrue("RTL Title block must retain >= 40dp width at ${rtlWidthDp}dp", rtlTitle.width >= kotlin.math.round(40f * density).toInt())
+            }
+
+            // 5. Verify high accessibility font scale (1.5x) does not clip, shrink, or overlap action buttons
+            val largeFontConfig = Configuration(ctx.resources.configuration).apply { fontScale = 1.5f }
+            val largeFontCtx = ctx.createConfigurationContext(largeFontConfig)
+            val lfDensity = largeFontCtx.resources.displayMetrics.density
+            for ((widthDp, tier) in listOf(
+                140 to WidgetWidthTier.COMPACT,
+                220 to WidgetWidthTier.STANDARD,
+                280 to WidgetWidthTier.STANDARD,
+                340 to WidgetWidthTier.WIDE
+            )) {
+                val sizing = MintlayerAioWidgetProvider.resolveHeaderActionSizing(tier)
+                val lfShell = MintlayerAioWidgetProvider.buildRemoteViews(
+                    context = largeFontCtx,
+                    appWidgetId = testWidgetId,
+                    snap = snap,
+                    isPoolOpsLayout = true,
+                    sizeProfile = WidgetSizeProfile.fromDimensions(widthDp, 320)
+                ).apply(largeFontCtx, FrameLayout(largeFontCtx))
+                val wPx = kotlin.math.round(widthDp * lfDensity).toInt()
+                val hPx = kotlin.math.round(320f * lfDensity).toInt()
+                lfShell.measure(
+                    View.MeasureSpec.makeMeasureSpec(wPx, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(hPx, View.MeasureSpec.EXACTLY)
+                )
+                lfShell.layout(0, 0, wPx, hPx)
+                val lfHeader = lfShell.findViewById<View>(R.id.widget_header_bar)
+                val lfBrand = lfShell.findViewById<View>(R.id.widget_header_brand)
+                val lfCfg = lfShell.findViewById<View>(R.id.widget_config_btn)
+                val lfRef = lfShell.findViewById<View>(R.id.widget_refresh_btn)
+                assertEquals(kotlin.math.round(sizing.buttonSizeDp * lfDensity).toInt(), lfCfg.width)
+                assertEquals(kotlin.math.round(sizing.buttonSizeDp * lfDensity).toInt(), lfRef.width)
+                assertEquals(kotlin.math.round(sizing.gapDp * lfDensity).toInt(), lfRef.left - lfCfg.right)
+                assertTrue("1.5x fontScale refresh must stay in header at ${widthDp}dp", lfRef.right <= lfHeader.width)
+                assertTrue("1.5x fontScale settings must not overlap brand at ${widthDp}dp", lfCfg.left >= lfBrand.right)
+            }
+
+            // 6. Verify Android Widget Picker preview layouts stay in parity with live widget headers
+            for (previewRes in listOf(R.layout.widget_mintlayer_aio_preview, R.layout.widget_poolops_fleet_preview)) {
+                val previewRoot = inflater.inflate(previewRes, FrameLayout(ctx), false)
+                val pw = kotlin.math.round(260f * density).toInt()
+                val ph = kotlin.math.round(280f * density).toInt()
+                previewRoot.measure(
+                    View.MeasureSpec.makeMeasureSpec(pw, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(ph, View.MeasureSpec.EXACTLY)
+                )
+                previewRoot.layout(0, 0, pw, ph)
+                val pHeader = previewRoot.findViewById<View>(R.id.widget_header_bar)
+                val pBrand = previewRoot.findViewById<View>(R.id.widget_header_brand)
+                val pBadge = previewRoot.findViewById<TextView>(R.id.widget_preset_badge)
+                val pCfg = previewRoot.findViewById<View>(R.id.widget_config_btn)
+                val pRef = previewRoot.findViewById<View>(R.id.widget_refresh_btn)
+                assertNotNull(pCfg)
+                assertNotNull(pRef)
+                assertEquals(kotlin.math.round(34f * density).toInt(), pCfg.width)
+                assertEquals(kotlin.math.round(34f * density).toInt(), pRef.width)
+                assertEquals(kotlin.math.round(14f * density).toInt(), pRef.left - pCfg.right)
+                assertTrue("Preview refresh button must fit inside header", pRef.right <= pHeader.width)
+                assertTrue("Preview settings button must not overlap brand", pCfg.left >= pBrand.right)
+                assertTrue("Preview badge must be >= 11sp", pBadge.textSize >= minBadgePx - 0.01f)
+            }
+        } finally {
+            MintlayerWidgetConfigStore.delete(ctx, testWidgetId)
+        }
+    }
+
     // -------------------------------------------------------------------------
     // P1-12: MintlayerWidgetConfigActivity Ownership, Extra Spoofing, Screenshot Allowance & Lock Gate
     // -------------------------------------------------------------------------
