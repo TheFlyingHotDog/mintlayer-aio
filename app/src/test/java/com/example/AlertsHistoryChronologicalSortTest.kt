@@ -378,10 +378,11 @@ class AlertsHistoryChronologicalSortTest {
                 .assertIsDisplayed()
                 .assertTextContains("Newest", substring = true)
 
-            // Verify plain-English badges (zero cryptic "BG •")
+            // Verify clean category badges in History (zero "BG •" and zero "BACKGROUND" tag clutter)
             composeTestRule.onAllNodesWithText("BG •", substring = true).assertCountEquals(0)
-            composeTestRule.onAllNodesWithText("BACKGROUND", substring = false).fetchSemanticsNodes().let { nodes ->
-                assertTrue("Background cards must show plain-English BACKGROUND badge", nodes.isNotEmpty())
+            composeTestRule.onAllNodesWithText("BACKGROUND", substring = true, ignoreCase = true).assertCountEquals(0)
+            composeTestRule.onAllNodesWithText("STAKING", substring = false).fetchSemanticsNodes().let { nodes ->
+                assertTrue("Staking history cards must display clean STAKING category badge", nodes.isNotEmpty())
             }
 
             // Default order must be Newest -> Oldest: liveAlert (now) ABOVE bg_24d ABOVE bg_25d

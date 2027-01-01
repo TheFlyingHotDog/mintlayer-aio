@@ -22,7 +22,7 @@ On the Alerts Hub **HISTORY** tab, users expect the newest alerts at the top of 
   - Add a one-tap inline sort toggle (`↓ Newest` / `↑ Oldest`) in the History filter bar so users can flip chronological order at any time and return to the top of the list.
   - Fix ordering at the source in `MintlayerRepository` (`_alerts`) and `OnChainAlertRuleStore` (`triggeredHistory`) so both stores remain newest-first.
   - Align `HISTORY (N)`, `ALL TYPES (N)`, type filters, and `Saved` filtering across both live and background alerts.
-  - Replace all cryptic abbreviations across the Alerts Hub with plain, professional English (`STAKING` + `BACKGROUND` badges instead of `BG • STAKING`, `RECEIVED`, `STAKING`, `TRANSFER`, `LARGE VOLUME`, `NEW MARKET`, `RECENT BACKGROUND ALERTS`, `Vibrate`, and aligned `Custom Alert` helper text).
+  - Replace all cryptic abbreviations across the Alerts Hub with plain, professional English (clean category-only badges like `STAKING`, `WALLET`, `TRADE`, `NETWORK` in History with zero `BG` or `BACKGROUND` tag clutter, plus `RECEIVED`, `STAKING`, `TRANSFER`, `LARGE VOLUME`, `NEW MARKET`, `RECENT BACKGROUND ALERTS`, `Vibrate`, and aligned `Custom Alert` helper text).
 - **Non-Goals**
   - Adding time-window range filters (`24h` / `7d` / `30d`) or persisting the sort toggle across app restarts.
   - Changing the top-bar notification bell badge (`MainScreen.kt`) or background alert evaluation rules.
@@ -72,7 +72,7 @@ On the Alerts Hub **HISTORY** tab, users expect the newest alerts at the top of 
 - Auto-scroll on newly arriving alerts runs only when `sortOrder == NEWEST_FIRST` and `isAutoScrollEnabled == true`.
 
 ### 4. Plain-English, Consumer-Friendly Alerts Hub Copy
-- **`AlertsScreen.kt` (Background Alert Card)**: Replace `"BG • ${rec.category.shortBadge}"` with a clean `FlowRow` of two pills mirroring `AlertCard`: primary accent pill `${rec.category.shortBadge}` (`STAKING`, `WALLET`, `TRADE`, `NETWORK`) + secondary subtle pill `BACKGROUND` (`SurfaceElevated` + `BorderSubtle`), tagged `bg_alert_card_${rec.id}`.
+- **`AlertsScreen.kt` (Alert History Card)**: Replace `"BG • ${rec.category.shortBadge}"` with only the clean category accent pill `${rec.category.shortBadge}` (`STAKING`, `WALLET`, `TRADE`, `NETWORK`) — no `BG` or `BACKGROUND` tag in History — tagged `bg_alert_card_${rec.id}`.
 - **`Models.kt` (`AlertTransactionType.shortTag`)**:
   - `WITHDRAWING_FROM_EXCHANGE`: `"RECEIVED"` (was `"SELF-CUSTODY IN"`)
   - `STAKING_OR_DELEGATION`: `"STAKING"` (was `"DELEGATION / POOL"`)
@@ -88,5 +88,5 @@ On the Alerts Hub **HISTORY** tab, users expect the newest alerts at the top of 
 ## Left to the Builder
 
 - Exact chip spacing and `TextOverflow.Ellipsis` tuning for narrow mobile screens.
-- Comprehensive TDD tests covering repository batch ordering, store history ordering, unified `buildAlertHistoryEntries` merging/sorting/filtering, Compose UI History ordering & `↓ Newest`/`↑ Oldest` toggling, and plain-English label verification (no `"BG •"` or `"Vib"` regressions).
-- Version bump to `v2.2.11` (`versionCode = 45`), README update, full audit, signed release build verification, and GitHub commit/tag/push/release upload.
+- Comprehensive TDD tests covering repository batch ordering, store history ordering, unified `buildAlertHistoryEntries` merging/sorting/filtering, Compose UI History ordering & `↓ Newest`/`↑ Oldest` toggling, and plain-English label verification (no `"BG •"`, `"BACKGROUND"`, or `"Vib"` regressions in History/Settings).
+- Version bump (`v2.2.11` / `v2.2.12`), README update, full audit, signed release build verification, and GitHub commit/tag/push/release upload.

@@ -847,42 +847,19 @@ fun AlertsScreen(
                                                             horizontalArrangement = Arrangement.SpaceBetween,
                                                             verticalAlignment = Alignment.CenterVertically
                                                         ) {
-                                                            FlowRow(
+                                                            Box(
                                                                 modifier = Modifier
-                                                                    .weight(1f)
-                                                                    .padding(end = 8.dp),
-                                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                                    .clip(RoundedCornerShape(6.dp))
+                                                                    .background(accent.copy(alpha = 0.2f))
+                                                                    .padding(horizontal = 7.dp, vertical = 2.dp)
                                                             ) {
-                                                                Box(
-                                                                    modifier = Modifier
-                                                                        .clip(RoundedCornerShape(6.dp))
-                                                                        .background(accent.copy(alpha = 0.2f))
-                                                                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                                                                ) {
-                                                                    Text(
-                                                                        text = rec.category.shortBadge,
-                                                                        color = accent,
-                                                                        fontFamily = RobotoMonoFontFamily,
-                                                                        fontWeight = FontWeight.Bold,
-                                                                        fontSize = 11.5.sp
-                                                                    )
-                                                                }
-                                                                Box(
-                                                                    modifier = Modifier
-                                                                        .clip(RoundedCornerShape(6.dp))
-                                                                        .background(SurfaceElevated)
-                                                                        .border(1.dp, BorderSubtle, RoundedCornerShape(6.dp))
-                                                                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                                                                ) {
-                                                                    Text(
-                                                                        text = "BACKGROUND",
-                                                                        color = TextSecondary,
-                                                                        fontFamily = RobotoMonoFontFamily,
-                                                                        fontWeight = FontWeight.SemiBold,
-                                                                        fontSize = 10.5.sp
-                                                                    )
-                                                                }
+                                                                Text(
+                                                                    text = rec.category.shortBadge,
+                                                                    color = accent,
+                                                                    fontFamily = RobotoMonoFontFamily,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    fontSize = 11.5.sp
+                                                                )
                                                             }
                                                             Text(
                                                                 text = formatTimeAgo(rec.timestampMs),
