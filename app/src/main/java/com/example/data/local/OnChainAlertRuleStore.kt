@@ -316,7 +316,7 @@ object OnChainAlertRuleStore {
                         )
                     )
                 }
-            }
+            }.sortedByDescending { it.timestampMs }
         }.getOrElse { emptyList() }
     }
 
@@ -324,6 +324,7 @@ object OnChainAlertRuleStore {
         if (newRecords.isEmpty()) return
         val merged = (newRecords + loadTriggeredHistory(context))
             .distinctBy { it.id }
+            .sortedByDescending { it.timestampMs }
             .take(MAX_HISTORY_RECORDS)
         val arr = JSONArray()
         merged.forEach { rec ->

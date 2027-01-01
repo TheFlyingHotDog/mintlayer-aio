@@ -243,7 +243,7 @@ fun OnChainAlertRulesPanel(
                             fontSize = 14.sp
                         )
                         Text(
-                            text = "Tap New Alert above to watch wallet transfers, staking rewards or unlocks, limit-order fills, bridge transfers, or network activity.",
+                            text = "Tap Custom Alert above to watch wallet transfers, staking rewards or unlocks, limit-order fills, bridge transfers, or network activity.",
                             color = TextSecondary,
                             fontSize = 13.sp,
                             softWrap = true

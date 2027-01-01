@@ -798,10 +798,19 @@ class MintlayerRepository(
         }
     }
 
+    private fun prependAlertSorted(alert: SurveillanceAlert) {
+        _alerts.update { current ->
+            (listOf(alert) + current)
+                .distinctBy { it.id }
+                .sortedByDescending { it.timestamp }
+                .take(100)
+        }
+        _latestEmittedAlert.tryEmit(alert)
+    }
+
     fun emitCustomAlert(alert: SurveillanceAlert) {
         if (!MintlayerNetwork.isMainnetAlert(alert)) return
-        _alerts.update { listOf(alert) + it.take(99) }
-        _latestEmittedAlert.tryEmit(alert)
+        prependAlertSorted(alert)
     }
 
     // Room tracked wallets flow
@@ -5478,8 +5487,7 @@ class MintlayerRepository(
                 counterpartyAddress = trade.counterpartyAddress,
                 network = NetworkType.MAINNET
             )
-            _alerts.update { listOf(alert) + it.take(99) }
-            _latestEmittedAlert.tryEmit(alert)
+            prependAlertSorted(alert)
         }
 
         evaluateVolumeThresholdBreach(
@@ -5613,8 +5621,7 @@ class MintlayerRepository(
                 counterpartyAddress = counterparty,
                 network = NetworkType.MAINNET
             )
-            _alerts.update { listOf(alert) + it.take(99) }
-            _latestEmittedAlert.tryEmit(alert)
+            prependAlertSorted(alert)
         }
 
         val isDepositToEx = flow.flowType == FlowType.DEPOSIT && flow.exchange != null
@@ -5671,8 +5678,7 @@ class MintlayerRepository(
                         counterpartyAddress = counterpartyAddress,
                         network = NetworkType.MAINNET
                     )
-                    _alerts.update { listOf(alert) + it.take(99) }
-                    _latestEmittedAlert.tryEmit(alert)
+                    prependAlertSorted(alert)
                 }
             }
             VolumeThresholdMode.ROLLING_5M_VOLUME -> {
@@ -5704,8 +5710,7 @@ class MintlayerRepository(
                         counterpartyAddress = counterpartyAddress,
                         network = NetworkType.MAINNET
                     )
-                    _alerts.update { listOf(alert) + it.take(99) }
-                    _latestEmittedAlert.tryEmit(alert)
+                    prependAlertSorted(alert)
                 }
             }
             VolumeThresholdMode.CUMULATIVE_24H_VOLUME -> {
@@ -5740,8 +5745,7 @@ class MintlayerRepository(
                         counterpartyAddress = counterpartyAddress,
                         network = NetworkType.MAINNET
                     )
-                    _alerts.update { listOf(alert) + it.take(99) }
-                    _latestEmittedAlert.tryEmit(alert)
+                    prependAlertSorted(alert)
                 }
             }
         }

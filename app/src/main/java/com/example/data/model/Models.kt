@@ -1703,7 +1703,7 @@ enum class AlertTransactionType(
     ),
     WITHDRAWING_FROM_EXCHANGE(
         displayName = "Inbound Self-Custody Receipt",
-        shortTag = "SELF-CUSTODY IN",
+        shortTag = "RECEIVED",
         description = "Tracked wallet receives ML coins from a DEX fill, bridge settlement, or staking maturity release into Bech32m self-custody",
         colorHex = 0xFF00E5FF
     ),
@@ -1721,13 +1721,13 @@ enum class AlertTransactionType(
     ),
     STAKING_OR_DELEGATION(
         displayName = "Staking Pool & Delegation Activity (mpool1 / mdelg1)",
-        shortTag = "DELEGATION / POOL",
+        shortTag = "STAKING",
         description = "Tracked wallet delegates ML via a Delegation ID (mdelg1), creates a Staking Pool pledge (mpool1), or withdraws from a delegation",
         colorHex = 0xFFFFC107
     ),
     WALLET_TO_WALLET_TRANSFER(
         displayName = "Peer-to-Peer Wallet Transfer (Send / Receive ML)",
-        shortTag = "P2P TRANSFER",
+        shortTag = "TRANSFER",
         description = "Direct UTXO coin transfer sent to or received from another Mainnet mtc1/ml1 wallet",
         colorHex = 0xFF00E5FF
     ),
@@ -1739,13 +1739,13 @@ enum class AlertTransactionType(
     ),
     VOLUME_THRESHOLD_EXCEEDED(
         displayName = "Transaction Volume Threshold Exceeded (Volume Spike)",
-        shortTag = "VOL THRESHOLD",
+        shortTag = "LARGE VOLUME",
         description = "Triggered when single-transaction or rolling Mintlayer Mainnet transaction volume exceeds your user-defined ML threshold",
         colorHex = 0xFFFFEA00
     ),
     NEW_EXCHANGE_LISTING(
         displayName = "New On-Chain DEX / Bridge Market Discovered",
-        shortTag = "NEW DEX PAIR",
+        shortTag = "NEW MARKET",
         description = "Triggered automatically when the on-chain scanner verifies a new Mintlayer native DEX (mordr1) pair or EVM Bridge liquidity pool for ML",
         colorHex = 0xFFFFD54F
     ),

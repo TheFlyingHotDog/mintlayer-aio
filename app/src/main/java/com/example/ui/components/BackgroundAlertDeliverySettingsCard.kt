@@ -405,7 +405,7 @@ fun BackgroundAlertDeliverySettingsCard(
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Text(
-                                        text = if (vibrateOn) "Vib" else "Off",
+                                        text = if (vibrateOn) "Vibrate" else "Off",
                                         color = if (vibrateOn) WhaleGold else TextSecondary,
                                         fontFamily = RobotoMonoFontFamily,
                                         fontWeight = FontWeight.Bold,
@@ -422,7 +422,7 @@ fun BackgroundAlertDeliverySettingsCard(
                 HorizontalDivider(color = BorderSubtle.copy(alpha = 0.7f))
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "RECENT BACKGROUND TRIGGERS (${recentBackgroundRecords.size})",
+                        text = "RECENT BACKGROUND ALERTS (${recentBackgroundRecords.size})",
                         color = WhaleGold,
                         fontFamily = RobotoMonoFontFamily,
                         fontWeight = FontWeight.Bold,
