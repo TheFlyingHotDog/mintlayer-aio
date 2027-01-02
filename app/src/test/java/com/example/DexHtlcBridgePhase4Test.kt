@@ -6,6 +6,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -569,5 +570,144 @@ class DexHtlcBridgePhase4Test {
         assertTrue(
             composeTestRule.onAllNodesWithText("974.025 ML", substring = true).fetchSemanticsNodes().isNotEmpty()
         )
+    }
+
+    @Test
+    fun `Core v1_5_3 frozen, filled-unconcluded, and zero-ask orders hide FILL button and show FROZEN owner badge`() {
+        val frozenOwnId = deterministicBech32m("mordr", 61)
+        val filledResidualId = deterministicBech32m("mordr", 62)
+        val cancelledId = deterministicBech32m("mordr", 63)
+        val activeOpenId = deterministicBech32m("mordr", 64)
+
+        val profile = NonCustodialVaultProfile(
+            walletName = "Primary Vault",
+            primaryReceiveAddress = receiveAddr0,
+            accountPubKeyHex = "02".repeat(33),
+            wordCount = 24,
+            hasPassphrase = false,
+            createdAtMs = 1_700_000_000_000L,
+            backupVerified = true
+        )
+        val snap = buildSnapshot().copy(
+            dexLockedOrders = listOf(
+                WalletDexLockedOrder(
+                    orderId = frozenOwnId,
+                    concludeDestination = receiveAddr0,
+                    lockedMlAtoms = BigInteger("50000000000000"),
+                    giveSymbol = "ML",
+                    askSymbol = "GOLD",
+                    askTokenId = goldTokenId,
+                    askDecimals = 6,
+                    initiallyGivenAtoms = BigInteger("50000000000000"),
+                    initiallyAskedAtoms = BigInteger("100000000"),
+                    remainingGiveAtoms = BigInteger("50000000000000"),
+                    remainingAskAtoms = BigInteger("100000000"),
+                    isFrozen = true
+                )
+            )
+        )
+        val orders = listOf(
+            AtomicSwapOrder(
+                id = "api_order_$frozenOwnId",
+                orderIdBech32 = frozenOwnId,
+                direction = "ML → GOLD",
+                mlAmount = 500.0,
+                htlcState = "FROZEN",
+                makerWallet = counterpartyAddr,
+                giveAssetSymbol = "ML",
+                askAssetSymbol = "GOLD",
+                giveAmount = 500.0,
+                askAmount = 100.0,
+                lockedMlAmount = 500.0
+            ),
+            AtomicSwapOrder(
+                id = "api_order_$filledResidualId",
+                orderIdBech32 = filledResidualId,
+                direction = "ML → GOLD",
+                mlAmount = 0.0002,
+                htlcState = "OPEN ON-CHAIN ORDER",
+                makerWallet = counterpartyAddr,
+                giveAssetSymbol = "ML",
+                askAssetSymbol = "GOLD",
+                giveAmount = 0.0002,
+                askAmount = 0.0,
+                initiallyAskedAmount = 100.0,
+                askBalanceAtoms = BigInteger.ZERO,
+                lockedMlAmount = 0.0002
+            ),
+            AtomicSwapOrder(
+                id = "api_order_$cancelledId",
+                orderIdBech32 = cancelledId,
+                direction = "ML → GOLD",
+                mlAmount = 0.0,
+                htlcState = "CONCLUDED / CANCELLED",
+                makerWallet = counterpartyAddr,
+                giveAssetSymbol = "ML",
+                askAssetSymbol = "GOLD",
+                lockedMlAmount = 0.0
+            ),
+            AtomicSwapOrder(
+                id = "api_order_$activeOpenId",
+                orderIdBech32 = activeOpenId,
+                direction = "ML → GOLD",
+                mlAmount = 250.0,
+                htlcState = "OPEN ON-CHAIN ORDER",
+                makerWallet = counterpartyAddr,
+                giveAssetSymbol = "ML",
+                askAssetSymbol = "GOLD",
+                giveAmount = 250.0,
+                askAmount = 50.0,
+                initiallyAskedAmount = 50.0,
+                askBalanceAtoms = BigInteger("50000000"),
+                lockedMlAmount = 250.0
+            )
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    TradeDexHtlcBridgeCard(
+                        profile = profile,
+                        snapshot = snap,
+                        bridgeFees = MintlayerBridgeApiClient.DEFAULT_BRIDGE_FEE_SCHEDULES,
+                        trackedBridgeTransfers = emptyList(),
+                        isSyncingBridgeFees = false,
+                        onCreateDexOrder = {},
+                        onConcludeDexOrder = {},
+                        onInitiateHtlc = {},
+                        onClaimHtlc = {},
+                        onRefundHtlc = {},
+                        onStartBridge = {},
+                        onRefreshBridgeFees = {},
+                        onRefreshBridgeTransfer = {}
+                    )
+                    NativeDexOrderBookSection(
+                        dexOrders = orders,
+                        dexOrderBook = null,
+                        spotPriceUsd = 0.05,
+                        onFillOrder = {}
+                    )
+                }
+            }
+        }
+
+        assertTrue(
+            "Frozen owner order card must surface FROZEN status text",
+            composeTestRule.onAllNodesWithText("Order is frozen on-chain", substring = true).fetchSemanticsNodes().isNotEmpty()
+        )
+        composeTestRule.onNodeWithTag("dex_conclude_order_btn_$frozenOwnId").performScrollTo().assertIsDisplayed()
+        assertTrue(
+            "FROZEN order must hide FILL button",
+            composeTestRule.onAllNodesWithTag("dex_fill_order_btn_$frozenOwnId").fetchSemanticsNodes().isEmpty()
+        )
+        assertTrue(
+            "Zero-ask residual order must hide FILL button",
+            composeTestRule.onAllNodesWithTag("dex_fill_order_btn_$filledResidualId").fetchSemanticsNodes().isEmpty()
+        )
+        assertTrue(
+            "CONCLUDED / CANCELLED order must be excluded from order book",
+            composeTestRule.onAllNodesWithTag("dex_fill_order_btn_$cancelledId").fetchSemanticsNodes().isEmpty()
+        )
+        composeTestRule.onNodeWithTag("dex_fill_order_btn_$activeOpenId").performScrollTo().assertIsDisplayed()
     }
 }

@@ -5,6 +5,7 @@ import com.example.data.model.Mls01TokenBalance
 import java.math.BigDecimal
 import java.math.BigInteger
 import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Result of parsing an API v2 listing response under Mintlayer Core v1.5.0's capped listing
@@ -16,6 +17,40 @@ import org.json.JSONArray
 data class ParsedApiListingResult(
     val items: JSONArray,
     val isTruncated: Boolean = false
+)
+
+/**
+ * Status of a Mintlayer Core v1.5.3+ `GET /api/v2/address/{address}/orders` request.
+ *  - [OK]: Valid JSON page returned at `(blockId, blockHeight)`.
+ *  - [NOT_SUPPORTED]: HTTP 404 from a pre-v1.5.3 API server (caller should fall back to `/api/v2/order`).
+ *  - [STALE_CURSOR]: HTTP 409 `{"error":"stale_cursor"}` (indexed tip moved; discard entire walk and restart).
+ *  - [CATCHUP_OR_RETRY]: HTTP 503 (schema 31->32 upgrade / index unavailable), HTTP 429, or network failure.
+ *  - [ERROR]: HTTP 400 or malformed response payload.
+ */
+enum class AddressOrdersFetchStatus {
+    OK,
+    NOT_SUPPORTED,
+    STALE_CURSOR,
+    CATCHUP_OR_RETRY,
+    ERROR
+}
+
+data class AddressOrdersPageResult(
+    val status: AddressOrdersFetchStatus,
+    val blockId: String = "",
+    val blockHeight: Long = 0L,
+    val orders: List<JSONObject> = emptyList(),
+    val nextCursor: String? = null,
+    val complete: Boolean = false,
+    val httpStatus: Int = 0
+)
+
+data class AddressOrdersWalkResult(
+    val status: AddressOrdersFetchStatus,
+    val blockId: String = "",
+    val blockHeight: Long = 0L,
+    val orders: List<JSONObject> = emptyList(),
+    val complete: Boolean = false
 )
 
 /**

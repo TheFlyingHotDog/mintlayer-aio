@@ -24,6 +24,7 @@
 | 14 | **Privacy Mode, Biometric App Lock, Home-Screen Widget & Signed Release APK** | Complete | Added 1-tap Hide Balances (`•••••`) + Biometric/PIN App Lock (`AppPrivacyAndLockStore`, `AppLockGateOverlay`), Android Home-Screen Live Pulse Widget (`MintlayerAioWidgetProvider`), modernized unit test suite (`100%` green), and signed R8-minified release APK pipeline (`0` hardcoded addresses). |
 | 15 | **Passphrase & Secret Hardening, Live Unbonding Countdowns, Core v1.5.2 & In-App Self-Updater** | Complete | Comprehensive passphrase & secret-zeroing audit fixes, real API v2 block-height unbonding/unstaking countdowns pinned cleanly below Send/Receive, Mintlayer Core v1.5.2 & ScriptHash payment safeguards, and SHA-256 + signer-pinned in-app GitHub Release self-updater (`v2.1.14`–`v2.1.21`). |
 | 16 | **3D Tactile UI Overhaul, Curated Top-10 Theme Studio, Custom 3D Launcher Icon & 3D Widgets (`v2.2.0`)** | Complete | Streamlined Theme Studio to 10 flagship 3D themes with silent migration, rebuilt surfaces/buttons/pill nav bar with physical press-down bevels & `drawWithCache` 60fps performance, crafted 22 custom 3D section icons + unique 3D orbital Mintlayer AIO adaptive/monochrome launcher icon + official `mintlayer.org` ML coin emblem, added zero-flash obsidian splash screen, and overhauled both home-screen widgets + customizer for 3D depth and high legibility. |
+| 17 | **Mintlayer Core v1.5.3 Compatibility & API v2 Schema 32 Order Discovery** | Audited (Pending Live v1.5.3 Soak) | Raised `ML-PoolOps` companion audited Core ceiling to `>=1.5.0 <=1.5.3` (blocking unaudited `v1.5.4+`), implemented `GET /api/v2/address/{address}/orders` tip-pinned cursor discovery (`409 stale_cursor` restart, `503` catch-up preservation, `404` fallback) across full and fast-path sync, lossless unquoted `u64::MAX` nonce parsing, explicit `frozen`/`concluded`/`ask_decimals`/`give_decimals` (`null` unissued precision) handling, and `FILLED (UNCONCLUDED)` / `FROZEN` UI & builder fail-closed guards. |
 
 ---
 
@@ -32,7 +33,8 @@
 | Priority | Milestone | Status | Scope |
 |---|---|---|---|
 | P0 | **Public GitHub Repository & Release Distribution** | Complete | Published audited source code, MIT license, security policy, and SHA-256 verified APK releases on GitHub. |
-| P1 | **Live Mainnet Small-Value Soak QA & Upload Keystore** | Ready for Device QA | Live small-value broadcast verification across send, stake/unbond, `mordr1` fill, BTC ↔ ML swap, and EVM bridge, plus creating a private Play Store upload keystore for signed `.aab` release builds. |
+| P1 | **Core v1.5.3 Live Schema-32 & Paired Daemon Verification** | Ready for Live Soak | Verify `GET /api/v2/address/{address}/orders` against `api-server.mintlayer.org` once upgraded to Core v1.5.3 (schema 32) and verify paired `ML-PoolOps` health telemetry against live Core `v1.5.3` daemons. |
+| P2 | **Live Mainnet Small-Value Soak QA & Upload Keystore** | Ready for Device QA | Live small-value broadcast verification across send, stake/unbond, `mordr1` fill, BTC ↔ ML swap, and EVM bridge, plus creating a private Play Store upload keystore for signed `.aab` release builds. |
 
 ---
 

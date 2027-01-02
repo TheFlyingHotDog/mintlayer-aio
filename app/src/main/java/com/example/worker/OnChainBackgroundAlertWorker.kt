@@ -850,6 +850,7 @@ class OnChainBackgroundAlertWorker(
             buildList {
                 for (i in 0 until arr.length()) {
                     val item = arr.optJSONObject(i) ?: continue
+                    if (MintlayerApiV2Client.isOrderConcluded(item)) continue
                     val orderId = item.optString("order_id").trim()
                     if (orderId.isEmpty()) continue
                     val giveObj = item.optJSONObject("give_balance")?.let { it.optJSONObject("amount") ?: it }

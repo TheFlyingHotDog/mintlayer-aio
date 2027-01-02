@@ -185,6 +185,7 @@ object NonCustodialSnapshotCacheStore {
                             put("rg", ord.remainingGiveAtoms.toString())
                             put("ra", ord.remainingAskAtoms.toString())
                             put("nonce", ord.nextNonce)
+                            if (ord.isFrozen) put("frz", true)
                         })
                     }
                 })
@@ -377,7 +378,8 @@ object NonCustodialSnapshotCacheStore {
                             initiallyAskedAtoms = o.optString("ia", "0").toBigIntegerOrNull() ?: BigInteger.ZERO,
                             remainingGiveAtoms = o.optString("rg", "0").toBigIntegerOrNull() ?: BigInteger.ZERO,
                             remainingAskAtoms = o.optString("ra", "0").toBigIntegerOrNull() ?: BigInteger.ZERO,
-                            nextNonce = o.optLong("nonce", 0L)
+                            nextNonce = o.optLong("nonce", 0L),
+                            isFrozen = o.optBoolean("frz", false)
                         )
                     )
                 }

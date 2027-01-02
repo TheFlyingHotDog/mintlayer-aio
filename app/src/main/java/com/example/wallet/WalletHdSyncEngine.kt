@@ -1,6 +1,8 @@
 package com.example.wallet
 
 import com.example.data.model.MintlayerNetwork
+import com.example.data.remote.AddressOrdersFetchStatus
+import com.example.data.remote.AddressOrdersPageResult
 import com.example.data.remote.AddressUtxoReconciliationReport
 import com.example.data.remote.MintlayerApiV2Client
 import com.example.data.remote.MintlayerLockType
@@ -324,15 +326,20 @@ data class WalletDexLockedOrder(
     val initiallyAskedAtoms: BigInteger = BigInteger.ZERO,
     val remainingGiveAtoms: BigInteger = lockedMlAtoms,
     val remainingAskAtoms: BigInteger = BigInteger.ZERO,
-    val nextNonce: Long = 0L
+    val nextNonce: Long = 0L,
+    val isFrozen: Boolean = false
 ) {
     val lockedMl: Double get() = MintlayerNetwork.atomsBigIntegerToDecimalMl(lockedMlAtoms)
     val fillPercent: Double
-        get() = if (initiallyGivenAtoms > BigInteger.ZERO) {
-            val filled = (initiallyGivenAtoms - remainingGiveAtoms).max(BigInteger.ZERO)
-            (BigDecimal(filled).divide(BigDecimal(initiallyGivenAtoms), 4, RoundingMode.HALF_UP).toDouble() * 100.0)
-                .coerceIn(0.0, 100.0)
-        } else 0.0
+        get() = when {
+            initiallyAskedAtoms > BigInteger.ZERO && remainingAskAtoms <= BigInteger.ZERO -> 100.0
+            initiallyGivenAtoms > BigInteger.ZERO -> {
+                val filled = (initiallyGivenAtoms - remainingGiveAtoms).max(BigInteger.ZERO)
+                (BigDecimal(filled).divide(BigDecimal(initiallyGivenAtoms), 4, RoundingMode.HALF_UP).toDouble() * 100.0)
+                    .coerceIn(0.0, 100.0)
+            }
+            else -> 0.0
+        }
 }
 
 data class WalletHtlcPosition(
@@ -441,6 +448,11 @@ interface WalletHdIndexerPort {
         fetchDelegations(address)?.let { ParsedApiListingResult(items = it, isTruncated = false) }
     suspend fun fetchDelegationDetail(delegationId: String): JSONObject? = null
     suspend fun fetchOpenOrders(offset: Int, items: Int): JSONArray?
+    suspend fun fetchAddressOrdersPage(
+        address: String,
+        items: Int = 50,
+        cursor: String? = null
+    ): AddressOrdersPageResult? = null
     suspend fun fetchOrderDetail(orderId: String): JSONObject? = null
     suspend fun resolveTokenDecimalsAndSymbol(tokenId: String): Triple<String, Int, String> // symbol, decimals, iconUrl
     suspend fun fetchNftMetadata(nftId: String): JSONObject?
@@ -471,6 +483,12 @@ class ApiV2WalletHdIndexerPort(
         apiClient.fetchDelegationDetailJson(delegationId)
     override suspend fun fetchOpenOrders(offset: Int, items: Int): JSONArray? =
         apiClient.fetchOpenOrdersJson(offset, items)
+    override suspend fun fetchAddressOrdersPage(
+        address: String,
+        items: Int,
+        cursor: String?
+    ): AddressOrdersPageResult =
+        apiClient.fetchAddressOrdersPage(address, items, cursor)
     override suspend fun fetchOrderDetail(orderId: String): JSONObject? =
         apiClient.fetchOrderDetailJson(orderId)
     override suspend fun resolveTokenDecimalsAndSymbol(tokenId: String): Triple<String, Int, String> {
@@ -1145,9 +1163,12 @@ class WalletHdSyncEngine(
             )
         }
 
-        // Refresh known DEX orders directly via /order/{id} using real token decimals.
-        // Never falsely mark orders as concluded when detail lookup fails or returns null.
+        // Refresh known DEX orders directly via /order/{id} using real token decimals,
+        // and discover newly created orders on addresses with new tx activity via Core v1.5.3
+        // `GET /api/v2/address/{address}/orders` (silently skipped on pre-v1.5.3 HTTP 404 / null).
         val refreshedDexOrders = ArrayList<WalletDexLockedOrder>()
+        val seenFastDexOrderIdsLower = HashSet<String>()
+        var orderDiscoveryFailures = 0
         if (previousSnapshot.dexLockedOrders.isNotEmpty()) {
             coroutineScope {
                 for (chunk in previousSnapshot.dexLockedOrders.chunked(6)) {
@@ -1157,14 +1178,43 @@ class WalletHdSyncEngine(
                     for ((ord, detailObj) in fetched) {
                         if (detailObj != null) {
                             val parsed = parseWalletDexLockedOrder(detailObj, fallbackOrder = ord)
-                            if (parsed != null) {
+                            if (parsed != null && seenFastDexOrderIdsLower.add(parsed.orderId.lowercase())) {
                                 refreshedDexOrders.add(parsed)
                             }
                         } else {
                             // Preserve known order safely when detail endpoint is unavailable/rate-limited
-                            refreshedDexOrders.add(ord)
+                            if (seenFastDexOrderIdsLower.add(ord.orderId.lowercase())) {
+                                refreshedDexOrders.add(ord)
+                            }
                         }
                     }
+                }
+            }
+        }
+        if (changedTxAddresses.isNotEmpty()) {
+            val fastOrderWalk = walkMultiAddressOrders(changedTxAddresses.toList())
+            when (fastOrderWalk.status) {
+                AddressOrdersFetchStatus.OK -> {
+                    for (obj in fastOrderWalk.orders) {
+                        val concludeDest = obj.optCleanString("conclude_destination")
+                            .ifBlank { obj.optCleanString("conclude_key") }
+                        if (concludeDest.isNotBlank() && concludeDest.lowercase() !in ownLowerSet) continue
+                        val parsedOrd = parseWalletDexLockedOrder(obj) ?: continue
+                        if (seenFastDexOrderIdsLower.add(parsedOrd.orderId.lowercase())) {
+                            refreshedDexOrders.add(parsedOrd)
+                        }
+                    }
+                    if (!fastOrderWalk.complete) {
+                        orderDiscoveryFailures++
+                    }
+                }
+                AddressOrdersFetchStatus.CATCHUP_OR_RETRY,
+                AddressOrdersFetchStatus.STALE_CURSOR -> {
+                    orderDiscoveryFailures++
+                }
+                AddressOrdersFetchStatus.NOT_SUPPORTED,
+                AddressOrdersFetchStatus.ERROR -> {
+                    // Pre-v1.5.3 API server (404/null): defer new-order discovery to full scan
                 }
             }
         }
@@ -1181,7 +1231,7 @@ class WalletHdSyncEngine(
 
         val fastTransientErrors = allAddrResults.count {
             it.second.status == UtxoReconciliationStatus.TRANSIENT_INDEXER_ERROR
-        } + delegationDetailFailures + delegationListingFailures
+        } + delegationDetailFailures + delegationListingFailures + orderDiscoveryFailures
         val fastCompleteVerified = fastTransientErrors == 0 && previousSnapshot.isCompleteGapVerified
         val preservePrevFastTokens = !fastCompleteVerified || fastHasTruncatedListing
 
@@ -1804,40 +1854,100 @@ class WalletHdSyncEngine(
         val delegations = delegationsById.values.toList()
         val stakedMlAtoms = delegations.fold(BigInteger.ZERO) { acc, d -> acc + d.balanceAtoms }
 
-        // Check open native DEX (mordr1) orders owned by any derived address for DEX-locked ML & MLS-01 tokens
+        // Check unconcluded native DEX (mordr1) orders owned by any derived address for DEX-locked ML & MLS-01 tokens.
+        // Core v1.5.3+ prefers exact per-address discovery (`GET /api/v2/address/{address}/orders` with
+        // tip-pinned cursors verified across all pages & addresses); pre-v1.5.3 servers (HTTP 404 or null)
+        // seamlessly fall back to global `/api/v2/order` pagination.
         val dexOrders = ArrayList<WalletDexLockedOrder>()
         val seenDexOrderIdsLower = HashSet<String>()
         var dexOrdersLockedMlAtoms = BigInteger.ZERO
         var allOrderPagesComplete = false
+        var orderDiscoveryCatchupFailed = false
         if (usedAddresses.isNotEmpty()) {
-            var orderPageOffset = 0
-            val orderPageSize = 100
-            for (page in 0 until 5) {
-                val openOrders = indexer.fetchOpenOrders(offset = orderPageOffset, items = orderPageSize) ?: break
-                for (i in 0 until openOrders.length()) {
-                    val obj = openOrders.optJSONObject(i) ?: continue
-                    val concludeDest = obj.optCleanString("conclude_destination")
-                        .ifBlank { obj.optCleanString("conclude_key") }
-                    if (concludeDest.lowercase() !in ownLowerSet) continue
-                    val parsedOrd = parseWalletDexLockedOrder(obj) ?: continue
-                    if (!seenDexOrderIdsLower.add(parsedOrd.orderId.lowercase())) continue
-                    dexOrdersLockedMlAtoms += parsedOrd.lockedMlAtoms
-                    if (!parsedOrd.giveTokenId.isNullOrBlank() && parsedOrd.remainingGiveAtoms > BigInteger.ZERO) {
-                        tokenLockedMap[parsedOrd.giveTokenId] =
-                            (tokenLockedMap[parsedOrd.giveTokenId] ?: BigInteger.ZERO) + parsedOrd.remainingGiveAtoms
-                    }
-                    val filledAskAtoms = (parsedOrd.initiallyAskedAtoms - parsedOrd.remainingAskAtoms).max(BigInteger.ZERO)
-                    if (!parsedOrd.askTokenId.isNullOrBlank() && filledAskAtoms > BigInteger.ZERO) {
-                        tokenLockedMap[parsedOrd.askTokenId] =
-                            (tokenLockedMap[parsedOrd.askTokenId] ?: BigInteger.ZERO) + filledAskAtoms
-                    }
-                    dexOrders.add(parsedOrd)
+            val targetOrderAddresses = LinkedHashSet<String>().apply {
+                usedAddresses.forEach { add(it.address) }
+                allDerived.firstOrNull { it.chainType == HdChainType.EXTERNAL && it.index == 0 }
+                    ?.let { add(it.address) }
+                previousSnapshot?.dexLockedOrders?.forEach { prevOrd ->
+                    val dest = prevOrd.concludeDestination.trim()
+                    if (dest.isNotBlank() && dest.lowercase() in ownLowerSet) add(dest)
                 }
-                if (openOrders.length() < orderPageSize) {
-                    allOrderPagesComplete = true
-                    break
+            }.toList()
+
+            val orderWalk = walkMultiAddressOrders(targetOrderAddresses)
+            var useLegacyGlobalOrderScan = false
+            when (orderWalk.status) {
+                AddressOrdersFetchStatus.OK -> {
+                    for (obj in orderWalk.orders) {
+                        val concludeDest = obj.optCleanString("conclude_destination")
+                            .ifBlank { obj.optCleanString("conclude_key") }
+                        if (concludeDest.isNotBlank() && concludeDest.lowercase() !in ownLowerSet) continue
+                        val parsedOrd = parseWalletDexLockedOrder(obj) ?: continue
+                        if (!seenDexOrderIdsLower.add(parsedOrd.orderId.lowercase())) continue
+                        dexOrdersLockedMlAtoms += parsedOrd.lockedMlAtoms
+                        if (!parsedOrd.giveTokenId.isNullOrBlank() && parsedOrd.remainingGiveAtoms > BigInteger.ZERO) {
+                            tokenLockedMap[parsedOrd.giveTokenId] =
+                                (tokenLockedMap[parsedOrd.giveTokenId] ?: BigInteger.ZERO) + parsedOrd.remainingGiveAtoms
+                        }
+                        val filledAskAtoms = (parsedOrd.initiallyAskedAtoms - parsedOrd.remainingAskAtoms).max(BigInteger.ZERO)
+                        if (!parsedOrd.askTokenId.isNullOrBlank() && filledAskAtoms > BigInteger.ZERO) {
+                            tokenLockedMap[parsedOrd.askTokenId] =
+                                (tokenLockedMap[parsedOrd.askTokenId] ?: BigInteger.ZERO) + filledAskAtoms
+                        }
+                        dexOrders.add(parsedOrd)
+                    }
+                    allOrderPagesComplete = orderWalk.complete
                 }
-                orderPageOffset += orderPageSize
+                AddressOrdersFetchStatus.NOT_SUPPORTED -> {
+                    useLegacyGlobalOrderScan = true
+                }
+                AddressOrdersFetchStatus.STALE_CURSOR -> {
+                    if (previousSnapshot == null) {
+                        // Cold restore hit 3 consecutive tip shifts: fall back to global /api/v2/order
+                        // so initial discovery still surfaces active orders instead of returning empty.
+                        useLegacyGlobalOrderScan = true
+                    } else {
+                        orderDiscoveryCatchupFailed = true
+                    }
+                }
+                AddressOrdersFetchStatus.CATCHUP_OR_RETRY -> {
+                    orderDiscoveryCatchupFailed = true
+                }
+                AddressOrdersFetchStatus.ERROR -> {
+                    orderDiscoveryCatchupFailed = true
+                }
+            }
+
+            if (useLegacyGlobalOrderScan) {
+                var orderPageOffset = 0
+                val orderPageSize = 100
+                for (page in 0 until 5) {
+                    val openOrders = indexer.fetchOpenOrders(offset = orderPageOffset, items = orderPageSize) ?: break
+                    for (i in 0 until openOrders.length()) {
+                        val obj = openOrders.optJSONObject(i) ?: continue
+                        val concludeDest = obj.optCleanString("conclude_destination")
+                            .ifBlank { obj.optCleanString("conclude_key") }
+                        if (concludeDest.lowercase() !in ownLowerSet) continue
+                        val parsedOrd = parseWalletDexLockedOrder(obj) ?: continue
+                        if (!seenDexOrderIdsLower.add(parsedOrd.orderId.lowercase())) continue
+                        dexOrdersLockedMlAtoms += parsedOrd.lockedMlAtoms
+                        if (!parsedOrd.giveTokenId.isNullOrBlank() && parsedOrd.remainingGiveAtoms > BigInteger.ZERO) {
+                            tokenLockedMap[parsedOrd.giveTokenId] =
+                                (tokenLockedMap[parsedOrd.giveTokenId] ?: BigInteger.ZERO) + parsedOrd.remainingGiveAtoms
+                        }
+                        val filledAskAtoms = (parsedOrd.initiallyAskedAtoms - parsedOrd.remainingAskAtoms).max(BigInteger.ZERO)
+                        if (!parsedOrd.askTokenId.isNullOrBlank() && filledAskAtoms > BigInteger.ZERO) {
+                            tokenLockedMap[parsedOrd.askTokenId] =
+                                (tokenLockedMap[parsedOrd.askTokenId] ?: BigInteger.ZERO) + filledAskAtoms
+                        }
+                        dexOrders.add(parsedOrd)
+                    }
+                    if (openOrders.length() < orderPageSize) {
+                        allOrderPagesComplete = true
+                        break
+                    }
+                    orderPageOffset += orderPageSize
+                }
             }
 
             // If DEX order pagination truncated (full final page or transient error), never assume
@@ -1879,7 +1989,7 @@ class WalletHdSyncEngine(
             }
         }
 
-        val isCompleteGap = isBranchScanComplete && !delegationFetchFailedForKnownOwner
+        val isCompleteGap = isBranchScanComplete && !delegationFetchFailedForKnownOwner && !orderDiscoveryCatchupFailed
         val preservePrevTokens = (!isCompleteGap || anyTruncatedApiListing) && previousSnapshot != null
 
         // Resolve MLS-01 token & NFT holdings metadata (preserving verified holdings on incomplete/truncated sync)
@@ -2565,11 +2675,124 @@ class WalletHdSyncEngine(
         }
     }
 
+    private data class MultiAddressOrdersWalk(
+        val status: AddressOrdersFetchStatus,
+        val orders: List<JSONObject>,
+        val complete: Boolean
+    )
+
+    /**
+     * Walks Core v1.5.3 `GET /api/v2/address/{address}/orders` across one or more derived
+     * addresses while verifying an identical `(block_id, block_height)` tip across every page
+     * and address, restarting cleanly on HTTP 409 `stale_cursor` or tip shift, and aborting
+     * early on HTTP 503 catch-up so upgrading indexers are never hammered across all addresses.
+     */
+    private suspend fun walkMultiAddressOrders(
+        addresses: List<String>,
+        maxPagesPerAddress: Int = 20,
+        maxTipRestarts: Int = 2
+    ): MultiAddressOrdersWalk {
+        if (addresses.isEmpty()) {
+            return MultiAddressOrdersWalk(
+                status = AddressOrdersFetchStatus.OK,
+                orders = emptyList(),
+                complete = true
+            )
+        }
+        val boundedPages = maxPagesPerAddress.coerceIn(1, 50)
+        val boundedRestarts = maxTipRestarts.coerceIn(0, 5)
+        for (restartAttempt in 0..boundedRestarts) {
+            var hasSharedTip = false
+            var sharedBlockId = ""
+            var sharedBlockHeight = 0L
+            val candidateOrders = ArrayList<JSONObject>()
+            var tipMovedOrStale = false
+            var endpointNotSupported = false
+            var hitCatchupOrRetry = false
+            var anyIncomplete = false
+
+            for (addr in addresses) {
+                var cursor: String? = null
+                val seenCursors = HashSet<String>()
+                var addrComplete = false
+                for (pageIdx in 0 until boundedPages) {
+                    val page = indexer.fetchAddressOrdersPage(address = addr, items = 50, cursor = cursor)
+                    if (page == null || page.status == AddressOrdersFetchStatus.NOT_SUPPORTED) {
+                        endpointNotSupported = true
+                        break
+                    }
+                    if (page.status == AddressOrdersFetchStatus.STALE_CURSOR) {
+                        tipMovedOrStale = true
+                        break
+                    }
+                    if (page.status == AddressOrdersFetchStatus.CATCHUP_OR_RETRY) {
+                        hitCatchupOrRetry = true
+                        anyIncomplete = true
+                        break
+                    }
+                    if (page.status != AddressOrdersFetchStatus.OK) {
+                        anyIncomplete = true
+                        break
+                    }
+                    if (!hasSharedTip) {
+                        hasSharedTip = true
+                        sharedBlockId = page.blockId
+                        sharedBlockHeight = page.blockHeight
+                    } else if (page.blockId != sharedBlockId || page.blockHeight != sharedBlockHeight) {
+                        tipMovedOrStale = true
+                        break
+                    }
+                    candidateOrders.addAll(page.orders)
+                    if (page.complete) {
+                        addrComplete = true
+                        break
+                    }
+                    val next = page.nextCursor
+                    if (next.isNullOrBlank() || !seenCursors.add(next)) {
+                        anyIncomplete = true
+                        break
+                    }
+                    cursor = next
+                }
+                if (endpointNotSupported || tipMovedOrStale || hitCatchupOrRetry) break
+                if (!addrComplete) anyIncomplete = true
+            }
+
+            if (endpointNotSupported) {
+                return MultiAddressOrdersWalk(
+                    status = AddressOrdersFetchStatus.NOT_SUPPORTED,
+                    orders = emptyList(),
+                    complete = false
+                )
+            }
+            if (tipMovedOrStale) {
+                continue
+            }
+            if (hitCatchupOrRetry) {
+                return MultiAddressOrdersWalk(
+                    status = AddressOrdersFetchStatus.CATCHUP_OR_RETRY,
+                    orders = emptyList(),
+                    complete = false
+                )
+            }
+            return MultiAddressOrdersWalk(
+                status = AddressOrdersFetchStatus.OK,
+                orders = candidateOrders,
+                complete = !anyIncomplete
+            )
+        }
+        return MultiAddressOrdersWalk(
+            status = AddressOrdersFetchStatus.STALE_CURSOR,
+            orders = emptyList(),
+            complete = false
+        )
+    }
+
     private suspend fun parseWalletDexLockedOrder(
         obj: JSONObject,
         fallbackOrder: WalletDexLockedOrder? = null
     ): WalletDexLockedOrder? {
-        if (obj.optBoolean("concluded", false) || obj.optBoolean("is_concluded", false)) {
+        if (MintlayerApiV2Client.isOrderConcluded(obj)) {
             return null
         }
         val orderId = obj.optCleanString("order_id").ifBlank { fallbackOrder?.orderId.orEmpty() }
@@ -2589,8 +2812,14 @@ class WalletHdSyncEngine(
         val isGivingMl = giveType.equals("Coin", ignoreCase = true) || (giveType.isBlank() && giveTid == null)
         val isAskingMl = askType.equals("Coin", ignoreCase = true) || (askType.isBlank() && askTid == null)
 
+        // Core v1.5.3 exposes explicit `give_decimals` / `ask_decimals` (null when unissued token precision is unknown).
+        val explicitGiveDec = MintlayerApiV2Client.parseExplicitOrderDecimalsOrNull(obj, "give_decimals")
+        val explicitAskDec = MintlayerApiV2Client.parseExplicitOrderDecimalsOrNull(obj, "ask_decimals")
+        val hasExplicitNullGiveDec = MintlayerApiV2Client.hasExplicitNullOrderDecimals(obj, "give_decimals")
+        val hasExplicitNullAskDec = MintlayerApiV2Client.hasExplicitNullOrderDecimals(obj, "ask_decimals")
+
         val (giveSymResolved, giveDecsResolved) = if (isGivingMl || giveTid == null) {
-            "ML" to 11
+            "ML" to (explicitGiveDec ?: 11)
         } else {
             val (s, d, _) = indexer.resolveTokenDecimalsAndSymbol(giveTid)
             val resolvedSym = s.ifBlank {
@@ -2598,11 +2827,15 @@ class WalletHdSyncEngine(
                     .ifBlank { fallbackOrder?.giveSymbol?.takeIf { it.isNotBlank() && it != "MLS-01" }.orEmpty() }
                     .ifBlank { "MLS-01" }
             }
-            val resolvedDec = if (s.isNotBlank() || d in 0..18) d.coerceIn(0, 18) else (fallbackOrder?.giveDecimals ?: 11).coerceIn(0, 18)
+            val resolvedDec = explicitGiveDec
+                ?: if (s.isNotBlank()) d.coerceIn(0, 18)
+                else if (hasExplicitNullGiveDec) 0
+                else if (d in 0..18) d.coerceIn(0, 18)
+                else (fallbackOrder?.giveDecimals ?: 11).coerceIn(0, 18)
             resolvedSym to resolvedDec
         }
         val (askSymResolved, askDecsResolved) = if (isAskingMl || askTid == null) {
-            "ML" to 11
+            "ML" to (explicitAskDec ?: 11)
         } else {
             val (s, d, _) = indexer.resolveTokenDecimalsAndSymbol(askTid)
             val resolvedSym = s.ifBlank {
@@ -2610,7 +2843,11 @@ class WalletHdSyncEngine(
                     .ifBlank { fallbackOrder?.askSymbol?.takeIf { it.isNotBlank() && it != "MLS-01" }.orEmpty() }
                     .ifBlank { "MLS-01" }
             }
-            val resolvedDec = if (s.isNotBlank() || d in 0..18) d.coerceIn(0, 18) else (fallbackOrder?.askDecimals ?: 11).coerceIn(0, 18)
+            val resolvedDec = explicitAskDec
+                ?: if (s.isNotBlank()) d.coerceIn(0, 18)
+                else if (hasExplicitNullAskDec) 0
+                else if (d in 0..18) d.coerceIn(0, 18)
+                else (fallbackOrder?.askDecimals ?: 11).coerceIn(0, 18)
             resolvedSym to resolvedDec
         }
 
@@ -2621,17 +2858,15 @@ class WalletHdSyncEngine(
         val initAskAtoms = parseAtomsFlexible(obj.optJSONObject("initially_asked"), obj.opt("initially_asked"), askDecsResolved)
             .let { if (it > BigInteger.ZERO) it else fallbackOrder?.initiallyAskedAtoms?.takeIf { prev -> prev > BigInteger.ZERO } ?: remAskAtoms }
         val filledAskAtoms = (initAskAtoms - remAskAtoms).max(BigInteger.ZERO)
-        val orderNonce = obj.optCleanString("next_nonce").toLongOrNull()
-            ?: obj.optLong("next_nonce", -1L).takeIf { it >= 0L }
-            ?: obj.optCleanString("nonce").toLongOrNull()
-            ?: obj.optLong("nonce", fallbackOrder?.nextNonce ?: 0L)
+        val nonceText = MintlayerApiV2Client.parseOrderNonceDisplayString(obj, fallbackOrder?.nextNonce ?: 0L)
+        val orderNonce = nonceText.toLongOrNull() ?: (fallbackOrder?.nextNonce ?: 0L)
+        val isFrozen = MintlayerApiV2Client.isOrderFrozen(obj)
 
-        // Only drop an order when explicitly concluded or when both remaining balances AND claimable filled ask are zero.
-        val explicitlyConcluded = obj.optBoolean("concluded", false) || obj.optBoolean("is_concluded", false)
-        if (explicitlyConcluded) {
-            return null
-        }
-        if (remGiveAtoms == BigInteger.ZERO && remAskAtoms == BigInteger.ZERO && filledAskAtoms == BigInteger.ZERO &&
+        // Core v1.5.3 exposes explicit `"concluded"` boolean: a fully filled order can still be unconcluded.
+        // Only apply the zero-balance drop heuristic when the server did not include an explicit `concluded` flag.
+        val hasExplicitConcludedFlag = MintlayerApiV2Client.hasExplicitOrderConcludedFlag(obj)
+        if (!hasExplicitConcludedFlag &&
+            remGiveAtoms == BigInteger.ZERO && remAskAtoms == BigInteger.ZERO && filledAskAtoms == BigInteger.ZERO &&
             (obj.has("give_balance") || obj.has("ask_balance"))
         ) {
             return null
@@ -2654,7 +2889,8 @@ class WalletHdSyncEngine(
             initiallyAskedAtoms = initAskAtoms,
             remainingGiveAtoms = remGiveAtoms,
             remainingAskAtoms = remAskAtoms,
-            nextNonce = orderNonce
+            nextNonce = orderNonce,
+            isFrozen = isFrozen
         )
     }
 

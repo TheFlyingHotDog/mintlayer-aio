@@ -10,7 +10,10 @@ import com.example.data.model.Bech32mValidationStatus
 import com.example.data.model.MintlayerBech32mCodec
 import com.example.data.model.MintlayerNetwork
 import com.example.data.model.Mls01TokenBalance
+import com.example.data.model.WalletLabelType
 import com.example.data.model.formatBech32mIdentifier
+import com.example.data.remote.AddressOrdersFetchStatus
+import com.example.data.remote.AddressOrdersPageResult
 import com.example.data.remote.AddressUtxoReconciliationReport
 import com.example.data.remote.MintlayerApiV2Client
 import com.example.data.remote.MintlayerApiV2Config
@@ -1239,16 +1242,17 @@ class CoreV150CompatibilityAuditTest {
         assertTrue(untilLabel.contains("2026-01-05T04:05:09Z"))
         assertTrue(untilLabel.contains("UTC"))
 
-        // PoolOps canonical Core v1.5.0–v1.5.2 audited ceiling / block 806,500 readiness + sync.is_initial_block_download
-        // ML-PoolOps enforces stable-only Core >=1.5.0 <=1.5.2 (rejects prereleases & unaudited >=1.5.3)
+        // PoolOps canonical Core v1.5.0–v1.5.3 audited ceiling / block 806,500 readiness + sync.is_initial_block_download
+        // ML-PoolOps enforces stable-only Core >=1.5.0 <=1.5.3 (rejects prereleases & unaudited >=1.5.4)
         assertEquals(true, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("1.5.0"))
         assertEquals(true, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("mintlayer-core v1.5.2 (RBB Lab Official)"))
-        assertEquals(false, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("1.5.3"))
+        assertEquals(true, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("mintlayer-core v1.5.3 (RBB Lab Official)"))
+        assertEquals(false, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("1.5.4"))
         assertEquals(
             PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UNSUPPORTED_NEWER,
-            PoolOpsCoreUpgradeReadiness.classifyCoreCompatibility("1.5.3")
+            PoolOpsCoreUpgradeReadiness.classifyCoreCompatibility("1.5.4")
         )
-        assertEquals(false, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("v1.5.2-rc1"))
+        assertEquals(false, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("v1.5.3-rc1"))
         assertEquals(false, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("1.6.0"))
         assertEquals(false, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("1.4.2"))
 
@@ -1267,12 +1271,12 @@ class CoreV150CompatibilityAuditTest {
               },
               "telemetry": {
                 "core_upgrade": {
-                  "target_version": "1.5.2",
-                  "recommended_version": "1.5.2",
+                  "target_version": "1.5.3",
+                  "recommended_version": "1.5.3",
                   "activation_block_height": 806500,
                   "is_core_v150_compatible": false,
                   "upgrade_required": true,
-                  "headline": "Upgrade node to Mintlayer Core v1.5.2 before block 806,500.",
+                  "headline": "Upgrade node to Mintlayer Core v1.5.3 before block 806,500.",
                   "detail": "Mainnet consensus rules activate at block #806,500."
                 }
               }
@@ -1283,8 +1287,8 @@ class CoreV150CompatibilityAuditTest {
         assertNotNull(parsedV14.upgradeReadiness)
         assertTrue(parsedV14.upgradeReadiness!!.upgradeRequired)
         assertFalse(parsedV14.upgradeReadiness!!.isNodeReady)
-        assertEquals("1.5.2", parsedV14.upgradeReadiness!!.targetVersion)
-        assertEquals("1.5.2", parsedV14.upgradeReadiness!!.recommendedVersion)
+        assertEquals("1.5.3", parsedV14.upgradeReadiness!!.targetVersion)
+        assertEquals("1.5.3", parsedV14.upgradeReadiness!!.recommendedVersion)
         assertEquals(806_500L, parsedV14.upgradeReadiness!!.consensusForkHeight)
         assertEquals(6_500L, parsedV14.upgradeReadiness!!.blocksRemaining)
 
@@ -1293,7 +1297,7 @@ class CoreV150CompatibilityAuditTest {
               "schema_version": 1,
               "node_id": "poolops-upgraded",
               "network": "mainnet",
-              "node_version": "1.5.2",
+              "node_version": "1.5.3",
               "status": "HEALTHY",
               "sync": {
                 "is_synced": true,
@@ -1308,8 +1312,28 @@ class CoreV150CompatibilityAuditTest {
         assertNotNull(parsedV15.upgradeReadiness)
         assertTrue(parsedV15.upgradeReadiness!!.isNodeReady)
         assertFalse(parsedV15.upgradeReadiness!!.upgradeRequired)
-        assertEquals("CORE v1.5.2 READY", parsedV15.upgradeReadiness!!.statusLabel)
+        assertEquals("CORE v1.5.3 READY", parsedV15.upgradeReadiness!!.statusLabel)
         assertEquals(0L, parsedV15.upgradeReadiness!!.blocksRemaining)
+
+        val v152HealthJson = """
+            {
+              "schema_version": 1,
+              "node_id": "poolops-152",
+              "network": "mainnet",
+              "node_version": "1.5.2",
+              "status": "HEALTHY",
+              "sync": {
+                "is_synced": true,
+                "is_initial_block_download": false,
+                "best_block_height": 806600,
+                "peer_count": 28
+              }
+            }
+        """.trimIndent()
+        val parsedV152 = PoolOpsCompanionClient.parseHealthJson(v152HealthJson, latencyMs = 15L)
+        assertNotNull(parsedV152.upgradeReadiness)
+        assertTrue(parsedV152.upgradeReadiness!!.isNodeReady)
+        assertEquals("CORE v1.5.2 COMPATIBLE (v1.5.3 AVAILABLE)", parsedV152.upgradeReadiness!!.statusLabel)
 
         val v151HealthJson = """
             {
@@ -1329,7 +1353,7 @@ class CoreV150CompatibilityAuditTest {
         val parsedV151 = PoolOpsCompanionClient.parseHealthJson(v151HealthJson, latencyMs = 15L)
         assertNotNull(parsedV151.upgradeReadiness)
         assertTrue(parsedV151.upgradeReadiness!!.isNodeReady)
-        assertEquals("CORE v1.5.1 COMPATIBLE (v1.5.2 AVAILABLE)", parsedV151.upgradeReadiness!!.statusLabel)
+        assertEquals("CORE v1.5.1 COMPATIBLE (v1.5.3 AVAILABLE)", parsedV151.upgradeReadiness!!.statusLabel)
     }
 
     @Test
@@ -1970,6 +1994,1226 @@ class CoreV150CompatibilityAuditTest {
         } finally {
             scope.cancel()
             db.close()
+        }
+    }
+
+    // =========================================================================
+    // 12. CORE v1.5.3 API v2 ORDER STATE & OWNER DISCOVERY (PR #2202)
+    // =========================================================================
+
+    @Test
+    fun coreV153_orderStateFieldsUnknownDecimalsNullAndAddressOrdersPagination_workFailClosed() = runTest {
+        // 1. Exact UNQUOTED Core v1.5.3 wire fixture (rows.json) + unknown null precision check
+        val rawRowsFixtureJson = """
+            {
+              "order_id": "mordr1gnmhk6vtg2jmyymmdxngymqswj8uctmt00kald8a053ttqyagnds2nafxr",
+              "conclude_destination": "mtc1q9p3lh7smrq9ztn2394fcqq0ackdcu57pqs8vwcy",
+              "ask_currency": {"type": "Coin"},
+              "ask_decimals": 11,
+              "initially_asked": {"atoms": "3", "decimal": "0.00000000003"},
+              "ask_balance": {"atoms": "0", "decimal": "0"},
+              "give_currency": {"type": "Token", "token_id": "mmltk1fx4e36ejqtytc3zgp7pfnf5pf3urh28c40xpchplrq9mn0mg3x8shr8fp6"},
+              "give_decimals": 18,
+              "initially_given": {"atoms": "5", "decimal": "0.000000000000000005"},
+              "give_balance": {"atoms": "2", "decimal": "0.000000000000000002"},
+              "frozen": false,
+              "concluded": false,
+              "nonce": 18446744073709551615
+            }
+        """.trimIndent()
+        val rowsFixture = MintlayerApiV2Client.parseOrderJsonObject(rawRowsFixtureJson)!!
+        assertEquals(11, MintlayerApiV2Client.parseExplicitOrderDecimalsOrNull(rowsFixture, "ask_decimals"))
+        assertEquals(18, MintlayerApiV2Client.parseExplicitOrderDecimalsOrNull(rowsFixture, "give_decimals"))
+        assertFalse(MintlayerApiV2Client.isOrderFrozen(rowsFixture))
+        assertFalse(MintlayerApiV2Client.isOrderConcluded(rowsFixture))
+        assertTrue(MintlayerApiV2Client.hasExplicitOrderConcludedFlag(rowsFixture))
+        assertEquals(
+            "Unquoted u64::MAX nonce in Core v1.5.3 rows.json must parse losslessly (never Double-rounded to 18446744073709552000)",
+            "18446744073709551615",
+            MintlayerApiV2Client.parseOrderNonceDisplayString(rowsFixture)
+        )
+        // Verify boundary integers (Long.MAX_VALUE stays numeric, Long.MAX_VALUE + 1 preserved losslessly, string content untouched)
+        val boundaryObj = MintlayerApiV2Client.parseOrderJsonObject(
+            """{"note":"\"nonce\": 18446744073709551615","next_nonce":9223372036854775808,"nonce":9223372036854775807}"""
+        )!!
+        assertEquals(""""nonce": 18446744073709551615""", boundaryObj.getString("note"))
+        assertEquals("9223372036854775808", MintlayerApiV2Client.parseOrderNonceDisplayString(boundaryObj))
+        assertEquals(9223372036854775807L, boundaryObj.getLong("nonce"))
+
+        val unknownPrecisionOrder = JSONObject(
+            """
+            {
+              "order_id": "mordr1gnmhk6vtg2jmyymmdxngymqswj8uctmt00kald8a053ttqyagnds2nafxr",
+              "ask_decimals": null,
+              "give_decimals": 0,
+              "frozen": true,
+              "concluded": false
+            }
+            """.trimIndent()
+        )
+        assertNull(
+            "Core v1.5.3 unknown token precision (JSON null) must remain null, never coerced to 0",
+            MintlayerApiV2Client.parseExplicitOrderDecimalsOrNull(unknownPrecisionOrder, "ask_decimals")
+        )
+        assertEquals(
+            "Known zero-decimal token must remain 0",
+            0,
+            MintlayerApiV2Client.parseExplicitOrderDecimalsOrNull(unknownPrecisionOrder, "give_decimals")
+        )
+        assertTrue(MintlayerApiV2Client.isOrderFrozen(unknownPrecisionOrder))
+        assertFalse(MintlayerApiV2Client.isOrderConcluded(unknownPrecisionOrder))
+
+        // 2. GET /api/v2/address/{address}/orders multi-page walk, 409 stale_cursor restart, 503 catchup & 404 fallback
+        val ownerAddr = testBech32m("mtc", 21, 121)
+        val order1 = testBech32m("mordr", 32, 122)
+        val order2 = testBech32m("mordr", 32, 123)
+        val token1 = testBech32m("mmltk", 32, 124)
+        val pageCalls = AtomicInteger(0)
+
+        val apiClient = buildTestApiClient(maxRetries = 0) { req ->
+            val path = req.url.encodedPath
+            val cursor = req.url.queryParameter("cursor")
+            when {
+                path.endsWith("/address/$ownerAddr/orders") -> {
+                    val callIdx = pageCalls.incrementAndGet()
+                    when {
+                        // First walk: page 1 succeeds at height 820000, page 2 hits 409 stale_cursor!
+                        callIdx == 1 && cursor == null -> 200 to """
+                            {
+                              "block_id": "${"a".repeat(64)}",
+                              "block_height": 820000,
+                              "orders": [{"order_id": "$order1", "conclude_destination": "$ownerAddr", "frozen": false, "concluded": false}],
+                              "complete": false,
+                              "next_cursor": "cur-page-2"
+                            }
+                        """.trimIndent()
+                        callIdx == 2 && cursor == "cur-page-2" -> 409 to """{"error":"stale_cursor"}"""
+                        // Restarted walk at height 820001: page 1 + page 2 complete cleanly
+                        callIdx == 3 && cursor == null -> 200 to """
+                            {
+                              "block_id": "${"b".repeat(64)}",
+                              "block_height": 820001,
+                              "orders": [{"order_id": "$order1", "conclude_destination": "$ownerAddr", "frozen": false, "concluded": false}],
+                              "complete": false,
+                              "next_cursor": "cur-page-2-new"
+                            }
+                        """.trimIndent()
+                        callIdx == 4 && cursor == "cur-page-2-new" -> 200 to """
+                            {
+                              "block_id": "${"b".repeat(64)}",
+                              "block_height": 820001,
+                              "orders": [{"order_id": "$order2", "conclude_destination": "$ownerAddr", "frozen": true, "concluded": false}],
+                              "complete": true,
+                              "next_cursor": null
+                            }
+                        """.trimIndent()
+                        else -> 500 to "unexpected call $callIdx cursor=$cursor"
+                    }
+                }
+                path.endsWith("/order/$order1") -> 200 to """
+                    {
+                      "order_id": "$order1",
+                      "conclude_destination": "$ownerAddr",
+                      "ask_currency": {"type": "Coin"},
+                      "ask_decimals": 11,
+                      "give_currency": {"type": "Token", "token_id": "$token1"},
+                      "give_decimals": null,
+                      "initially_asked": {"atoms": "500000000000", "decimal": "5"},
+                      "ask_balance": {"atoms": "500000000000", "decimal": "5"},
+                      "initially_given": {"atoms": "1000", "decimal": "1000"},
+                      "give_balance": {"atoms": "1000", "decimal": "1000"},
+                      "frozen": true,
+                      "concluded": false,
+                      "nonce": 18446744073709551615
+                    }
+                """.trimIndent()
+                path.endsWith("/order/mordr1gnmhk6vtg2jmyymmdxngymqswj8uctmt00kald8a053ttqyagnds2nafxr") ->
+                    200 to rawRowsFixtureJson
+                path.endsWith("/order/$order2") -> 200 to """
+                    {
+                      "order_id": "$order2",
+                      "conclude_destination": "$ownerAddr",
+                      "ask_currency": {"type": "Coin"},
+                      "ask_decimals": 11,
+                      "give_currency": {"type": "Token", "token_id": "$token1"},
+                      "give_decimals": 6,
+                      "initially_asked": {"atoms": "500000000000", "decimal": "5"},
+                      "ask_balance": {"atoms": "0", "decimal": "0"},
+                      "initially_given": {"atoms": "1000000", "decimal": "1"},
+                      "give_balance": {"atoms": "0", "decimal": "0"},
+                      "frozen": false,
+                      "concluded": true,
+                      "nonce": 2
+                    }
+                """.trimIndent()
+                else -> 404 to "not found"
+            }
+        }
+
+        val walk = apiClient.fetchAllUnconcludedOrdersForAddress(ownerAddr, itemsPerPage = 1)
+        assertEquals(AddressOrdersFetchStatus.OK, walk.status)
+        assertTrue("Restarted walk after 409 stale_cursor must complete cleanly", walk.complete)
+        assertEquals(820001L, walk.blockHeight)
+        assertEquals("b".repeat(64), walk.blockId)
+        assertEquals(2, walk.orders.size)
+        assertEquals(order1, walk.orders[0].optString("order_id"))
+        assertEquals(order2, walk.orders[1].optString("order_id"))
+        assertEquals(4, pageCalls.get())
+
+        // 3. MobileBlockExplorerEngine parses frozen, concluded, null decimals, filled-unconcluded residual & unquoted u64::MAX nonce cleanly
+        val explorer = MobileBlockExplorerEngine(apiClient)
+        val explorerRes = explorer.lookupUniversalEntity(order1).getOrThrow() as ExplorerEntityResult.DexOrder
+        assertTrue(explorerRes.isFrozen)
+        assertFalse(explorerRes.isConcluded)
+        assertFalse(explorerRes.isFilledUnconcluded)
+        assertEquals(11, explorerRes.askDecimals)
+        assertNull(explorerRes.giveDecimals)
+        assertEquals("18446744073709551615", explorerRes.nonceDisplay)
+
+        val rowsExplorerRes = explorer.lookupUniversalEntity(
+            "mordr1gnmhk6vtg2jmyymmdxngymqswj8uctmt00kald8a053ttqyagnds2nafxr"
+        ).getOrThrow() as ExplorerEntityResult.DexOrder
+        assertFalse(rowsExplorerRes.isFrozen)
+        assertFalse(rowsExplorerRes.isConcluded)
+        assertTrue(
+            "Official rows.json (ask_balance=0, give_balance=2, concluded=false) must be classified as filled-unconcluded",
+            rowsExplorerRes.isFilledUnconcluded
+        )
+        assertEquals(100.0, rowsExplorerRes.fillPercent, 1e-6)
+        assertEquals("18446744073709551615", rowsExplorerRes.nonceDisplay)
+
+        // 4. MintlayerDexTransactionBuilder rejects FillOrder on Core v1.5.3 `"frozen": true` AND `"concluded": true`,
+        //    and rejects ConcludeOrder on `"concluded": true` while allowing `"frozen": true, "concluded": false`
+        val fundingUtxo = SpendableUtxoInputSpec(
+            sourceIdHex = "a".repeat(64),
+            outputIndex = 0,
+            ownerAddress = ownerAddr,
+            chainType = HdChainType.EXTERNAL,
+            keyIndex = 0,
+            coinAtoms = BigInteger("1000000000000")
+        )
+        val walletSnap = NonCustodialWalletSnapshot(
+            primaryReceiveAddress = ownerAddr,
+            nextUnusedReceiveAddress = ownerAddr,
+            nextUnusedReceiveIndex = 1,
+            nextUnusedChangeAddress = ownerAddr,
+            nextUnusedChangeIndex = 0,
+            chainTipHeight = 820_000L,
+            spendableMlAtoms = BigInteger("1000000000000"),
+            stakedMlAtoms = BigInteger.ZERO,
+            unbondingLockedMlAtoms = BigInteger.ZERO,
+            dexLockedMlAtoms = BigInteger.ZERO,
+            derivedAddresses = listOf(
+                DerivedHdAddressState(
+                    address = ownerAddr,
+                    chainType = HdChainType.EXTERNAL,
+                    index = 0,
+                    liquidAtoms = BigInteger("1000000000000"),
+                    lockedAtoms = BigInteger.ZERO,
+                    txHistoryIds = listOf("a".repeat(64))
+                )
+            ),
+            spendableUtxos = listOf(fundingUtxo),
+            delegations = emptyList(),
+            dexLockedOrders = emptyList(),
+            tokenHoldings = emptyList(),
+            mergedTransactionIds = emptyList()
+        )
+        val dexBuilder = MintlayerDexTransactionBuilder(
+            cryptoEngine = fakeCryptoEngine(),
+            apiClient = apiClient
+        )
+        val frozenOrderUi = AtomicSwapOrder(
+            id = "api_order_$order1",
+            orderIdBech32 = order1,
+            direction = "TOK -> ML",
+            mlAmount = 5.0,
+            htlcState = "FROZEN",
+            makerWallet = ownerAddr,
+            makerLabel = WalletLabelType.RETAIL,
+            btcHtlcScriptAddress = token1,
+            timelockBlocksRemaining = 0,
+            guardrailLine = "test",
+            giveAssetSymbol = "TOK",
+            giveTokenId = token1,
+            giveAmount = 1000.0,
+            askAssetSymbol = "ML",
+            askAmount = 5.0
+        )
+        val fillFrozen = dexBuilder.prepareFillOrder(
+            snapshot = walletSnap,
+            order = frozenOrderUi,
+            fillAmountInAskAtoms = BigInteger("100000000000"),
+            feeRateOverrideAtomsPerKb = BigInteger("1000000000")
+        )
+        assertTrue("FillOrder must fail closed on Core v1.5.3 frozen=true", fillFrozen.isFailure)
+        assertTrue(
+            "Expected frozen error, got: ${fillFrozen.exceptionOrNull()?.message}",
+            fillFrozen.exceptionOrNull()?.message?.contains("frozen", ignoreCase = true) == true
+        )
+
+        val fillConcluded = dexBuilder.prepareFillOrder(
+            snapshot = walletSnap,
+            order = frozenOrderUi.copy(id = "api_order_$order2", orderIdBech32 = order2),
+            fillAmountInAskAtoms = BigInteger("100000000000"),
+            feeRateOverrideAtomsPerKb = BigInteger("1000000000")
+        )
+        assertTrue("FillOrder must fail closed on Core v1.5.3 concluded=true", fillConcluded.isFailure)
+        assertTrue(
+            "Expected concluded error, got: ${fillConcluded.exceptionOrNull()?.message}",
+            fillConcluded.exceptionOrNull()?.message?.contains("concluded", ignoreCase = true) == true
+        )
+
+        val concludeAlreadyConcluded = dexBuilder.prepareConcludeOrder(
+            snapshot = walletSnap,
+            ownOrder = WalletDexLockedOrder(
+                orderId = order2,
+                concludeDestination = ownerAddr,
+                lockedMlAtoms = BigInteger("500000000000"),
+                giveSymbol = "TOK",
+                askSymbol = "ML",
+                giveTokenId = token1,
+                giveDecimals = 6,
+                initiallyGivenAtoms = BigInteger("1000000"),
+                initiallyAskedAtoms = BigInteger("500000000000"),
+                remainingGiveAtoms = BigInteger.ZERO,
+                remainingAskAtoms = BigInteger.ZERO
+            ),
+            feeRateOverrideAtomsPerKb = BigInteger("1000000000")
+        )
+        assertTrue("ConcludeOrder must fail closed on Core v1.5.3 concluded=true", concludeAlreadyConcluded.isFailure)
+        assertTrue(
+            "Expected concluded error, got: ${concludeAlreadyConcluded.exceptionOrNull()?.message}",
+            concludeAlreadyConcluded.exceptionOrNull()?.message?.contains("concluded", ignoreCase = true) == true
+        )
+
+        val concludeFrozenOpen = dexBuilder.prepareConcludeOrder(
+            snapshot = walletSnap,
+            ownOrder = WalletDexLockedOrder(
+                orderId = order1,
+                concludeDestination = ownerAddr,
+                lockedMlAtoms = BigInteger.ZERO,
+                giveSymbol = "TOK",
+                askSymbol = "ML",
+                giveTokenId = token1,
+                giveDecimals = 0,
+                initiallyGivenAtoms = BigInteger("1000"),
+                initiallyAskedAtoms = BigInteger("500000000000"),
+                remainingGiveAtoms = BigInteger("1000"),
+                remainingAskAtoms = BigInteger("500000000000"),
+                isFrozen = true
+            ),
+            feeRateOverrideAtomsPerKb = BigInteger("1000000000")
+        )
+        assertTrue(
+            "ConcludeOrder MUST remain allowed for frozen=true, concluded=false owner orders: ${concludeFrozenOpen.exceptionOrNull()?.message}",
+            concludeFrozenOpen.isSuccess
+        )
+
+        // 5. MintlayerRepository accurately classifies Core v1.5.3 concluded=true, frozen=true, and filled-unconcluded rows
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val repo = MintlayerRepository(
+                trackedWalletDao = db.trackedWalletDao(),
+                scope = scope,
+                autoStartSimulation = false
+            )
+            val order3 = testBech32m("mordr", 32, 125)
+            val order4Unissued = testBech32m("mordr", 32, 126)
+            val unissuedTokenId = testBech32m("mmltk", 32, 127)
+            repo.ingestNativeDexOrdersJsonForTest(
+                """
+                [
+                  {
+                    "order_id": "$order1",
+                    "conclude_destination": "$ownerAddr",
+                    "ask_currency": {"type": "Coin"},
+                    "ask_decimals": 11,
+                    "give_currency": {"type": "Coin"},
+                    "give_decimals": 11,
+                    "initially_asked": {"atoms": "500000000000", "decimal": "5"},
+                    "ask_balance": {"atoms": "500000000000", "decimal": "5"},
+                    "initially_given": {"atoms": "500000000000", "decimal": "5"},
+                    "give_balance": {"atoms": "500000000000", "decimal": "5"},
+                    "frozen": true,
+                    "concluded": false,
+                    "nonce": 1
+                  },
+                  {
+                    "order_id": "$order2",
+                    "conclude_destination": "$ownerAddr",
+                    "ask_currency": {"type": "Coin"},
+                    "ask_decimals": 11,
+                    "give_currency": {"type": "Coin"},
+                    "give_decimals": 11,
+                    "initially_asked": {"atoms": "500000000000", "decimal": "5"},
+                    "ask_balance": {"atoms": "500000000000", "decimal": "5"},
+                    "initially_given": {"atoms": "500000000000", "decimal": "5"},
+                    "give_balance": {"atoms": "500000000000", "decimal": "5"},
+                    "frozen": false,
+                    "concluded": true,
+                    "nonce": 2
+                  },
+                  {
+                    "order_id": "$order3",
+                    "conclude_destination": "$ownerAddr",
+                    "ask_currency": {"type": "Coin"},
+                    "ask_decimals": 11,
+                    "give_currency": {"type": "Coin"},
+                    "give_decimals": 11,
+                    "initially_asked": {"atoms": "500000000000", "decimal": "5"},
+                    "ask_balance": {"atoms": "0", "decimal": "0"},
+                    "initially_given": {"atoms": "500000000000", "decimal": "5"},
+                    "give_balance": {"atoms": "0", "decimal": "0"},
+                    "frozen": false,
+                    "concluded": false,
+                    "nonce": 3
+                  },
+                  $rawRowsFixtureJson,
+                  {
+                    "order_id": "$order4Unissued",
+                    "conclude_destination": "$ownerAddr",
+                    "ask_currency": {"type": "Coin"},
+                    "ask_decimals": 11,
+                    "give_currency": {"type": "Token", "token_id": "$unissuedTokenId"},
+                    "give_decimals": null,
+                    "initially_asked": {"atoms": "500000000000", "decimal": "5"},
+                    "ask_balance": {"atoms": "500000000000", "decimal": "5"},
+                    "initially_given": {"atoms": "1000", "decimal": "1000"},
+                    "give_balance": {"atoms": "1000", "decimal": "1000"},
+                    "frozen": false,
+                    "concluded": false,
+                    "nonce": 4
+                  }
+                ]
+                """.trimIndent()
+            )
+            val liveOrders = repo.liveAtomicSwapOrders.value.associateBy { it.orderIdBech32 }
+            assertEquals("FROZEN", liveOrders[order1]?.htlcState)
+            assertEquals("CONCLUDED / CANCELLED", liveOrders[order2]?.htlcState)
+            assertEquals(0.0, liveOrders[order2]?.lockedMlAmount ?: -1.0, 1e-9)
+            assertEquals("FILLED (UNCONCLUDED)", liveOrders[order3]?.htlcState)
+            val rowsParsed = liveOrders["mordr1gnmhk6vtg2jmyymmdxngymqswj8uctmt00kald8a053ttqyagnds2nafxr"]!!
+            assertEquals(
+                "Official rows.json (ask_balance=0 with residual give_balance=2) must be FILLED (UNCONCLUDED), never PARTIAL FILL",
+                "FILLED (UNCONCLUDED)",
+                rowsParsed.htlcState
+            )
+            assertEquals(100.0, rowsParsed.fillProgressPercent, 1e-6)
+            val unissuedParsed = liveOrders[order4Unissued]!!
+            assertEquals(
+                "Unissued token with explicit give_decimals=null must keep zero-scale display (1000), never divide by 10^11",
+                1000.0,
+                unissuedParsed.giveAmount,
+                1e-6
+            )
+            assertEquals(4, repo.marketOverview.value.activeDexOrders)
+        } finally {
+            scope.cancel()
+            db.close()
+        }
+    }
+
+    @Test
+    fun coreV153_walletHdSyncEngine_usesAddressOrdersWithTipRestartCatchupAndLegacy404Fallback() = runTest {
+        val crypto = fakeCryptoEngine()
+        val xpub = crypto.deriveMainnetAccount(testMnemonic, null).accountPubKeyBlob
+        val addr0 = crypto.deriveReceivingAddress(xpub, 0)
+        val addr1 = crypto.deriveReceivingAddress(xpub, 1)
+        val orderA = testBech32m("mordr", 32, 131)
+        val orderB = testBech32m("mordr", 32, 132)
+        val tokenA = testBech32m("mmltk", 32, 133)
+
+        fun usedReport(addr: String): AddressUtxoReconciliationReport = AddressUtxoReconciliationReport(
+            address = addr,
+            status = UtxoReconciliationStatus.EXACT_UTXO_AND_SUMMARY_MATCH,
+            httpStatus = 200,
+            chainTipHeight = 825_000L,
+            liquidAtoms = BigInteger("200000000000"),
+            summaryLiquidAtoms = BigInteger("200000000000"),
+            transactionHistoryIds = listOf("1".repeat(64)),
+            hasEmbeddedSpendableUtxos = true
+        )
+
+        fun emptyReport(addr: String): AddressUtxoReconciliationReport = AddressUtxoReconciliationReport(
+            address = addr,
+            status = UtxoReconciliationStatus.EXACT_UTXO_AND_SUMMARY_MATCH,
+            httpStatus = 200,
+            chainTipHeight = 825_000L,
+            liquidAtoms = BigInteger.ZERO,
+            summaryLiquidAtoms = BigInteger.ZERO,
+            transactionHistoryIds = emptyList(),
+            hasEmbeddedSpendableUtxos = true
+        )
+
+        val orderAJson = JSONObject(
+            """
+            {
+              "order_id": "$orderA",
+              "conclude_destination": "$addr0",
+              "ask_currency": {"type": "Token", "token_id": "$tokenA"},
+              "ask_decimals": 6,
+              "give_currency": {"type": "Coin"},
+              "give_decimals": 11,
+              "initially_asked": {"atoms": "1000000", "decimal": "1"},
+              "ask_balance": {"atoms": "1000000", "decimal": "1"},
+              "initially_given": {"atoms": "500000000000", "decimal": "5"},
+              "give_balance": {"atoms": "500000000000", "decimal": "5"},
+              "frozen": true,
+              "concluded": false,
+              "nonce": 1
+            }
+            """.trimIndent()
+        )
+        val orderBJson = JSONObject(
+            """
+            {
+              "order_id": "$orderB",
+              "conclude_destination": "$addr1",
+              "ask_currency": {"type": "Coin"},
+              "ask_decimals": 11,
+              "give_currency": {"type": "Coin"},
+              "give_decimals": 11,
+              "initially_asked": {"atoms": "100000000000", "decimal": "1"},
+              "ask_balance": {"atoms": "0", "decimal": "0"},
+              "initially_given": {"atoms": "100000000000", "decimal": "1"},
+              "give_balance": {"atoms": "0", "decimal": "0"},
+              "frozen": false,
+              "concluded": false,
+              "nonce": 2
+            }
+            """.trimIndent()
+        )
+
+        // Scenario A: Multi-address walk hits tip shift on addr1 on attempt 1 -> restarts cleanly on new tip,
+        // discovers both orders (including frozen orderA & fully-filled unconcluded orderB) with 0 global /order calls!
+        val globalCallsA = AtomicInteger(0)
+        val addr1CallsA = AtomicInteger(0)
+        val portA = object : WalletHdIndexerPort {
+            override suspend fun fetchChainTipHeight(): Long = 825_000L
+            override suspend fun reconcileAddress(address: String): AddressUtxoReconciliationReport =
+                if (address == addr0 || address == addr1) usedReport(address) else emptyReport(address)
+            override suspend fun fetchSpendableUtxos(address: String): List<MintlayerParsedUtxo> = emptyList()
+            override suspend fun fetchDelegations(address: String): JSONArray = JSONArray()
+            override suspend fun fetchOpenOrders(offset: Int, items: Int): JSONArray {
+                globalCallsA.incrementAndGet()
+                return JSONArray()
+            }
+            override suspend fun fetchAddressOrdersPage(
+                address: String,
+                items: Int,
+                cursor: String?
+            ): AddressOrdersPageResult {
+                return when (address) {
+                    addr0 -> AddressOrdersPageResult(
+                        status = AddressOrdersFetchStatus.OK,
+                        blockId = if (addr1CallsA.get() == 0) "a".repeat(64) else "b".repeat(64),
+                        blockHeight = if (addr1CallsA.get() == 0) 825_000L else 825_001L,
+                        orders = listOf(orderAJson),
+                        complete = true
+                    )
+                    addr1 -> {
+                        val call = addr1CallsA.incrementAndGet()
+                        AddressOrdersPageResult(
+                            status = AddressOrdersFetchStatus.OK,
+                            blockId = "b".repeat(64),
+                            blockHeight = 825_001L,
+                            orders = listOf(orderBJson),
+                            complete = true
+                        )
+                    }
+                    else -> AddressOrdersPageResult(
+                        status = AddressOrdersFetchStatus.OK,
+                        blockId = "b".repeat(64),
+                        blockHeight = 825_001L,
+                        orders = emptyList(),
+                        complete = true
+                    )
+                }
+            }
+            override suspend fun resolveTokenDecimalsAndSymbol(tokenId: String): Triple<String, Int, String> =
+                Triple("TOK", 6, "")
+            override suspend fun fetchNftMetadata(nftId: String): JSONObject? = null
+        }
+
+        val syncEngineA = WalletHdSyncEngine(cryptoEngine = crypto, indexer = portA, gapLimit = 2, maxIndicesPerBranch = 4)
+        val snapA = syncEngineA.syncAccount(xpub)
+        assertEquals("Core v1.5.3 /address/{addr}/orders must not call legacy global /order", 0, globalCallsA.get())
+        assertEquals(2, snapA.dexLockedOrders.size)
+        val foundA = snapA.dexLockedOrders.first { it.orderId == orderA }
+        val foundB = snapA.dexLockedOrders.first { it.orderId == orderB }
+        assertTrue("Frozen order must preserve isFrozen=true", foundA.isFrozen)
+        assertEquals(BigInteger("500000000000"), foundA.lockedMlAtoms)
+        assertEquals(BigInteger("100000000000"), foundB.lockedMlAtoms)
+
+        // Scenario B: HTTP 503 catch-up on /address/{addr}/orders aborts early across addresses,
+        // marks isCompleteGapVerified = false, and preserves previously known orders via /order/{id}
+        val catchupCalls503 = AtomicInteger(0)
+        val port503 = object : WalletHdIndexerPort by portA {
+            override suspend fun fetchAddressOrdersPage(
+                address: String,
+                items: Int,
+                cursor: String?
+            ): AddressOrdersPageResult {
+                catchupCalls503.incrementAndGet()
+                return AddressOrdersPageResult(
+                    status = AddressOrdersFetchStatus.CATCHUP_OR_RETRY,
+                    httpStatus = 503
+                )
+            }
+            override suspend fun fetchOrderDetail(orderId: String): JSONObject? =
+                if (orderId == orderA) orderAJson else null
+        }
+        val snap503 = WalletHdSyncEngine(cryptoEngine = crypto, indexer = port503, gapLimit = 2, maxIndicesPerBranch = 4)
+            .syncAccount(xpub, previousSnapshot = snapA)
+        assertTrue(
+            "HTTP 503 catch-up on /address/{addr}/orders must never falsely drop known orders",
+            snap503.dexLockedOrders.any { it.orderId == orderA }
+        )
+        assertEquals(
+            "HTTP 503 catch-up must abort early on first address instead of hammering every address",
+            1,
+            catchupCalls503.get()
+        )
+        assertFalse(
+            "HTTP 503 catch-up on /address/{addr}/orders must mark isCompleteGapVerified = false",
+            snap503.isCompleteGapVerified
+        )
+
+        // Scenario C: HTTP 404 (pre-v1.5.3 API server) falls back seamlessly to global /api/v2/order
+        val globalCalls404 = AtomicInteger(0)
+        val port404 = object : WalletHdIndexerPort by portA {
+            override suspend fun fetchAddressOrdersPage(
+                address: String,
+                items: Int,
+                cursor: String?
+            ): AddressOrdersPageResult = AddressOrdersPageResult(
+                status = AddressOrdersFetchStatus.NOT_SUPPORTED,
+                httpStatus = 404
+            )
+            override suspend fun fetchOpenOrders(offset: Int, items: Int): JSONArray {
+                globalCalls404.incrementAndGet()
+                return if (offset == 0) JSONArray().put(orderAJson) else JSONArray()
+            }
+        }
+        val snap404 = WalletHdSyncEngine(cryptoEngine = crypto, indexer = port404, gapLimit = 2, maxIndicesPerBranch = 4)
+            .syncAccount(xpub)
+        assertTrue("HTTP 404 must fall back to legacy global /order scan", globalCalls404.get() >= 1)
+        assertEquals(1, snap404.dexLockedOrders.size)
+        assertEquals(orderA, snap404.dexLockedOrders.first().orderId)
+
+        // Scenario D: Persistent 409 stale_cursor on brand-new cold restore falls back to legacy /api/v2/order
+        val globalCalls409 = AtomicInteger(0)
+        val port409Cold = object : WalletHdIndexerPort by portA {
+            override suspend fun fetchAddressOrdersPage(
+                address: String,
+                items: Int,
+                cursor: String?
+            ): AddressOrdersPageResult = AddressOrdersPageResult(
+                status = AddressOrdersFetchStatus.STALE_CURSOR,
+                httpStatus = 409
+            )
+            override suspend fun fetchOpenOrders(offset: Int, items: Int): JSONArray {
+                globalCalls409.incrementAndGet()
+                return if (offset == 0) JSONArray().put(orderAJson) else JSONArray()
+            }
+        }
+        val snap409Cold = WalletHdSyncEngine(cryptoEngine = crypto, indexer = port409Cold, gapLimit = 2, maxIndicesPerBranch = 4)
+            .syncAccount(xpub, previousSnapshot = null)
+        assertTrue("Exhausted 409 stale_cursor on cold restore must fall back to global /order", globalCalls409.get() >= 1)
+        assertEquals(1, snap409Cold.dexLockedOrders.size)
+        assertEquals(orderA, snap409Cold.dexLockedOrders.first().orderId)
+
+        // Scenario E: Fast-path refresh discovers a newly created order on a changedTxAddress via /address/{addr}/orders
+        val orderNew = testBech32m("mordr", 32, 134)
+        val orderNewJson = JSONObject(
+            """
+            {
+              "order_id": "$orderNew",
+              "conclude_destination": "$addr0",
+              "ask_currency": {"type": "Coin"},
+              "ask_decimals": 11,
+              "give_currency": {"type": "Coin"},
+              "give_decimals": 11,
+              "initially_asked": {"atoms": "200000000000", "decimal": "2"},
+              "ask_balance": {"atoms": "200000000000", "decimal": "2"},
+              "initially_given": {"atoms": "200000000000", "decimal": "2"},
+              "give_balance": {"atoms": "200000000000", "decimal": "2"},
+              "frozen": false,
+              "concluded": false,
+              "nonce": 1
+            }
+            """.trimIndent()
+        )
+        val portFastNewOrder = object : WalletHdIndexerPort by portA {
+            override suspend fun reconcileAddress(address: String): AddressUtxoReconciliationReport =
+                if (address == addr0) {
+                    usedReport(address).copy(transactionHistoryIds = listOf("1".repeat(64), "2".repeat(64)))
+                } else if (address == addr1) {
+                    usedReport(address)
+                } else {
+                    emptyReport(address)
+                }
+            override suspend fun reconcileAddressWithHint(
+                address: String,
+                previousHint: com.example.data.remote.PreviousAddressSyncHint?
+            ): AddressUtxoReconciliationReport = reconcileAddress(address)
+            override suspend fun fetchOrderDetail(orderId: String): JSONObject? = when (orderId) {
+                orderA -> orderAJson
+                orderB -> orderBJson
+                else -> null
+            }
+            override suspend fun fetchAddressOrdersPage(
+                address: String,
+                items: Int,
+                cursor: String?
+            ): AddressOrdersPageResult = AddressOrdersPageResult(
+                status = AddressOrdersFetchStatus.OK,
+                blockId = "c".repeat(64),
+                blockHeight = 825_002L,
+                orders = if (address == addr0) listOf(orderAJson, orderNewJson) else emptyList(),
+                complete = true
+            )
+        }
+        val fastRes = WalletHdSyncEngine(cryptoEngine = crypto, indexer = portFastNewOrder, gapLimit = 2, maxIndicesPerBranch = 4)
+            .refreshFastPathWithReports(xpub, previousSnapshot = snapA)
+        assertNotNull("Fast-path refresh must succeed", fastRes)
+        assertTrue(
+            "Fast-path refresh must discover newly created owner order via Core v1.5.3 /address/{addr}/orders",
+            fastRes!!.snapshot.dexLockedOrders.any { it.orderId == orderNew }
+        )
+        assertEquals(3, fastRes.snapshot.dexLockedOrders.size)
+
+        // Scenario F: Fast-path 503 catch-up on /address/{addr}/orders marks isCompleteGapVerified=false while preserving known orders
+        val portFast503 = object : WalletHdIndexerPort by portFastNewOrder {
+            override suspend fun fetchAddressOrdersPage(
+                address: String,
+                items: Int,
+                cursor: String?
+            ): AddressOrdersPageResult = AddressOrdersPageResult(
+                status = AddressOrdersFetchStatus.CATCHUP_OR_RETRY,
+                httpStatus = 503
+            )
+        }
+        val fastRes503 = WalletHdSyncEngine(cryptoEngine = crypto, indexer = portFast503, gapLimit = 2, maxIndicesPerBranch = 4)
+            .refreshFastPathWithReports(xpub, previousSnapshot = snapA)
+        assertNotNull(fastRes503)
+        assertFalse(
+            "Fast-path 503 catch-up on /address/{addr}/orders must mark isCompleteGapVerified=false",
+            fastRes503!!.snapshot.isCompleteGapVerified
+        )
+        assertEquals(2, fastRes503.snapshot.dexLockedOrders.size)
+    }
+
+    @Test
+    fun coreV153_directOrderDetailRefreshUpdatesPartialFillLabelAndProgress() = runTest {
+        val ownerAddr = testBech32m("mtc", 21, 141)
+        val tokenId = testBech32m("mmltk", 32, 142)
+        val unissuedTokenId = testBech32m("mmltk", 32, 143)
+        val orderPartial = testBech32m("mordr", 32, 144)
+        val orderExhausted = testBech32m("mordr", 32, 145)
+        val orderUnissued = testBech32m("mordr", 32, 146)
+        val orderFallbackInit = testBech32m("mordr", 32, 147)
+
+        val liveDetailResponses = mutableMapOf<String, String>()
+        val mockHttp = buildMockHttpClient { req ->
+            val path = req.url.encodedPath
+            val matched = liveDetailResponses.entries.firstOrNull { (id, _) ->
+                path == "/api/v2/order/$id"
+            }
+            if (matched != null) {
+                200 to matched.value
+            } else {
+                404 to "{}"
+            }
+        }
+
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val repo = MintlayerRepository(
+                trackedWalletDao = db.trackedWalletDao(),
+                seenDexOrderDao = db.seenDexOrderDao(),
+                scope = scope,
+                autoStartSimulation = false,
+                httpClientOverride = mockHttp
+            )
+
+            // Sweep 1: Establish page-1 baseline with 4 untouched OPEN ON-CHAIN ORDER entries
+            repo.ingestNativeDexOrdersJsonForTest(
+                """
+                [
+                  {
+                    "order_id": "$orderPartial",
+                    "conclude_destination": "$ownerAddr",
+                    "give_currency": {"type": "Coin"},
+                    "give_decimals": 11,
+                    "ask_currency": {"type": "Token", "token_id": "$tokenId"},
+                    "ask_decimals": 6,
+                    "initially_given": {"atoms": "100000000000000", "decimal": "1000"},
+                    "give_balance": {"atoms": "100000000000000", "decimal": "1000"},
+                    "initially_asked": {"atoms": "100000000", "decimal": "100"},
+                    "ask_balance": {"atoms": "100000000", "decimal": "100"},
+                    "frozen": false,
+                    "concluded": false,
+                    "nonce": 1
+                  },
+                  {
+                    "order_id": "$orderExhausted",
+                    "conclude_destination": "$ownerAddr",
+                    "give_currency": {"type": "Coin"},
+                    "give_decimals": 11,
+                    "ask_currency": {"type": "Coin"},
+                    "ask_decimals": 11,
+                    "initially_given": {"atoms": "500000000000", "decimal": "5"},
+                    "give_balance": {"atoms": "500000000000", "decimal": "5"},
+                    "initially_asked": {"atoms": "500000000000", "decimal": "5"},
+                    "ask_balance": {"atoms": "500000000000", "decimal": "5"},
+                    "frozen": false,
+                    "concluded": false,
+                    "nonce": 2
+                  },
+                  {
+                    "order_id": "$orderUnissued",
+                    "conclude_destination": "$ownerAddr",
+                    "give_currency": {"type": "Token", "token_id": "$unissuedTokenId"},
+                    "give_decimals": null,
+                    "ask_currency": {"type": "Coin"},
+                    "ask_decimals": 11,
+                    "initially_given": {"atoms": "1000", "decimal": "1000"},
+                    "give_balance": {"atoms": "1000", "decimal": "1000"},
+                    "initially_asked": {"atoms": "500000000000", "decimal": "5"},
+                    "ask_balance": {"atoms": "500000000000", "decimal": "5"},
+                    "frozen": false,
+                    "concluded": false,
+                    "nonce": 3
+                  },
+                  {
+                    "order_id": "$orderFallbackInit",
+                    "conclude_destination": "$ownerAddr",
+                    "give_currency": {"type": "Coin"},
+                    "give_decimals": 11,
+                    "ask_currency": {"type": "Coin"},
+                    "ask_decimals": 11,
+                    "initially_given": {"atoms": "10000000000000", "decimal": "100"},
+                    "give_balance": {"atoms": "10000000000000", "decimal": "100"},
+                    "initially_asked": {"atoms": "5000000000000", "decimal": "50"},
+                    "ask_balance": {"atoms": "5000000000000", "decimal": "50"},
+                    "frozen": false,
+                    "concluded": false,
+                    "nonce": 4
+                  }
+                ]
+                """.trimIndent(),
+                allPagesComplete = true
+            )
+            assertEquals("OPEN ON-CHAIN ORDER", repo.peekSeenDexOrderForTest("api_order_$orderPartial")?.htlcState)
+            assertEquals("OPEN ON-CHAIN ORDER", repo.peekSeenDexOrderForTest("api_order_$orderUnissued")?.htlcState)
+
+            // Sweep 2: All 4 orders drop off page 1 -> direct GET /api/v2/order/{id} probes fire!
+            // - orderPartial is 40% partially filled (600 / 1000 ML remaining)
+            // - orderExhausted has ask_balance = 0 with 2 residual give atoms, concluded = false
+            // - orderUnissued (give_decimals = null) is 50% partially filled (500 / 1000 raw units)
+            // - orderFallbackInit omits initially_given in direct detail payload (falls back to cached 100 ML) -> 40% filled
+            liveDetailResponses[orderPartial] = """
+                {
+                  "order_id": "$orderPartial",
+                  "conclude_destination": "$ownerAddr",
+                  "give_currency": {"type": "Coin"},
+                  "give_decimals": 11,
+                  "ask_currency": {"type": "Token", "token_id": "$tokenId"},
+                  "ask_decimals": 6,
+                  "initially_given": {"atoms": "100000000000000", "decimal": "1000"},
+                  "give_balance": {"atoms": "60000000000000", "decimal": "600"},
+                  "initially_asked": {"atoms": "100000000", "decimal": "100"},
+                  "ask_balance": {"atoms": "60000000", "decimal": "60"},
+                  "frozen": false,
+                  "concluded": false,
+                  "nonce": 2
+                }
+            """.trimIndent()
+            liveDetailResponses[orderExhausted] = """
+                {
+                  "order_id": "$orderExhausted",
+                  "conclude_destination": "$ownerAddr",
+                  "give_currency": {"type": "Coin"},
+                  "give_decimals": 11,
+                  "ask_currency": {"type": "Coin"},
+                  "ask_decimals": 11,
+                  "initially_given": {"atoms": "500000000000", "decimal": "5"},
+                  "give_balance": {"atoms": "2", "decimal": "0.00000000002"},
+                  "initially_asked": {"atoms": "500000000000", "decimal": "5"},
+                  "ask_balance": {"atoms": "0", "decimal": "0"},
+                  "frozen": false,
+                  "concluded": false,
+                  "nonce": 3
+                }
+            """.trimIndent()
+            liveDetailResponses[orderUnissued] = """
+                {
+                  "order_id": "$orderUnissued",
+                  "conclude_destination": "$ownerAddr",
+                  "give_currency": {"type": "Token", "token_id": "$unissuedTokenId"},
+                  "give_decimals": null,
+                  "ask_currency": {"type": "Coin"},
+                  "ask_decimals": 11,
+                  "initially_given": {"atoms": "1000", "decimal": "1000"},
+                  "give_balance": {"atoms": "500", "decimal": "500"},
+                  "initially_asked": {"atoms": "500000000000", "decimal": "5"},
+                  "ask_balance": {"atoms": "250000000000", "decimal": "2.5"},
+                  "frozen": false,
+                  "concluded": false,
+                  "nonce": 4
+                }
+            """.trimIndent()
+            liveDetailResponses[orderFallbackInit] = """
+                {
+                  "order_id": "$orderFallbackInit",
+                  "conclude_destination": "$ownerAddr",
+                  "give_currency": {"type": "Coin"},
+                  "give_decimals": 11,
+                  "ask_currency": {"type": "Coin"},
+                  "ask_decimals": 11,
+                  "give_balance": {"atoms": "6000000000000", "decimal": "60"},
+                  "ask_balance": {"atoms": "3000000000000", "decimal": "30"},
+                  "frozen": false,
+                  "concluded": false,
+                  "nonce": 5
+                }
+            """.trimIndent()
+
+            repo.ingestNativeDexOrdersJsonForTest("[]", allPagesComplete = true)
+
+            val liveById2 = repo.liveAtomicSwapOrders.value.associateBy { it.orderIdBech32 }
+            assertEquals(
+                "Direct /order/{id} refresh must promote OPEN ON-CHAIN ORDER to PARTIAL FILL (40.0%)",
+                "PARTIAL FILL (40.0%)",
+                repo.peekSeenDexOrderForTest("api_order_$orderPartial")?.htlcState
+            )
+            assertEquals("PARTIAL FILL (40.0%)", liveById2[orderPartial]?.htlcState)
+            assertEquals(40.0, liveById2[orderPartial]?.fillProgressPercent ?: -1.0, 1e-6)
+            assertEquals(40, liveById2[orderPartial]?.fillPercent)
+            assertEquals(600.0, liveById2[orderPartial]?.giveAmount ?: -1.0, 1e-6)
+            assertEquals(60.0, liveById2[orderPartial]?.askAmount ?: -1.0, 1e-6)
+
+            assertEquals("FILLED (UNCONCLUDED)", repo.peekSeenDexOrderForTest("api_order_$orderExhausted")?.htlcState)
+            assertEquals("FILLED (UNCONCLUDED)", liveById2[orderExhausted]?.htlcState)
+            assertEquals(100.0, liveById2[orderExhausted]?.fillProgressPercent ?: -1.0, 1e-6)
+            assertEquals(100, liveById2[orderExhausted]?.fillPercent)
+
+            assertEquals("PARTIAL FILL (50.0%)", repo.peekSeenDexOrderForTest("api_order_$orderUnissued")?.htlcState)
+            assertEquals("PARTIAL FILL (50.0%)", liveById2[orderUnissued]?.htlcState)
+            assertEquals(500.0, liveById2[orderUnissued]?.giveAmount ?: -1.0, 1e-6)
+            assertEquals(50.0, liveById2[orderUnissued]?.fillProgressPercent ?: -1.0, 1e-6)
+
+            assertEquals(
+                "Direct /order/{id} omitting initially_given must fall back to cached initiallyGivenAmount",
+                "PARTIAL FILL (40.0%)",
+                liveById2[orderFallbackInit]?.htlcState
+            )
+
+            // Sweep 3: orderPartial advances from 40% -> 75% partial fill (must update stale prior partial-fill label!)
+            liveDetailResponses[orderPartial] = """
+                {
+                  "order_id": "$orderPartial",
+                  "conclude_destination": "$ownerAddr",
+                  "give_currency": {"type": "Coin"},
+                  "give_decimals": 11,
+                  "ask_currency": {"type": "Token", "token_id": "$tokenId"},
+                  "ask_decimals": 6,
+                  "initially_given": {"atoms": "100000000000000", "decimal": "1000"},
+                  "give_balance": {"atoms": "25000000000000", "decimal": "250"},
+                  "initially_asked": {"atoms": "100000000", "decimal": "100"},
+                  "ask_balance": {"atoms": "25000000", "decimal": "25"},
+                  "frozen": false,
+                  "concluded": false,
+                  "nonce": 3
+                }
+            """.trimIndent()
+            repo.ingestNativeDexOrdersJsonForTest("[]", allPagesComplete = true)
+            val liveById3 = repo.liveAtomicSwapOrders.value.associateBy { it.orderIdBech32 }
+            assertEquals("PARTIAL FILL (75.0%)", repo.peekSeenDexOrderForTest("api_order_$orderPartial")?.htlcState)
+            assertEquals("PARTIAL FILL (75.0%)", liveById3[orderPartial]?.htlcState)
+            assertEquals(75.0, liveById3[orderPartial]?.fillProgressPercent ?: -1.0, 1e-6)
+            assertEquals(75, liveById3[orderPartial]?.fillPercent)
+
+            // Sweep 4: orderPartial becomes explicitly FROZEN while still unconcluded -> FROZEN label + 75% fill retained
+            liveDetailResponses[orderPartial] = """
+                {
+                  "order_id": "$orderPartial",
+                  "conclude_destination": "$ownerAddr",
+                  "give_currency": {"type": "Coin"},
+                  "give_decimals": 11,
+                  "ask_currency": {"type": "Token", "token_id": "$tokenId"},
+                  "ask_decimals": 6,
+                  "initially_given": {"atoms": "100000000000000", "decimal": "1000"},
+                  "give_balance": {"atoms": "25000000000000", "decimal": "250"},
+                  "initially_asked": {"atoms": "100000000", "decimal": "100"},
+                  "ask_balance": {"atoms": "25000000", "decimal": "25"},
+                  "frozen": true,
+                  "concluded": false,
+                  "nonce": 4
+                }
+            """.trimIndent()
+            repo.ingestNativeDexOrdersJsonForTest("[]", allPagesComplete = true)
+            val liveById4 = repo.liveAtomicSwapOrders.value.associateBy { it.orderIdBech32 }
+            assertEquals("FROZEN", repo.peekSeenDexOrderForTest("api_order_$orderPartial")?.htlcState)
+            assertEquals("FROZEN", liveById4[orderPartial]?.htlcState)
+            assertEquals(75.0, liveById4[orderPartial]?.fillProgressPercent ?: -1.0, 1e-6)
+        } finally {
+            scope.cancel()
+            db.close()
+        }
+    }
+
+    @Test
+    fun coreV153_coldStartRoomHydrationOffPage1Lifecycle_andOfflineBuilderGuards() = runTest {
+        val ownerAddr = testBech32m("mtc", 21, 151)
+        val tokenId = testBech32m("mmltk", 32, 152)
+        val orderRestart = testBech32m("mordr", 32, 153)
+        val liveDetailResponses = mutableMapOf<String, String>()
+        val mockHttp = buildMockHttpClient { req ->
+            val path = req.url.encodedPath
+            when {
+                path == "/api/v2/order/$orderRestart" -> {
+                    val body = liveDetailResponses[orderRestart]
+                    if (body != null) 200 to body else 404 to "{}"
+                }
+                path == "/api/v2/token/$tokenId" -> 200 to """{"token_ticker":{"string":"GOLD"},"number_of_decimals":6}"""
+                else -> 404 to "{}"
+            }
+        }
+
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            // Launch 1: Seed open order on page 1 -> persisted into Room seen_dex_orders
+            val repo1 = MintlayerRepository(
+                trackedWalletDao = db.trackedWalletDao(),
+                seenDexOrderDao = db.seenDexOrderDao(),
+                scope = scope,
+                autoStartSimulation = false,
+                httpClientOverride = mockHttp
+            )
+            try {
+                repo1.ingestNativeDexOrdersJsonForTest(
+                    """
+                    [
+                      {
+                        "order_id": "$orderRestart",
+                        "conclude_destination": "$ownerAddr",
+                        "give_currency": {"type": "Coin"},
+                        "give_decimals": 11,
+                        "ask_currency": {"type": "Token", "token_id": "$tokenId"},
+                        "ask_decimals": 6,
+                        "initially_given": {"atoms": "100000000000000", "decimal": "1000"},
+                        "give_balance": {"atoms": "100000000000000", "decimal": "1000"},
+                        "initially_asked": {"atoms": "100000000", "decimal": "100"},
+                        "ask_balance": {"atoms": "100000000", "decimal": "100"},
+                        "frozen": false,
+                        "concluded": false,
+                        "nonce": 1
+                      }
+                    ]
+                    """.trimIndent(),
+                    allPagesComplete = true
+                )
+                assertEquals("OPEN ON-CHAIN ORDER", repo1.peekSeenDexOrderForTest("api_order_$orderRestart")?.htlcState)
+            } finally {
+                repo1.close()
+            }
+
+            // Launch 2 (Cold start against SAME Room DB; _liveAtomicSwapOrders is empty, existingOrdersById[key] == null!)
+            val repo2 = MintlayerRepository(
+                trackedWalletDao = db.trackedWalletDao(),
+                seenDexOrderDao = db.seenDexOrderDao(),
+                scope = scope,
+                autoStartSimulation = false,
+                httpClientOverride = mockHttp
+            )
+            try {
+                assertTrue("Fresh repo2 must start with empty liveAtomicSwapOrders", repo2.liveAtomicSwapOrders.value.isEmpty())
+
+                // Step A: Off-page-1 order partially filled to 40% -> MUST reconstruct and appear in liveAtomicSwapOrders!
+                liveDetailResponses[orderRestart] = """
+                    {
+                      "order_id": "$orderRestart",
+                      "conclude_destination": "$ownerAddr",
+                      "give_currency": {"type": "Coin"},
+                      "give_decimals": 11,
+                      "ask_currency": {"type": "Token", "token_id": "$tokenId"},
+                      "ask_decimals": 6,
+                      "initially_given": {"atoms": "100000000000000", "decimal": "1000"},
+                      "give_balance": {"atoms": "60000000000000", "decimal": "600"},
+                      "initially_asked": {"atoms": "100000000", "decimal": "100"},
+                      "ask_balance": {"atoms": "60000000", "decimal": "60"},
+                      "frozen": false,
+                      "concluded": false,
+                      "nonce": 2
+                    }
+                """.trimIndent()
+                repo2.ingestNativeDexOrdersJsonForTest("[]", allPagesComplete = true)
+                val hydratedOrder = repo2.liveAtomicSwapOrders.value.firstOrNull { it.orderIdBech32 == orderRestart }
+                assertNotNull(
+                    "Cold-start direct /order/{id} refresh must reconstruct off-page-1 order into liveAtomicSwapOrders",
+                    hydratedOrder
+                )
+                assertEquals("PARTIAL FILL (40.0%)", hydratedOrder!!.htlcState)
+                assertEquals(40.0, hydratedOrder.fillProgressPercent, 1e-6)
+                assertEquals(40, hydratedOrder.fillPercent)
+                assertEquals(600.0, hydratedOrder.giveAmount, 1e-6)
+                assertEquals(60.0, hydratedOrder.askAmount, 1e-6)
+                assertEquals(11, hydratedOrder.giveTokenDecimals)
+                assertEquals(6, hydratedOrder.askTokenDecimals)
+                assertEquals(ownerAddr, hydratedOrder.makerWallet)
+                assertEquals("PARTIAL FILL (40.0%)", repo2.peekSeenDexOrderForTest("api_order_$orderRestart")?.htlcState)
+
+                // Step B: Order hits ask_balance = 0 with residual give dust AND omitted initially_asked ->
+                //         MUST still classify FILLED (UNCONCLUDED) with 100.0% fill progress (not 99.9%)!
+                liveDetailResponses[orderRestart] = """
+                    {
+                      "order_id": "$orderRestart",
+                      "conclude_destination": "$ownerAddr",
+                      "give_currency": {"type": "Coin"},
+                      "give_decimals": 11,
+                      "ask_currency": {"type": "Token", "token_id": "$tokenId"},
+                      "ask_decimals": 6,
+                      "initially_given": {"atoms": "100000000000000", "decimal": "1000"},
+                      "give_balance": {"atoms": "50000000000", "decimal": "0.5"},
+                      "ask_balance": {"atoms": "0", "decimal": "0"},
+                      "frozen": false,
+                      "concluded": false,
+                      "nonce": 3
+                    }
+                """.trimIndent()
+                repo2.ingestNativeDexOrdersJsonForTest("[]", allPagesComplete = true)
+                val filledUnconcluded = repo2.liveAtomicSwapOrders.value.firstOrNull { it.orderIdBech32 == orderRestart }
+                assertNotNull(filledUnconcluded)
+                assertEquals("FILLED (UNCONCLUDED)", filledUnconcluded!!.htlcState)
+                assertEquals(
+                    "Ask-exhausted order with omitted initially_asked (cached 100.0) and residual give dust must report 100.0% fill",
+                    100.0,
+                    filledUnconcluded.fillProgressPercent,
+                    1e-6
+                )
+                assertEquals(100, filledUnconcluded.fillPercent)
+
+                // Step C: Order is concluded -> marked CONCLUDED / FILLED in Room and removed from active liveAtomicSwapOrders
+                liveDetailResponses[orderRestart] = """
+                    {
+                      "order_id": "$orderRestart",
+                      "conclude_destination": "$ownerAddr",
+                      "give_currency": {"type": "Coin"},
+                      "give_decimals": 11,
+                      "ask_currency": {"type": "Token", "token_id": "$tokenId"},
+                      "ask_decimals": 6,
+                      "initially_given": {"atoms": "100000000000000", "decimal": "1000"},
+                      "give_balance": {"atoms": "0", "decimal": "0"},
+                      "initially_asked": {"atoms": "100000000", "decimal": "100"},
+                      "ask_balance": {"atoms": "0", "decimal": "0"},
+                      "frozen": false,
+                      "concluded": true,
+                      "nonce": 4
+                    }
+                """.trimIndent()
+                repo2.ingestNativeDexOrdersJsonForTest("[]", allPagesComplete = true)
+                assertEquals("CONCLUDED / FILLED", repo2.peekSeenDexOrderForTest("api_order_$orderRestart")?.htlcState)
+                assertNull(repo2.liveAtomicSwapOrders.value.firstOrNull { it.orderIdBech32 == orderRestart })
+            } finally {
+                repo2.close()
+            }
+        } finally {
+            scope.cancel()
+            db.close()
+        }
+
+        // Verify WalletDexLockedOrder.fillPercent reports 100.0% on Core v1.5.3 rows.json ask-exhausted residual dust
+        val rowsOwnOrder = WalletDexLockedOrder(
+            orderId = orderRestart,
+            concludeDestination = ownerAddr,
+            lockedMlAtoms = BigInteger.ZERO,
+            giveSymbol = "TOK",
+            askSymbol = "ML",
+            giveTokenId = tokenId,
+            giveDecimals = 18,
+            askDecimals = 11,
+            initiallyGivenAtoms = BigInteger.valueOf(5),
+            initiallyAskedAtoms = BigInteger.valueOf(3),
+            remainingGiveAtoms = BigInteger.valueOf(2),
+            remainingAskAtoms = BigInteger.ZERO,
+            isFrozen = false
+        )
+        assertEquals(
+            "Ask-exhausted WalletDexLockedOrder with residual give dust must report 100.0% fillPercent",
+            100.0,
+            rowsOwnOrder.fillPercent,
+            1e-6
+        )
+
+        // Verify MintlayerDexTransactionBuilder offline/cached fallback (apiClient == null) blocks FROZEN/CONCLUDED/FILLED orders
+        val offlineBuilder = MintlayerDexTransactionBuilder(cryptoEngine = fakeCryptoEngine(), apiClient = null)
+        val snap = NonCustodialWalletSnapshot(
+            primaryReceiveAddress = ownerAddr,
+            nextUnusedReceiveAddress = ownerAddr,
+            nextUnusedReceiveIndex = 1,
+            nextUnusedChangeAddress = ownerAddr,
+            nextUnusedChangeIndex = 0,
+            chainTipHeight = 820_000L,
+            spendableMlAtoms = BigInteger("1000000000000"),
+            stakedMlAtoms = BigInteger.ZERO,
+            unbondingLockedMlAtoms = BigInteger.ZERO,
+            dexLockedMlAtoms = BigInteger.ZERO,
+            derivedAddresses = emptyList(),
+            delegations = emptyList(),
+            dexLockedOrders = emptyList(),
+            tokenHoldings = emptyList(),
+            mergedTransactionIds = emptyList(),
+            spendableUtxos = listOf(
+                SpendableUtxoInputSpec(
+                    sourceIdHex = "a".repeat(64),
+                    outputIndex = 0,
+                    ownerAddress = ownerAddr,
+                    chainType = HdChainType.EXTERNAL,
+                    keyIndex = 0,
+                    coinAtoms = BigInteger("1000000000000")
+                )
+            )
+        )
+        val baseCachedOrder = AtomicSwapOrder(
+            id = "api_order_$orderRestart",
+            orderIdBech32 = orderRestart,
+            direction = "TOK -> ML",
+            mlAmount = 5.0,
+            htlcState = "FROZEN",
+            makerWallet = ownerAddr,
+            makerLabel = WalletLabelType.RETAIL,
+            btcHtlcScriptAddress = tokenId,
+            timelockBlocksRemaining = 0,
+            guardrailLine = "test",
+            giveAssetSymbol = "TOK",
+            giveTokenId = tokenId,
+            giveAmount = 1000.0,
+            askAssetSymbol = "ML",
+            askAmount = 5.0
+        )
+        for (blockedState in listOf("FROZEN", "CONCLUDED / FILLED", "CONCLUDED / CANCELLED", "FILLED (UNCONCLUDED)")) {
+            val res = offlineBuilder.prepareFillOrder(
+                snapshot = snap,
+                order = baseCachedOrder.copy(htlcState = blockedState),
+                fillAmountInAskAtoms = BigInteger("100000000000"),
+                feeRateOverrideAtomsPerKb = BigInteger("1000000000")
+            )
+            assertTrue("Offline FillOrder fallback must fail closed on cached state $blockedState", res.isFailure)
         }
     }
 

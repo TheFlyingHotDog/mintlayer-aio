@@ -318,19 +318,20 @@ class AuditFixesRegressionTest {
         assertEquals(true, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("mintlayer-core v1.5.0 (RBB Lab Official)"))
         assertEquals(true, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("mintlayer-core v1.5.1 (RBB Lab Official)"))
         assertEquals(true, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("mintlayer-core v1.5.2 (RBB Lab Official)"))
-        assertEquals(false, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("mintlayer-core v1.5.3 (RBB Lab Official)"))
+        assertEquals(true, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("mintlayer-core v1.5.3 (RBB Lab Official)"))
+        assertEquals(false, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("mintlayer-core v1.5.4 (RBB Lab Official)"))
         assertEquals(
             PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UNSUPPORTED_NEWER,
-            PoolOpsCoreUpgradeReadiness.classifyCoreCompatibility("mintlayer-core v1.5.3 (RBB Lab Official)")
+            PoolOpsCoreUpgradeReadiness.classifyCoreCompatibility("mintlayer-core v1.5.4 (RBB Lab Official)")
         )
         assertEquals(false, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("v1.5.1-rc1"))
         assertEquals(false, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("1.6.0"))
         assertEquals(false, PoolOpsCoreUpgradeReadiness.isVersionAtLeast("1.4.5"))
-        assertTrue(PoolOpsCoreUpgradeReadiness.SUPPORTED_CORE_RANGE.contains(">=1.5.0 <=1.5.2"))
+        assertTrue(PoolOpsCoreUpgradeReadiness.SUPPORTED_CORE_RANGE.contains(">=1.5.0 <=1.5.3"))
         assertEquals("1.5.0", PoolOpsCoreUpgradeReadiness.normalizeTargetVersion("vv1.5.0"))
         assertEquals("1.5.0", PoolOpsCoreUpgradeReadiness.normalizeTargetVersion("v1.5.0"))
-        assertEquals("1.5.2", PoolOpsCoreUpgradeReadiness.normalizeTargetVersion(""))
-        assertEquals("1.5.2", PoolOpsCoreUpgradeReadiness.normalizeTargetVersion("vv1.5.2"))
+        assertEquals("1.5.3", PoolOpsCoreUpgradeReadiness.normalizeTargetVersion(""))
+        assertEquals("1.5.3", PoolOpsCoreUpgradeReadiness.normalizeTargetVersion("vv1.5.3"))
 
         // 1. Compatible RBB Lab Official v1.5.0 + double-v target_version normalized cleanly
         // Must NOT falsely claim "CORE v1.5.2 READY" on a v1.5.0 node, and must NOT duplicate headline into warningMessage.
@@ -402,7 +403,7 @@ class AuditFixesRegressionTest {
         assertEquals("Running compatible Core v1.5.1; v1.5.2 recommended.", v151Ready.detail)
         assertEquals("Running compatible Core v1.5.1; v1.5.2 recommended.", v151Ready.warningMessage)
 
-        // 1b2. Installed v1.5.2 with recommended v1.5.2 -> "CORE v1.5.2 READY"
+        // 1b2. Installed v1.5.2 with recommended v1.5.3 -> "CORE v1.5.2 COMPATIBLE (v1.5.3 AVAILABLE)"
         val v152Json = """
             {
               "schema_version": 1,
@@ -417,24 +418,54 @@ class AuditFixesRegressionTest {
                   "node_daemon_version": "1.5.2",
                   "wallet_daemon_version": "1.5.2",
                   "target_version": "v1.5.2",
-                  "recommended_version": "v1.5.2",
+                  "recommended_version": "v1.5.3",
                   "activation_block_height": 806500,
                   "is_core_v150_compatible": true,
-                  "headline": "Mintlayer Core v1.5.2 ready for Block #806,500 activation",
-                  "detail": "Running recommended stable Core v1.5.2."
+                  "headline": "Mintlayer Core v1.5.2 ready for Block #806,500 activation (v1.5.3 available)",
+                  "detail": "Running compatible Core v1.5.2; v1.5.3 recommended."
                 }
               }
             }
         """.trimIndent()
         val v152Ready = PoolOpsCompanionClient.parseHealthJson(v152Json).upgradeReadiness!!
         assertTrue(v152Ready.isNodeReady)
-        assertEquals("CORE v1.5.2 READY", v152Ready.statusLabel)
-        assertEquals("Running recommended stable Core v1.5.2.", v152Ready.detail)
-        assertEquals("Running recommended stable Core v1.5.2.", v152Ready.warningMessage)
+        assertEquals("CORE v1.5.2 COMPATIBLE (v1.5.3 AVAILABLE)", v152Ready.statusLabel)
+        assertEquals("Running compatible Core v1.5.2; v1.5.3 recommended.", v152Ready.detail)
+        assertEquals("Running compatible Core v1.5.2; v1.5.3 recommended.", v152Ready.warningMessage)
+
+        // 1b3. Installed v1.5.3 with recommended v1.5.3 -> "CORE v1.5.3 READY"
+        val v153ReadyJson = """
+            {
+              "schema_version": 1,
+              "node_id": "poolops-153",
+              "network": "mainnet",
+              "node_version": "mintlayer-core v1.5.3 (RBB Lab Official)",
+              "status": "HEALTHY",
+              "sync": { "is_synced": true, "best_block_height": 805000 },
+              "telemetry": {
+                "core_upgrade": {
+                  "installed_version": "v1.5.3",
+                  "node_daemon_version": "1.5.3",
+                  "wallet_daemon_version": "1.5.3",
+                  "target_version": "v1.5.3",
+                  "recommended_version": "v1.5.3",
+                  "activation_block_height": 806500,
+                  "is_core_v150_compatible": true,
+                  "headline": "Mintlayer Core v1.5.3 ready for Block #806,500 activation",
+                  "detail": "Running recommended stable Core v1.5.3."
+                }
+              }
+            }
+        """.trimIndent()
+        val v153Ready = PoolOpsCompanionClient.parseHealthJson(v153ReadyJson).upgradeReadiness!!
+        assertTrue(v153Ready.isNodeReady)
+        assertEquals("CORE v1.5.3 READY", v153Ready.statusLabel)
+        assertEquals("Running recommended stable Core v1.5.3.", v153Ready.detail)
+        assertEquals("Running recommended stable Core v1.5.3.", v153Ready.warningMessage)
 
         // 1c. Core release-notes parser strips GitHub download/Docker/SHA-256 boilerplate and preserves curated notes
         val boilerplateBody = """
-            Release version 1.5.2
+            Release version 1.5.3
 
             Please download the appropriate package for your system.
 
@@ -444,33 +475,33 @@ class AuditFixesRegressionTest {
 
             File Hashes (SHA256):
             ```
-            4edd5b56d63f1cb54fe50085d3411d8d6859ffefa2036fdcf51013d5808fd35c  Mintlayer_Node_win_1.5.2.zip
+            64d4b02251d7b658cd8eba3298fad450ba581e5f83d03c64cac088d32005679d  Mintlayer_Node_win_1.5.3.zip
             ```
         """.trimIndent()
-        val curatedFallback = listOf("Paginated staking block history RPC, configurable rate limits, and ScriptHash payment protection.")
+        val curatedFallback = listOf("Wallet node RPC auto-reconnect without request replay and API v2 unconcluded order owner discovery.")
         val extractedNotes = MintlayerSurveillanceViewModel.extractSubstantiveCoreReleaseNotes(
             rawBody = boilerplateBody,
-            tag = "v1.5.2",
+            tag = "v1.5.3",
             curatedFallback = curatedFallback
         )
         assertEquals(curatedFallback, extractedNotes)
 
-        // 2a. Unaudited next-patch Core v1.5.3 -> unsupported_newer_core & requiresPoolOpsUpdate == true
-        val v153Json = """
+        // 2a. Unaudited next-patch Core v1.5.4 -> unsupported_newer_core & requiresPoolOpsUpdate == true
+        val v154Json = """
             {
               "schema_version": 1,
-              "node_id": "poolops-v153",
+              "node_id": "poolops-v154",
               "network": "mainnet",
-              "node_version": "mintlayer-core v1.5.3 (RBB Lab Official)",
+              "node_version": "mintlayer-core v1.5.4 (RBB Lab Official)",
               "status": "DEGRADED",
               "sync": { "is_synced": true, "best_block_height": 850000 }
             }
         """.trimIndent()
-        val v153Ready = PoolOpsCompanionClient.parseHealthJson(v153Json).upgradeReadiness!!
-        assertFalse(v153Ready.isNodeReady)
-        assertTrue(v153Ready.requiresPoolOpsUpdate)
-        assertEquals(PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UNSUPPORTED_NEWER, v153Ready.compatibilityStatus)
-        assertEquals("POOLOPS UPDATE REQUIRED", v153Ready.statusLabel)
+        val v154Ready = PoolOpsCompanionClient.parseHealthJson(v154Json).upgradeReadiness!!
+        assertFalse(v154Ready.isNodeReady)
+        assertTrue(v154Ready.requiresPoolOpsUpdate)
+        assertEquals(PoolOpsCoreUpgradeReadiness.COMPAT_STATUS_UNSUPPORTED_NEWER, v154Ready.compatibilityStatus)
+        assertEquals("POOLOPS UPDATE REQUIRED", v154Ready.statusLabel)
 
         // 2b. Unsupported newer Core v1.6.0 -> unsupported_newer_core & requiresPoolOpsUpdate == true
         val v16Json = """

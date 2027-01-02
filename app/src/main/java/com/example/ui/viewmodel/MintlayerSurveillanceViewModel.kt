@@ -9718,17 +9718,25 @@ class MintlayerSurveillanceViewModel internal constructor(
 
         fun buildInitialCoreNodeReleaseInfo(): CoreNodeReleaseInfo {
             return CoreNodeReleaseInfo(
-                latestReleaseTag = "v1.5.2",
-                releaseTitle = "Mintlayer Core v1.5.2 — Paginated Staking RPC, Configurable Rate Limits & Wallet Security Fixes",
-                publishedDateLabel = "2026-12-23",
-                latestCommitHash = "e1a8a2b",
-                latestCommitMessage = "v1.5.2: paginated staking history RPC, configurable node/explorer request budgets, ScriptHash payment & CLI history hardening",
-                releaseNotesSummary = "Mintlayer Core v1.5.2 (recommended stable on top of v1.5.0 Block #806,500 consensus & API v2 schema v31): adds staking_list_created_block_ids_paginated, configurable [rpc.http_rate_limit]/[rpc.method_rate_limit] budgets, blocks payments to unspendable ScriptHash destinations, scrubs secrets from wallet-cli history, and reconnects Explorer node-backed REST calls after outages.",
-                githubReleaseUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.2",
+                latestReleaseTag = "v1.5.3",
+                releaseTitle = "Mintlayer Core v1.5.3 — Wallet RPC Auto-Reconnect & API v2 Order Owner Discovery",
+                publishedDateLabel = "2027-01-01",
+                latestCommitHash = "e8ca904",
+                latestCommitMessage = "v1.5.3: wallet-rpc-daemon node reconnect without request replay (#2201) & API v2 unconcluded order owner index + frozen/concluded/decimals fields (#2202)",
+                releaseNotesSummary = "Mintlayer Core v1.5.3 (recommended stable on top of v1.5.0 Block #806,500 consensus & API v2 schema v32): wallet-rpc-daemon and hot wallet-cli automatically reconnect to node-daemon after outages without reopening the wallet or replaying interrupted calls (#2201), and API Server v2 adds GET /api/v2/address/{address}/orders plus explicit frozen, concluded, ask_decimals, and give_decimals order fields (#2202).",
+                githubReleaseUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.3",
                 officialRoadmapUrl = "https://github.com/mintlayer",
                 lastSyncedTimestamp = System.currentTimeMillis(),
                 isLiveSynced = true,
                 recentCommits = listOf(
+                    CoreGitCommitItem(
+                        sha = "e8ca904",
+                        message = "release v1.5.3: wallet node RPC session auto-reconnect without request replay (#2201) & API v2 order owner index + state fields (#2202)",
+                        authorName = "RBB Lab Core",
+                        dateLabel = "2027-01-01",
+                        subsystemTag = "WALLET / API v2",
+                        commitUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.3"
+                    ),
                     CoreGitCommitItem(
                         sha = "e1a8a2b",
                         message = "release v1.5.2: paginated staking RPC, configurable RPC/Explorer budgets, ScriptHash/multisig wallet fixes & Explorer node reconnect",
@@ -9796,10 +9804,23 @@ class MintlayerSurveillanceViewModel internal constructor(
                 ),
                 releaseHistory = listOf(
                     CoreReleaseHistoryItem(
+                        tag = "v1.5.3",
+                        title = "Mintlayer Core v1.5.3 — Wallet RPC Auto-Reconnect & API v2 Order Owner Discovery",
+                        dateLabel = "2027-01-01",
+                        isLatest = true,
+                        changelogPoints = listOf(
+                            "Recommended Stable Release: Mainnet consensus (Block #806,500) and node/wallet storage remain unchanged from v1.5.0–v1.5.2 (no node or wallet rescan required).",
+                            "Wallet Node-RPC Auto-Reconnect (#2201): wallet-rpc-daemon and hot wallet-cli automatically reconnect after node disconnects, re-read the node cookie, verify genesis, and resume sync without reopening the wallet or replaying interrupted submissions.",
+                            "API Server v2 Order Owner Discovery (#2202): Adds GET /api/v2/address/{address}/orders (tip-pinned cursor, HTTP 409 stale_cursor) and exposes explicit frozen, concluded, ask_decimals, and give_decimals (null when token precision is unknown) on order endpoints.",
+                            "API Server Schema 31 -> 32: In-place scanner upgrade from stored order history and blocks (returns HTTP 503 while upgrading; do not point older scanners at schema 32)."
+                        ),
+                        releaseUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.3"
+                    ),
+                    CoreReleaseHistoryItem(
                         tag = "v1.5.2",
                         title = "Mintlayer Core v1.5.2 — Paginated Staking RPC, Configurable Rate Limits & Wallet Security Fixes",
                         dateLabel = "2026-12-23",
-                        isLatest = true,
+                        isLatest = false,
                         changelogPoints = listOf(
                             "Recommended Stable Release: Mainnet consensus (Block #806,500), chainstate storage, and API Server v2 DB schema remain unchanged from v1.5.0/v1.5.1 (no migration or rescan required).",
                             "Paginated Staking Block History & Configurable RPC Budgets: Adds staking_list_created_block_ids_paginated (1–1000/page) and TOML [rpc.http_rate_limit] / [rpc.method_rate_limit] budgets (authenticated loopback required when raised).",
@@ -9901,16 +9922,16 @@ class MintlayerSurveillanceViewModel internal constructor(
                 activeDevelopments = listOf(
                     CoreDevelopmentItem(
                         id = "dev_core_v150_mainnet",
-                        prNumber = "CORE v1.5.2",
-                        title = "Mintlayer Core v1.5.2 Consensus (Block #806,500), Paginated Staking RPC & Wallet/Explorer Hardening",
+                        prNumber = "CORE v1.5.3",
+                        title = "Mintlayer Core v1.5.3 Consensus (Block #806,500), Wallet RPC Auto-Reconnect & API v2 Order Discovery",
                         statusTag = "LIVE / RELEASED",
                         subsystemTag = "CONSENSUS",
                         authorHandle = "@mintlayer",
-                        updatedLabel = "2026-12-23",
-                        summary = "Recommended stable Core v1.5.2: adds staking_list_created_block_ids_paginated, configurable [rpc.http_rate_limit]/[rpc.method_rate_limit] budgets, ScriptHash payment & CLI history hardening, and Explorer node auto-reconnect.",
-                        url = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.2",
+                        updatedLabel = "2027-01-01",
+                        summary = "Recommended stable Core v1.5.3: auto-reconnects wallet-rpc-daemon/wallet-cli after node disconnects without replaying requests (#2201), adds GET /api/v2/address/{address}/orders & order frozen/concluded/decimals fields (#2202), and carries all v1.5.0–v1.5.2 consensus & wallet safeguards.",
+                        url = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.3",
                         progressPercent = 100,
-                        pipelineStageLabel = "STAGE 4/4 • CORE v1.5.2 MAINNET"
+                        pipelineStageLabel = "STAGE 4/4 • CORE v1.5.3 MAINNET"
                     ),
                     CoreDevelopmentItem(
                         id = "dev_mobile_sdk_uniffi",
@@ -9952,26 +9973,26 @@ class MintlayerSurveillanceViewModel internal constructor(
                         pipelineStageLabel = "STAGE 3/4 • RBB LAB RC & QA"
                     )
                 ),
-                currentMilestoneTitle = "v1.5.2 Mainnet Consensus (Block #806,500), Paginated Staking RPC & API v2 Hardening",
+                currentMilestoneTitle = "v1.5.3 Mainnet Consensus (Block #806,500), Wallet Auto-Reconnect & API v2 Order Discovery",
                 milestoneProgressPercent = 100,
                 milestoneStageIndex = 3,
-                milestoneStageLabel = "STAGE 4/4 • CORE v1.5.2 MAINNET",
-                mergedPrCount = 24,
-                totalMilestonePrCount = 24,
+                milestoneStageLabel = "STAGE 4/4 • CORE v1.5.3 MAINNET",
+                mergedPrCount = 26,
+                totalMilestonePrCount = 26,
                 subsystemProgress = listOf(
                     CoreSubsystemProgress(
                         id = "sub_consensus_pos",
-                        name = "Rust Core v1.5.2 Consensus (Block #806,500), Paginated Staking RPC & Rate Limits",
+                        name = "Rust Core v1.5.3 Consensus (Block #806,500), Wallet RPC Auto-Reconnect & Rate Limits",
                         subsystemTag = "CONSENSUS",
                         progressPercent = 100,
-                        statusSummary = "v1.5.2 Live • Block #806,500 rules, paginated staking history, ScriptHash guard & TOML rate limits active"
+                        statusSummary = "v1.5.3 Live • Block #806,500 rules, wallet node auto-reconnect (#2201), paginated staking RPC & ScriptHash guard active"
                     ),
                     CoreSubsystemProgress(
                         id = "sub_explorer_sdks_mws",
-                        name = "API Server v2 (Schema v28 -> v31), Capped Listings & Explorer v2",
+                        name = "API Server v2 (Schema v31 -> v32), Order Owner Discovery & Explorer v2",
                         subsystemTag = "EXPLORER v2",
                         progressPercent = 100,
-                        statusSummary = "{items, truncated} 1,000-row caps, HTTP 503 CatchupInProgress & HTTP 429 Retry-After live"
+                        statusSummary = "/address/{addr}/orders tip-pinned cursors, frozen/concluded/decimals order fields, 503 catch-up & 429 Retry-After live"
                     ),
                     CoreSubsystemProgress(
                         id = "sub_mobile_uniffi_sdks",
@@ -10059,19 +10080,19 @@ class MintlayerSurveillanceViewModel internal constructor(
                 ),
                 RoadmapMilestone(
                     id = "milestone_core_v1_5_0",
-                    phaseTag = "DELIVERABLE #5 • CORE v1.5.2 MAINNET",
-                    title = "Core v1.5.2: Block #806,500 Consensus Fork, Paginated Staking RPC & API v2 Hardening",
-                    subtitle = "PoS Kernel/Proof Verification • Paginated Staking History • Wallet & Explorer Security",
+                    phaseTag = "DELIVERABLE #5 • CORE v1.5.3 MAINNET",
+                    title = "Core v1.5.3: Block #806,500 Consensus Fork, Wallet Auto-Reconnect & API v2 Order Discovery",
+                    subtitle = "PoS Kernel/Proof Verification • Non-Replay Wallet Reconnect • Order Owner Index (Schema v32)",
                     status = RoadmapMilestoneStatus.COMPLETED,
                     progressPercent = 100,
                     keyDeliverables = listOf(
                         "Mainnet consensus activation at Block #806,500 closing mismatched PoS kernel/proof pool ID edge cases, forbidding zero-amount token transfers, and validating token metadata URIs.",
-                        "Shipped Core v1.5.2 with staking_list_created_block_ids_paginated, configurable [rpc.http_rate_limit]/[rpc.method_rate_limit] budgets, ScriptHash payment & multisig-duplicate rejection, and wallet-cli secret history scrubbing.",
-                        "Upgraded API Server v2 with 1,000-row {items, truncated} capped listings, HTTP 503 CatchupInProgress, HTTP 429 Retry-After, optional --security-config, and automatic node reconnect without tx broadcast replay."
+                        "Shipped Core v1.5.3 wallet-rpc-daemon & wallet-cli automatic node RPC reconnection without request replay (#2201), building on v1.5.2 paginated staking RPC, TOML rate limits, and ScriptHash/multisig wallet security.",
+                        "Upgraded API Server v2 to schema v32 with GET /api/v2/address/{address}/orders (tip-pinned cursors, 409 stale_cursor) and explicit frozen, concluded, ask_decimals, and give_decimals order fields (#2202)."
                     ),
-                    sourceUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.2",
-                    releaseTag = "v1.5.2",
-                    lastUpdatedLabel = "GITHUB LIVE (v1.5.2)"
+                    sourceUrl = "https://github.com/mintlayer/mintlayer-core/releases/tag/v1.5.3",
+                    releaseTag = "v1.5.3",
+                    lastUpdatedLabel = "GITHUB LIVE (v1.5.3)"
                 ),
                 RoadmapMilestone(
                     id = "milestone_mcp_ai_agents_2026",
@@ -10107,7 +10128,7 @@ class MintlayerSurveillanceViewModel internal constructor(
                 ),
                 RoadmapMilestone(
                     id = "milestone_atlas_mws_2026",
-                    phaseTag = "ACTIVE RBB LAB TRACK • POST-v1.5.2",
+                    phaseTag = "ACTIVE RBB LAB TRACK • POST-v1.5.3",
                     title = "Mintlayer Atlas, Web Services (MWS) & ZK Thunder L3 Mainnet",
                     subtitle = "Enterprise RWA Lifecycle Infrastructure & Layer-3 Rollup Mainnet",
                     status = RoadmapMilestoneStatus.IN_PROGRESS,

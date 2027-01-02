@@ -2366,7 +2366,7 @@ class MintlayerApiV2Client(
         val url = buildApiUrl("delegation", clean) ?: return@withContext 400 to null
         val payload = executeGetWithRetry(url)
         if (!payload.isSuccess) return@withContext payload.httpStatus to null
-        val json = runCatching { JSONObject(payload.body!!) }.getOrNull()
+        val json = parseOrderJsonObject(payload.body)
         payload.httpStatus to json
     }
 
@@ -2392,7 +2392,8 @@ class MintlayerApiV2Client(
         ) ?: return@withContext null
         val payload = executeGetWithRetry(url)
         if (!payload.isSuccess) return@withContext null
-        parsePossiblyTruncatedJsonArray(payload.body, "orders", "data")?.items
+        val safeBody = payload.body?.let { preserveUnsigned64OrderNonces(it) }
+        parsePossiblyTruncatedJsonArray(safeBody, "orders", "data")?.items
     }
 
     /**
@@ -2413,6 +2414,177 @@ class MintlayerApiV2Client(
     }
 
     /**
+     * Fetches a single tip-pinned page of unconcluded native DEX (`mordr1`) orders owned by
+     * [address] (`GET /api/v2/address/{address}/orders?items=...&cursor=...`, added in Core v1.5.3).
+     *
+     * Handles Core v1.5.3 protocol contracts strictly:
+     *  - Sends only `items` (1..100) and optional non-blank `cursor` (unknown/duplicate params return 400).
+     *  - Maps HTTP 404 -> [AddressOrdersFetchStatus.NOT_SUPPORTED] (graceful pre-v1.5.3 fallback).
+     *  - Maps HTTP 409 -> [AddressOrdersFetchStatus.STALE_CURSOR] (tip moved; caller must discard & restart).
+     *  - Maps HTTP 503 / 429 / network failure -> [AddressOrdersFetchStatus.CATCHUP_OR_RETRY].
+     */
+    suspend fun fetchAddressOrdersPage(
+        address: String,
+        items: Int = 50,
+        cursor: String? = null
+    ): AddressOrdersPageResult = withContext(Dispatchers.IO) {
+        val cleanAddr = address.trim()
+        if (cleanAddr.isEmpty() || !MintlayerNetwork.isMainnetAddress(cleanAddr)) {
+            return@withContext AddressOrdersPageResult(
+                status = AddressOrdersFetchStatus.ERROR,
+                httpStatus = 400
+            )
+        }
+        val query = LinkedHashMap<String, String>(2)
+        query["items"] = items.coerceIn(1, 100).toString()
+        val cleanCursor = cursor?.trim().orEmpty()
+        if (cleanCursor.isNotEmpty()) {
+            query["cursor"] = cleanCursor
+        }
+        val url = buildApiUrl("address", cleanAddr, "orders", queryParams = query)
+            ?: return@withContext AddressOrdersPageResult(
+                status = AddressOrdersFetchStatus.ERROR,
+                httpStatus = 400
+            )
+        val payload = executeGetWithRetry(
+            url,
+            fastAbortOn503BodyMatch = { isCatchupInProgressBody(it) }
+        )
+        if (!payload.isSuccess) {
+            val status = when {
+                payload.httpStatus == 404 -> AddressOrdersFetchStatus.NOT_SUPPORTED
+                payload.httpStatus == 409 -> AddressOrdersFetchStatus.STALE_CURSOR
+                payload.httpStatus == 503 || payload.httpStatus == 429 || payload.httpStatus == 0 || payload.httpStatus >= 500 ->
+                    AddressOrdersFetchStatus.CATCHUP_OR_RETRY
+                else -> AddressOrdersFetchStatus.ERROR
+            }
+            return@withContext AddressOrdersPageResult(
+                status = status,
+                httpStatus = payload.httpStatus
+            )
+        }
+        val root = parseOrderJsonObject(payload.body)
+            ?: return@withContext AddressOrdersPageResult(
+                status = AddressOrdersFetchStatus.ERROR,
+                httpStatus = payload.httpStatus
+            )
+        val ordersArr = root.optJSONArray("orders")
+            ?: return@withContext AddressOrdersPageResult(
+                status = AddressOrdersFetchStatus.ERROR,
+                httpStatus = payload.httpStatus
+            )
+        val rows = ArrayList<JSONObject>(ordersArr.length())
+        for (i in 0 until ordersArr.length()) {
+            ordersArr.optJSONObject(i)?.let { rows.add(it) }
+        }
+        val blockId = root.optCleanString("block_id")
+        val blockHeight = root.optLong("block_height", -1L).takeIf { it >= 0L } ?: 0L
+        val complete = root.optBoolean("complete", false)
+        val nextCursor = if (root.has("next_cursor") && !root.isNull("next_cursor")) {
+            root.optCleanString("next_cursor").takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+        AddressOrdersPageResult(
+            status = AddressOrdersFetchStatus.OK,
+            blockId = blockId,
+            blockHeight = blockHeight,
+            orders = rows,
+            nextCursor = nextCursor,
+            complete = complete,
+            httpStatus = payload.httpStatus
+        )
+    }
+
+    /**
+     * Walks all unconcluded orders for [address] via Core v1.5.3 `GET /api/v2/address/{address}/orders`,
+     * verifying identical `(block_id, block_height)` across every page and discarding/restarting
+     * the entire walk cleanly on HTTP 409 `stale_cursor` or tip advancement.
+     */
+    suspend fun fetchAllUnconcludedOrdersForAddress(
+        address: String,
+        itemsPerPage: Int = 50,
+        maxPages: Int = 20,
+        maxTipRestarts: Int = 2
+    ): AddressOrdersWalkResult {
+        val boundedPages = maxPages.coerceIn(1, 50)
+        val boundedRestarts = maxTipRestarts.coerceIn(0, 5)
+        for (attempt in 0..boundedRestarts) {
+            var cursor: String? = null
+            var pinnedBlockId = ""
+            var pinnedBlockHeight = 0L
+            val collected = ArrayList<JSONObject>()
+            val seenCursors = HashSet<String>()
+            var restartWalk = false
+            for (pageIndex in 0 until boundedPages) {
+                val page = fetchAddressOrdersPage(
+                    address = address,
+                    items = itemsPerPage,
+                    cursor = cursor
+                )
+                if (page.status == AddressOrdersFetchStatus.STALE_CURSOR) {
+                    restartWalk = true
+                    break
+                }
+                if (page.status != AddressOrdersFetchStatus.OK) {
+                    return AddressOrdersWalkResult(
+                        status = page.status,
+                        blockId = pinnedBlockId,
+                        blockHeight = pinnedBlockHeight,
+                        orders = emptyList(),
+                        complete = false
+                    )
+                }
+                if (pageIndex == 0) {
+                    pinnedBlockId = page.blockId
+                    pinnedBlockHeight = page.blockHeight
+                } else if (page.blockId != pinnedBlockId || page.blockHeight != pinnedBlockHeight) {
+                    // Indexed tip moved between pages; discard entire walk and restart cleanly.
+                    restartWalk = true
+                    break
+                }
+                collected.addAll(page.orders)
+                if (page.complete) {
+                    return AddressOrdersWalkResult(
+                        status = AddressOrdersFetchStatus.OK,
+                        blockId = pinnedBlockId,
+                        blockHeight = pinnedBlockHeight,
+                        orders = collected,
+                        complete = true
+                    )
+                }
+                val next = page.nextCursor
+                if (next.isNullOrBlank() || !seenCursors.add(next)) {
+                    // Malformed or repeating cursor on incomplete page: fail closed without claiming complete.
+                    return AddressOrdersWalkResult(
+                        status = AddressOrdersFetchStatus.ERROR,
+                        blockId = pinnedBlockId,
+                        blockHeight = pinnedBlockHeight,
+                        orders = collected,
+                        complete = false
+                    )
+                }
+                cursor = next
+            }
+            if (!restartWalk) {
+                // Reached page cap cleanly on a single tip without `complete == true`.
+                return AddressOrdersWalkResult(
+                    status = AddressOrdersFetchStatus.OK,
+                    blockId = pinnedBlockId,
+                    blockHeight = pinnedBlockHeight,
+                    orders = collected,
+                    complete = false
+                )
+            }
+        }
+        return AddressOrdersWalkResult(
+            status = AddressOrdersFetchStatus.STALE_CURSOR,
+            orders = emptyList(),
+            complete = false
+        )
+    }
+
+    /**
      * Fetches authoritative live state for a single native DEX order (`GET /api/v2/order/{order_id}`)
      * along with its HTTP status.
      */
@@ -2422,7 +2594,7 @@ class MintlayerApiV2Client(
         val url = buildApiUrl("order", clean) ?: return@withContext 400 to null
         val payload = executeGetWithRetry(url)
         if (!payload.isSuccess) return@withContext payload.httpStatus to null
-        val json = runCatching { JSONObject(payload.body!!) }.getOrNull()
+        val json = parseOrderJsonObject(payload.body)
         payload.httpStatus to json
     }
 
@@ -2577,7 +2749,7 @@ class MintlayerApiV2Client(
         val url = buildApiUrl("pool", clean) ?: return@withContext 400 to null
         val payload = executeGetWithRetry(url)
         if (!payload.isSuccess) return@withContext payload.httpStatus to null
-        val json = runCatching { JSONObject(payload.body!!) }.getOrNull()
+        val json = parseOrderJsonObject(payload.body)
         payload.httpStatus to json
     }
 
@@ -2596,7 +2768,7 @@ class MintlayerApiV2Client(
         val url = buildApiUrl("token", clean) ?: return@withContext 400 to null
         val payload = executeGetWithRetry(url)
         if (!payload.isSuccess) return@withContext payload.httpStatus to null
-        val json = runCatching { JSONObject(payload.body!!) }.getOrNull()
+        val json = parseOrderJsonObject(payload.body)
         payload.httpStatus to json
     }
 
@@ -2617,7 +2789,7 @@ class MintlayerApiV2Client(
         val url = buildApiUrl("address", clean) ?: return@withContext 400 to null
         val payload = executeGetWithRetry(url)
         if (!payload.isSuccess) return@withContext payload.httpStatus to null
-        val json = runCatching { JSONObject(payload.body!!) }.getOrNull()
+        val json = parseOrderJsonObject(payload.body)
         payload.httpStatus to json
     }
 
@@ -2753,6 +2925,159 @@ class MintlayerApiV2Client(
 
         fun parseConfirmationsLong(json: JSONObject): Long =
             parseOptionalConfirmationsLong(json) ?: 0L
+
+        /**
+         * Parses Mintlayer Core v1.5.3 explicit `ask_decimals` / `give_decimals` fields.
+         * Critically preserves JSON `null` (unknown unissued token precision) as Kotlin `null`
+         * instead of coercing it to `0`.
+         */
+        fun parseExplicitOrderDecimalsOrNull(obj: JSONObject?, key: String): Int? {
+            if (obj == null || !obj.has(key) || obj.isNull(key)) return null
+            return when (val raw = obj.opt(key)) {
+                is Number -> {
+                    val d = raw.toDouble()
+                    if (d.isFinite() && d == kotlin.math.floor(d) && d in 0.0..18.0) d.toInt() else null
+                }
+                is String -> raw.trim().toIntOrNull()?.takeIf { it in 0..18 }
+                else -> null
+            }
+        }
+
+        /**
+         * Returns `true` when [obj] explicitly includes [key] with JSON `null` (Core v1.5.3
+         * unknown precision for an unissued token reference).
+         */
+        fun hasExplicitNullOrderDecimals(obj: JSONObject?, key: String): Boolean {
+            if (obj == null) return false
+            return obj.has(key) && obj.isNull(key)
+        }
+
+        /**
+         * Preserves lossless unsigned 64-bit integer values (`> Long.MAX_VALUE`, such as `u64::MAX`
+         * = `18446744073709551615` in Mintlayer Core v1.5.3 `rows.json`) on `"nonce"` / `"next_nonce"`
+         * fields before `org.json.JSONObject` parses them into lossy IEEE-754 `Double`s.
+         */
+        fun preserveUnsigned64OrderNonces(rawJson: String): String {
+            if (rawJson.length < 19 || !rawJson.contains("nonce")) return rawJson
+            val len = rawJson.length
+            val out = StringBuilder(len + 16)
+            var i = 0
+            var modified = false
+            while (i < len) {
+                val ch = rawJson[i]
+                if (ch != '"') {
+                    out.append(ch)
+                    i++
+                    continue
+                }
+                val strStart = i
+                i++
+                var escaped = false
+                while (i < len) {
+                    val sc = rawJson[i]
+                    if (escaped) {
+                        escaped = false
+                    } else if (sc == '\\') {
+                        escaped = true
+                    } else if (sc == '"') {
+                        i++
+                        break
+                    }
+                    i++
+                }
+                val token = rawJson.substring(strStart, i)
+                out.append(token)
+                if (token != "\"nonce\"" && token != "\"next_nonce\"") continue
+
+                var wsEnd = i
+                while (wsEnd < len && rawJson[wsEnd].isWhitespace()) wsEnd++
+                if (wsEnd >= len || rawJson[wsEnd] != ':') continue
+
+                var valStart = wsEnd + 1
+                while (valStart < len && rawJson[valStart].isWhitespace()) valStart++
+                if (valStart >= len || rawJson[valStart] !in '0'..'9') continue
+
+                var numEnd = valStart
+                while (numEnd < len && rawJson[numEnd] in '0'..'9') numEnd++
+                if (numEnd < len && (rawJson[numEnd] == '.' || rawJson[numEnd] == 'e' || rawJson[numEnd] == 'E')) {
+                    continue
+                }
+                val digits = rawJson.substring(valStart, numEnd)
+                val exceedsSignedLongMax = digits.length > 19 ||
+                    (digits.length == 19 && digits > "9223372036854775807")
+                if (exceedsSignedLongMax) {
+                    out.append(rawJson, i, valStart)
+                    out.append('"').append(digits).append('"')
+                    i = numEnd
+                    modified = true
+                }
+            }
+            return if (modified) out.toString() else rawJson
+        }
+
+        /**
+         * Parses an order or order-page JSON object while losslessly preserving unsigned 64-bit
+         * `nonce` / `next_nonce` integers (`> Long.MAX_VALUE`).
+         */
+        fun parseOrderJsonObject(rawJson: String?): JSONObject? {
+            if (rawJson.isNullOrBlank()) return null
+            return runCatching { JSONObject(preserveUnsigned64OrderNonces(rawJson)) }.getOrNull()
+        }
+
+        /**
+         * Returns `true` when an order JSON object explicitly indicates frozen state across
+         * Core v1.5.3 (`"frozen": true`) and legacy aliases (`"is_frozen": true`).
+         */
+        fun isOrderFrozen(obj: JSONObject?): Boolean {
+            if (obj == null) return false
+            return obj.optBoolean("frozen", false) || obj.optBoolean("is_frozen", false)
+        }
+
+        /**
+         * Returns `true` when an order JSON object explicitly indicates concluded state across
+         * Core v1.5.3 (`"concluded": true`) and legacy aliases (`"is_concluded": true`).
+         */
+        fun isOrderConcluded(obj: JSONObject?): Boolean {
+            if (obj == null) return false
+            return obj.optBoolean("concluded", false) || obj.optBoolean("is_concluded", false)
+        }
+
+        /**
+         * Returns `true` when the API response carries an explicit non-null `"concluded"` or
+         * `"is_concluded"` boolean flag (Core v1.5.3+).
+         */
+        fun hasExplicitOrderConcludedFlag(obj: JSONObject?): Boolean {
+            if (obj == null) return false
+            return (obj.has("concluded") && !obj.isNull("concluded")) ||
+                (obj.has("is_concluded") && !obj.isNull("is_concluded"))
+        }
+
+        /**
+         * Extracts the unsigned 64-bit order `next_nonce` / `nonce` as a clean decimal string
+         * without throwing on `u64::MAX` (`18446744073709551615`, Core v1.5.3 `rows.json`).
+         */
+        fun parseOrderNonceDisplayString(obj: JSONObject?, fallback: Long = 0L): String {
+            if (obj == null) return fallback.coerceAtLeast(0L).toString()
+            for (key in arrayOf("next_nonce", "nonce")) {
+                if (!obj.has(key) || obj.isNull(key)) continue
+                when (val raw = obj.opt(key)) {
+                    is BigInteger -> if (raw >= BigInteger.ZERO) return raw.toString()
+                    is Long -> if (raw >= 0L) return raw.toString()
+                    is Int -> if (raw >= 0) return raw.toString()
+                    is String -> {
+                        val trimmed = raw.trim()
+                        if (trimmed.isNotEmpty() && trimmed.all { it.isDigit() }) return trimmed
+                    }
+                    is Number -> {
+                        val d = raw.toDouble()
+                        if (d.isFinite() && d >= 0.0) {
+                            return BigDecimal.valueOf(d).toBigInteger().toString()
+                        }
+                    }
+                }
+            }
+            return fallback.coerceAtLeast(0L).toString()
+        }
 
         /**
          * Matches Mintlayer Core v1.5+ secondary-index catch-up HTTP 503 error payloads, including

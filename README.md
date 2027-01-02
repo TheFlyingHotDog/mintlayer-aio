@@ -40,7 +40,7 @@ Ready-to-install signed APKs are published on the [**Releases**](https://github.
 ### Explorer & Alerts (`Explorer` Tab)
 - **Built-In Mobile Block Explorer:** Universal search (`mtc1`, `mpool1`, `mdelg1`, `mmltk1`, `mordr1`, transaction IDs, block height/hash) with QR scan, Chain & Supply Pulse, Recent Blocks, and Live Mempool.
 - **Background On-Chain Alerts:** Configurable `WorkManager` rules for wallet activity, staking/rewards, orders/swaps, and network health with per-category notification channels.
-- **Mintlayer Core v1.5.2 Ready (v1.5.x):** Handles API v2 capped listings/503 responses, block 806,500 consensus safeguards, ScriptHash payment rejection, and updated protocol rules.
+- **Mintlayer Core v1.5.3 Ready (v1.5.x):** Handles API v2 schema v32 order owner discovery (`/api/v2/address/{address}/orders` with tip-pinned cursors and `409 stale_cursor` recovery), explicit `frozen`/`concluded`/`ask_decimals`/`give_decimals` order state, capped listings/503 responses, block 806,500 consensus safeguards, and ScriptHash payment rejection.
 
 ---
 

@@ -325,10 +325,19 @@ fun TradeDexHtlcBridgeCard(
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             ownOrders.forEach { own ->
+                                val isFilledReadyToConclude = !own.isFrozen && (
+                                    (own.initiallyAskedAtoms > java.math.BigInteger.ZERO &&
+                                        own.remainingAskAtoms <= java.math.BigInteger.ZERO) ||
+                                    (own.initiallyGivenAtoms > java.math.BigInteger.ZERO &&
+                                        own.remainingGiveAtoms <= java.math.BigInteger.ZERO)
+                                )
                                 Surface(
                                     color = ObsidianBackground,
                                     shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, MintlayerGreen.copy(alpha = 0.5f)),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (own.isFrozen) FieryRed.copy(alpha = 0.7f) else MintlayerGreen.copy(alpha = 0.5f)
+                                    ),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -352,10 +361,31 @@ fun TradeDexHtlcBridgeCard(
                                                 )
                                             }
                                             Text(
-                                                text = "${String.format(Locale.US, "%.1f%%", own.fillPercent)} FILLED",
-                                                color = WhaleGold,
+                                                text = when {
+                                                    own.isFrozen -> "FROZEN"
+                                                    isFilledReadyToConclude -> "100% FILLED"
+                                                    else -> "${String.format(Locale.US, "%.1f%%", own.fillPercent)} FILLED"
+                                                },
+                                                color = when {
+                                                    own.isFrozen -> FieryRed
+                                                    isFilledReadyToConclude -> MintlayerGreen
+                                                    else -> WhaleGold
+                                                },
                                                 fontFamily = RobotoMonoFontFamily,
                                                 fontWeight = FontWeight.Bold,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                        if (own.isFrozen) {
+                                            Text(
+                                                text = "Order is frozen on-chain (cannot be filled). Conclude to reclaim locked balances.",
+                                                color = FieryRed,
+                                                fontSize = 11.sp
+                                            )
+                                        } else if (isFilledReadyToConclude) {
+                                            Text(
+                                                text = "Order is fully filled and awaiting conclusion. Tap Conclude to claim proceeds.",
+                                                color = MintlayerGreen,
                                                 fontSize = 11.sp
                                             )
                                         }

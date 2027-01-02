@@ -122,7 +122,13 @@ sealed class ExplorerEntityResult {
         val remainingAsk: String,
         val concludeDestination: String,
         val nextNonce: Long,
-        val fillPercent: Double
+        val fillPercent: Double,
+        val isFrozen: Boolean = false,
+        val isConcluded: Boolean = false,
+        val isFilledUnconcluded: Boolean = false,
+        val askDecimals: Int? = null,
+        val giveDecimals: Int? = null,
+        val nonceDisplay: String = nextNonce.toString()
     ) : ExplorerEntityResult()
 }
 
@@ -416,12 +422,35 @@ class MobileBlockExplorerEngine(
                 val remGive = remGiveObj?.optString("decimal", "0").orEmpty().ifBlank { "0" }
                 val initAsk = initAskObj?.optString("decimal", "0").orEmpty().ifBlank { "0" }
                 val remAsk = remAskObj?.optString("decimal", "0").orEmpty().ifBlank { "0" }
+                val initGiveAtoms = initGiveObj?.optString("atoms", "")?.trim()?.toBigIntegerOrNull()
+                val remGiveAtoms = remGiveObj?.optString("atoms", "")?.trim()?.toBigIntegerOrNull()
+                val initAskAtoms = initAskObj?.optString("atoms", "")?.trim()?.toBigIntegerOrNull()
+                val remAskAtoms = remAskObj?.optString("atoms", "")?.trim()?.toBigIntegerOrNull()
                 val initGVal = initGive.toDoubleOrNull() ?: 0.0
                 val remGVal = remGive.toDoubleOrNull() ?: 0.0
-                val fillPct = if (initGVal > 0.0) (((initGVal - remGVal) / initGVal) * 100.0).coerceIn(0.0, 100.0) else 0.0
-                val nonce = obj.optString("next_nonce", "").toLongOrNull()
-                    ?: obj.optString("nonce", "").toLongOrNull()
-                    ?: obj.optLong("next_nonce", obj.optLong("nonce", 0L))
+                val initAVal = initAsk.toDoubleOrNull() ?: 0.0
+                val remAVal = remAsk.toDoubleOrNull() ?: 0.0
+                val isAskExhausted = (remAskAtoms != null && initAskAtoms != null && initAskAtoms > java.math.BigInteger.ZERO && remAskAtoms <= java.math.BigInteger.ZERO) ||
+                    (remAskAtoms == null && initAVal > 0.0 && remAVal <= 0.0)
+                val isGiveExhausted = (remGiveAtoms != null && initGiveAtoms != null && initGiveAtoms > java.math.BigInteger.ZERO && remGiveAtoms <= java.math.BigInteger.ZERO) ||
+                    (remGiveAtoms == null && initGVal > 0.0 && remGVal <= 0.0)
+                val fillPct = when {
+                    isAskExhausted -> 100.0
+                    initGiveAtoms != null && initGiveAtoms > java.math.BigInteger.ZERO &&
+                        remGiveAtoms != null && remGiveAtoms in java.math.BigInteger.ZERO..initGiveAtoms -> {
+                        ((initGiveAtoms - remGiveAtoms).toDouble() / initGiveAtoms.toDouble() * 100.0)
+                            .coerceIn(0.0, 100.0)
+                    }
+                    initGVal > 0.0 -> (((initGVal - remGVal) / initGVal) * 100.0).coerceIn(0.0, 100.0)
+                    else -> 0.0
+                }
+                val nonceDisplay = MintlayerApiV2Client.parseOrderNonceDisplayString(obj, 0L)
+                val nonce = nonceDisplay.toLongOrNull() ?: 0L
+                val isFrozen = MintlayerApiV2Client.isOrderFrozen(obj)
+                val isConcluded = MintlayerApiV2Client.isOrderConcluded(obj)
+                val isFilledUnconcluded = !isConcluded && !isFrozen && (isAskExhausted || isGiveExhausted)
+                val askDecimals = MintlayerApiV2Client.parseExplicitOrderDecimalsOrNull(obj, "ask_decimals")
+                val giveDecimals = MintlayerApiV2Client.parseExplicitOrderDecimalsOrNull(obj, "give_decimals")
 
                 Result.success(
                     ExplorerEntityResult.DexOrder(
@@ -434,7 +463,13 @@ class MobileBlockExplorerEngine(
                         remainingAsk = remAsk,
                         concludeDestination = obj.optString("conclude_destination", ""),
                         nextNonce = nonce,
-                        fillPercent = fillPct
+                        fillPercent = fillPct,
+                        isFrozen = isFrozen,
+                        isConcluded = isConcluded,
+                        isFilledUnconcluded = isFilledUnconcluded,
+                        askDecimals = askDecimals,
+                        giveDecimals = giveDecimals,
+                        nonceDisplay = nonceDisplay
                     )
                 )
             }

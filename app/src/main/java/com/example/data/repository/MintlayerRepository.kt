@@ -3045,7 +3045,7 @@ class MintlayerRepository(
      */
     private fun recomputeObservableVenueReserves() {
         val nativeOrders = _liveAtomicSwapOrders.value.filter {
-            !it.isRealHtlcContract && it.htlcState != "CONCLUDED / FILLED"
+            !it.isRealHtlcContract && !it.htlcState.startsWith("CONCLUDED", ignoreCase = true)
         }
         val dexLockedMl = nativeOrders.sumOf { it.lockedMlAmount.coerceAtLeast(0.0) }
         val dexBookMl = _liveExchangeOrderBooks.value[ExchangeType.MINTLAYER_DEX]?.totalVisibleLiquidityMl ?: 0.0
@@ -3147,7 +3147,11 @@ class MintlayerRepository(
         val existingOrdersById = _liveAtomicSwapOrders.value.associateBy { it.id }
         val orderSweepNowMs = System.currentTimeMillis()
         val spotUsd = if (lastCoinGeckoSyncMs.get() == 0L) 0.0 else _marketOverview.value.price
-        val parsedOrdersListing = MintlayerApiV2Client.parsePossiblyTruncatedJsonArray(validBody, "orders", "data")
+        val parsedOrdersListing = MintlayerApiV2Client.parsePossiblyTruncatedJsonArray(
+            MintlayerApiV2Client.preserveUnsigned64OrderNonces(validBody),
+            "orders",
+            "data"
+        )
         val fetchedDexEndpoint = parsedOrdersListing != null
         if (fetchedDexEndpoint) {
             val arr = parsedOrdersListing!!.items
@@ -3254,19 +3258,29 @@ class MintlayerRepository(
                             null
                         }
 
+                        // Core v1.5.3 exposes explicit `give_decimals` / `ask_decimals` (null when unissued token precision is unknown).
+                        // When precision is explicitly `null` and no token issuance exists, follow Core v1.5.3's display-only
+                        // zero-scale fallback instead of mistakenly dividing raw atoms by 10^11.
+                        val explicitGiveDecimals = MintlayerApiV2Client.parseExplicitOrderDecimalsOrNull(obj, "give_decimals")
+                        val explicitAskDecimals = MintlayerApiV2Client.parseExplicitOrderDecimalsOrNull(obj, "ask_decimals")
+                        val hasExplicitNullGiveDec = MintlayerApiV2Client.hasExplicitNullOrderDecimals(obj, "give_decimals")
+                        val hasExplicitNullAskDec = MintlayerApiV2Client.hasExplicitNullOrderDecimals(obj, "ask_decimals")
+
                         val giveDecimals = if (giveIsCoin) {
-                            11
+                            explicitGiveDecimals ?: 11
                         } else {
-                            giveMeta?.numberOfDecimals
+                            explicitGiveDecimals
+                                ?: giveMeta?.takeIf { it.symbol.isNotBlank() }?.numberOfDecimals
                                 ?: giveCurrencyObj?.optInt("number_of_decimals", -1)?.takeIf { it in 0..18 }
-                                ?: 11
+                                ?: if (hasExplicitNullGiveDec) 0 else (giveMeta?.numberOfDecimals ?: 11)
                         }
                         val askDecimals = if (askIsCoin) {
-                            11
+                            explicitAskDecimals ?: 11
                         } else {
-                            askMeta?.numberOfDecimals
+                            explicitAskDecimals
+                                ?: askMeta?.takeIf { it.symbol.isNotBlank() }?.numberOfDecimals
                                 ?: askCurrencyObj?.optInt("number_of_decimals", -1)?.takeIf { it in 0..18 }
-                                ?: 11
+                                ?: if (hasExplicitNullAskDec) 0 else (askMeta?.numberOfDecimals ?: 11)
                         }
 
                         val giveSymbol = if (giveIsCoin) {
@@ -3286,11 +3300,18 @@ class MintlayerRepository(
                                 ?: askTokenId.take(12).ifBlank { "TOKEN" }
                         }
 
-                        val giveBal = parseCurrencyAwareOrderAmount(
-                            amountOrWrapperObj = obj.optJSONObject("give_balance") ?: giveCurrencyObj?.optJSONObject("amount"),
+                        val giveBalObj = obj.optJSONObject("give_balance") ?: giveCurrencyObj?.optJSONObject("amount")
+                        val giveBalBd = parseCurrencyAwareOrderAmount(
+                            amountOrWrapperObj = giveBalObj,
                             currencyType = if (giveIsCoin) "Coin" else "Token",
                             tokenDecimals = giveDecimals
-                        )?.toDouble() ?: 0.0
+                        )
+                        val giveBal = giveBalBd?.toDouble() ?: 0.0
+                        val exactGiveBalanceAtoms = giveBalObj?.optString("atoms", "")?.trim()?.toBigIntegerOrNull()
+                            ?: giveBalObj?.optJSONObject("amount")?.optString("atoms", "")?.trim()?.toBigIntegerOrNull()
+                            ?: giveBalBd?.multiply(BigDecimal.TEN.pow(giveDecimals.coerceIn(0, 18)))
+                                ?.setScale(0, java.math.RoundingMode.DOWN)
+                                ?.toBigInteger()
 
                         val askBalObj = obj.optJSONObject("ask_balance") ?: askCurrencyObj?.optJSONObject("amount")
                         val askBalBd = parseCurrencyAwareOrderAmount(
@@ -3305,17 +3326,23 @@ class MintlayerRepository(
                                 ?.setScale(0, java.math.RoundingMode.DOWN)
                                 ?.toBigInteger()
 
+                        val initGiveObj = obj.optJSONObject("initially_given")
                         val initGive = parseCurrencyAwareOrderAmount(
-                            amountOrWrapperObj = obj.optJSONObject("initially_given"),
+                            amountOrWrapperObj = initGiveObj,
                             currencyType = if (giveIsCoin) "Coin" else "Token",
                             tokenDecimals = giveDecimals
                         )?.toDouble() ?: giveBal
+                        val exactInitGiveAtoms = initGiveObj?.optString("atoms", "")?.trim()?.toBigIntegerOrNull()
+                            ?: initGiveObj?.optJSONObject("amount")?.optString("atoms", "")?.trim()?.toBigIntegerOrNull()
 
+                        val initAskObj = obj.optJSONObject("initially_asked")
                         val initAsk = parseCurrencyAwareOrderAmount(
-                            amountOrWrapperObj = obj.optJSONObject("initially_asked"),
+                            amountOrWrapperObj = initAskObj,
                             currencyType = if (askIsCoin) "Coin" else "Token",
                             tokenDecimals = askDecimals
                         )?.toDouble() ?: askBal
+                        val exactInitAskAtoms = initAskObj?.optString("atoms", "")?.trim()?.toBigIntegerOrNull()
+                            ?: initAskObj?.optJSONObject("amount")?.optString("atoms", "")?.trim()?.toBigIntegerOrNull()
 
                         val lockedMl = if (giveIsCoin) giveBal else 0.0
                         val askedMl = if (askIsCoin) askBal else 0.0
@@ -3356,18 +3383,43 @@ class MintlayerRepository(
                         val impliedTokenUsd = impliedMlPerToken * spotUsd
 
                         val direction = "$giveSymbol \u2192 $askSymbol"
-                        val fillProgressPct = if (initGive > 0.0 && giveBal in 0.0..initGive && initGive > giveBal + 1e-9) {
-                            (((initGive - giveBal) / initGive) * 100.0).coerceIn(0.0, 100.0)
-                        } else {
-                            0.0
+                        val isAskExhausted = (exactAskBalanceAtoms != null && exactAskBalanceAtoms <= java.math.BigInteger.ZERO) ||
+                            (exactAskBalanceAtoms == null && askBal <= 0.0)
+                        val isGiveExhausted = (exactGiveBalanceAtoms != null && exactGiveBalanceAtoms <= java.math.BigInteger.ZERO) ||
+                            (exactGiveBalanceAtoms == null && giveBal <= 0.0)
+                        val fillProgressPct = when {
+                            ((exactInitAskAtoms != null && exactInitAskAtoms > java.math.BigInteger.ZERO) || initAsk > 0.0) &&
+                                isAskExhausted -> 100.0
+                            exactInitGiveAtoms != null && exactInitGiveAtoms > java.math.BigInteger.ZERO &&
+                                exactGiveBalanceAtoms != null && exactGiveBalanceAtoms in java.math.BigInteger.ZERO..exactInitGiveAtoms &&
+                                exactInitGiveAtoms > exactGiveBalanceAtoms -> {
+                                ((exactInitGiveAtoms - exactGiveBalanceAtoms).toDouble() / exactInitGiveAtoms.toDouble() * 100.0)
+                                    .coerceIn(0.0, 100.0)
+                            }
+                            initGive > 0.0 && giveBal in 0.0..initGive && initGive > giveBal + 1e-9 -> {
+                                (((initGive - giveBal) / initGive) * 100.0).coerceIn(0.0, 100.0)
+                            }
+                            else -> 0.0
                         }
                         val fillPctInt = if (fillProgressPct > 0.0) {
                             fillProgressPct.roundToInt().coerceIn(1, 100)
                         } else {
                             0
                         }
-                        val isClosedOrFilled = giveBal <= 0.0 && askBal <= 0.0
+                        val isExplicitlyConcluded = MintlayerApiV2Client.isOrderConcluded(obj)
+                        val isExplicitlyFrozen = MintlayerApiV2Client.isOrderFrozen(obj)
+                        val hasExplicitConcluded = MintlayerApiV2Client.hasExplicitOrderConcludedFlag(obj)
+                        val isZeroBalances = isGiveExhausted && isAskExhausted
+                        val isOrderExhausted = isAskExhausted || isGiveExhausted
+                        val isClosedOrFilled = isExplicitlyConcluded || (!hasExplicitConcluded && isZeroBalances)
                         val stateLabel = when {
+                            isExplicitlyConcluded -> if (fillProgressPct > 0.0 || isZeroBalances || isAskExhausted) {
+                                "CONCLUDED / FILLED"
+                            } else {
+                                "CONCLUDED / CANCELLED"
+                            }
+                            isExplicitlyFrozen -> "FROZEN"
+                            isOrderExhausted && hasExplicitConcluded -> "FILLED (UNCONCLUDED)"
                             isClosedOrFilled -> "CONCLUDED / FILLED"
                             fillProgressPct > 0.0 -> String.format(Locale.US, "PARTIAL FILL (%.1f%%)", fillProgressPct)
                             else -> "OPEN ON-CHAIN ORDER"
@@ -3577,10 +3629,9 @@ class MintlayerRepository(
                                 continue
                             }
 
-                            val isExplicitlyConcluded = liveDetail != null && (
-                                liveDetail.optBoolean("concluded", false) ||
-                                    liveDetail.optBoolean("is_concluded", false)
-                                )
+                            val isExplicitlyConcluded = MintlayerApiV2Client.isOrderConcluded(liveDetail)
+                            val isExplicitlyFrozen = MintlayerApiV2Client.isOrderFrozen(liveDetail)
+                            val hasExplicitConcluded = MintlayerApiV2Client.hasExplicitOrderConcludedFlag(liveDetail)
                             val liveGiveCurrency = liveDetail?.optJSONObject("give_currency")
                             val liveAskCurrency = liveDetail?.optJSONObject("ask_currency")
                             val liveGiveType = (liveGiveCurrency?.optString("type", "")
@@ -3599,19 +3650,32 @@ class MintlayerRepository(
                             val liveAskTid = (liveAskCurrency?.optString("token_id", "")
                                 ?: liveDetail?.optJSONObject("initially_asked")?.optString("token_id", ""))
                                 .orEmpty().trim()
+                            val prevKnownOrder = existingOrdersById[gone.orderKey]
                             val liveGiveDecs = if (liveGiveIsCoin || liveGiveTid.isBlank()) {
-                                11
+                                MintlayerApiV2Client.parseExplicitOrderDecimalsOrNull(liveDetail, "give_decimals") ?: 11
                             } else {
-                                runCatching {
-                                    withTimeoutOrNull(2_000L) { apiV2Client.resolveTokenMetadata(liveGiveTid) }
-                                }.getOrNull()?.numberOfDecimals ?: 11
+                                MintlayerApiV2Client.parseExplicitOrderDecimalsOrNull(liveDetail, "give_decimals")
+                                    ?: runCatching {
+                                        withTimeoutOrNull(2_000L) { apiV2Client.resolveTokenMetadata(liveGiveTid) }
+                                    }.getOrNull()?.numberOfDecimals
+                                    ?: if (MintlayerApiV2Client.hasExplicitNullOrderDecimals(liveDetail, "give_decimals")) {
+                                        0
+                                    } else {
+                                        prevKnownOrder?.giveTokenDecimals ?: 11
+                                    }
                             }
                             val liveAskDecs = if (liveAskIsCoin || liveAskTid.isBlank()) {
-                                11
+                                MintlayerApiV2Client.parseExplicitOrderDecimalsOrNull(liveDetail, "ask_decimals") ?: 11
                             } else {
-                                runCatching {
-                                    withTimeoutOrNull(2_000L) { apiV2Client.resolveTokenMetadata(liveAskTid) }
-                                }.getOrNull()?.numberOfDecimals ?: 11
+                                MintlayerApiV2Client.parseExplicitOrderDecimalsOrNull(liveDetail, "ask_decimals")
+                                    ?: runCatching {
+                                        withTimeoutOrNull(2_000L) { apiV2Client.resolveTokenMetadata(liveAskTid) }
+                                    }.getOrNull()?.numberOfDecimals
+                                    ?: if (MintlayerApiV2Client.hasExplicitNullOrderDecimals(liveDetail, "ask_decimals")) {
+                                        0
+                                    } else {
+                                        prevKnownOrder?.askTokenDecimals ?: 11
+                                    }
                             }
 
                             val liveGiveRem = liveDetail?.let { detail ->
@@ -3628,45 +3692,248 @@ class MintlayerRepository(
                                     tokenDecimals = liveAskDecs
                                 )
                             }
-                            val liveInitAsk = liveDetail?.let { detail ->
+                            val liveInitGiveObj = liveDetail?.optJSONObject("initially_given")
+                            val liveInitGive = liveDetail?.let {
                                 parseCurrencyAwareOrderAmount(
-                                    amountOrWrapperObj = detail.optJSONObject("initially_asked"),
+                                    amountOrWrapperObj = liveInitGiveObj,
+                                    currencyType = if (liveGiveIsCoin) "Coin" else "Token",
+                                    tokenDecimals = liveGiveDecs
+                                )
+                            }
+                            val liveInitAskObj = liveDetail?.optJSONObject("initially_asked")
+                            val liveInitAsk = liveDetail?.let {
+                                parseCurrencyAwareOrderAmount(
+                                    amountOrWrapperObj = liveInitAskObj,
                                     currencyType = if (liveAskIsCoin) "Coin" else "Token",
                                     tokenDecimals = liveAskDecs
                                 )
                             }
 
-                            // If direct /order/{id} confirms the order is STILL OPEN with remaining balance,
-                            // never mark it CONCLUDED/CANCELLED AND preserve it in parsedDexOrders (P2-16).
+                            val liveGiveAtoms = liveDetail?.optJSONObject("give_balance")
+                                ?.optString("atoms", "")?.trim()?.toBigIntegerOrNull()
+                                ?: liveDetail?.optJSONObject("give_balance")?.optJSONObject("amount")
+                                    ?.optString("atoms", "")?.trim()?.toBigIntegerOrNull()
+                                ?: liveGiveRem?.multiply(BigDecimal.TEN.pow(liveGiveDecs.coerceIn(0, 18)))
+                                    ?.setScale(0, java.math.RoundingMode.DOWN)
+                                    ?.toBigInteger()
+                            val liveAskAtoms = liveDetail?.optJSONObject("ask_balance")
+                                ?.optString("atoms", "")?.trim()?.toBigIntegerOrNull()
+                                ?: liveDetail?.optJSONObject("ask_balance")?.optJSONObject("amount")
+                                    ?.optString("atoms", "")?.trim()?.toBigIntegerOrNull()
+                                ?: liveAskRem?.multiply(BigDecimal.TEN.pow(liveAskDecs.coerceIn(0, 18)))
+                                    ?.setScale(0, java.math.RoundingMode.DOWN)
+                                    ?.toBigInteger()
+                            val liveInitGiveAtoms = liveInitGiveObj
+                                ?.optString("atoms", "")?.trim()?.toBigIntegerOrNull()
+                                ?: liveInitGiveObj?.optJSONObject("amount")
+                                    ?.optString("atoms", "")?.trim()?.toBigIntegerOrNull()
+                            val liveInitAskAtoms = liveInitAskObj
+                                ?.optString("atoms", "")?.trim()?.toBigIntegerOrNull()
+                                ?: liveInitAskObj?.optJSONObject("amount")
+                                    ?.optString("atoms", "")?.trim()?.toBigIntegerOrNull()
+
+                            // If direct /order/{id} confirms the order is STILL UNCONCLUDED (explicitly `concluded: false`
+                            // in Core v1.5.3, or positive remaining balance on pre-v1.5.3 servers), never mark it
+                            // CONCLUDED/CANCELLED AND update its live frozen/exhausted/partial-fill state accurately (P2-16).
                             val stillOpenOnChain = liveDetail != null &&
                                 !isExplicitlyConcluded &&
-                                ((liveGiveRem != null && liveGiveRem > BigDecimal("0.000000001")) ||
+                                (hasExplicitConcluded ||
+                                    (liveGiveAtoms != null && liveGiveAtoms > java.math.BigInteger.ZERO) ||
+                                    (liveAskAtoms != null && liveAskAtoms > java.math.BigInteger.ZERO) ||
+                                    (liveGiveRem != null && liveGiveRem > BigDecimal("0.000000001")) ||
                                     (liveAskRem != null && liveAskRem > BigDecimal("0.000000001")))
                             if (stillOpenOnChain) {
                                 val updatedGive = liveGiveRem?.toDouble() ?: gone.giveAmount
                                 val updatedAsk = liveAskRem?.toDouble() ?: gone.askAmount
-                                val liveAskAtoms = liveDetail?.optJSONObject("ask_balance")
-                                    ?.optString("atoms", "")?.trim()?.toBigIntegerOrNull()
-                                    ?: liveAskRem?.multiply(BigDecimal.TEN.pow(liveAskDecs.coerceIn(0, 18)))
-                                        ?.setScale(0, java.math.RoundingMode.DOWN)
-                                        ?.toBigInteger()
-                                if (abs(updatedGive - gone.giveAmount) > 1e-6 || abs(updatedAsk - gone.askAmount) > 1e-6) {
+                                val resolvedInitGive = liveInitGive?.toDouble()
+                                    ?.takeIf { it > 0.0 }
+                                    ?: gone.initiallyGivenAmount.takeIf { it > 0.0 }
+                                    ?: prevKnownOrder?.initiallyGivenAmount?.takeIf { it > 0.0 }
+                                    ?: updatedGive
+                                val resolvedInitAsk = liveInitAsk?.toDouble()
+                                    ?.takeIf { it > 0.0 }
+                                    ?: gone.initiallyAskedAmount.takeIf { it > 0.0 }
+                                    ?: prevKnownOrder?.initiallyAskedAmount?.takeIf { it > 0.0 }
+                                    ?: updatedAsk
+                                val liveAskExhausted = (liveAskAtoms != null && liveAskAtoms <= java.math.BigInteger.ZERO) ||
+                                    (liveAskAtoms == null && updatedAsk <= 0.0)
+                                val liveGiveExhausted = (liveGiveAtoms != null && liveGiveAtoms <= java.math.BigInteger.ZERO) ||
+                                    (liveGiveAtoms == null && updatedGive <= 0.0)
+                                val refreshedFillProgressPct = when {
+                                    ((liveInitAskAtoms != null && liveInitAskAtoms > java.math.BigInteger.ZERO) || resolvedInitAsk > 0.0) &&
+                                        liveAskExhausted -> 100.0
+                                    liveInitGiveAtoms != null && liveInitGiveAtoms > java.math.BigInteger.ZERO &&
+                                        liveGiveAtoms != null && liveGiveAtoms in java.math.BigInteger.ZERO..liveInitGiveAtoms &&
+                                        liveInitGiveAtoms > liveGiveAtoms -> {
+                                        ((liveInitGiveAtoms - liveGiveAtoms).toDouble() / liveInitGiveAtoms.toDouble() * 100.0)
+                                            .coerceIn(0.0, 100.0)
+                                    }
+                                    resolvedInitGive > 0.0 && updatedGive in 0.0..resolvedInitGive && resolvedInitGive > updatedGive + 1e-9 -> {
+                                        (((resolvedInitGive - updatedGive) / resolvedInitGive) * 100.0).coerceIn(0.0, 100.0)
+                                    }
+                                    else -> 0.0
+                                }
+                                val refreshedFillPctInt = if (refreshedFillProgressPct > 0.0) {
+                                    refreshedFillProgressPct.roundToInt().coerceIn(1, 100)
+                                } else {
+                                    0
+                                }
+                                val refreshedState = when {
+                                    isExplicitlyFrozen -> "FROZEN"
+                                    hasExplicitConcluded && (liveAskExhausted || liveGiveExhausted) -> "FILLED (UNCONCLUDED)"
+                                    refreshedFillProgressPct > 0.0 -> String.format(Locale.US, "PARTIAL FILL (%.1f%%)", refreshedFillProgressPct)
+                                    else -> "OPEN ON-CHAIN ORDER"
+                                }
+                                val hasRefreshedDelta = abs(updatedGive - gone.giveAmount) > 1e-6 ||
+                                    abs(updatedAsk - gone.askAmount) > 1e-6 ||
+                                    abs(resolvedInitGive - gone.initiallyGivenAmount) > 1e-6 ||
+                                    abs(resolvedInitAsk - gone.initiallyAskedAmount) > 1e-6 ||
+                                    refreshedState != gone.htlcState
+                                if (hasRefreshedDelta) {
                                     val refreshedEntity = gone.copy(
                                         giveAmount = updatedGive,
                                         askAmount = updatedAsk,
+                                        initiallyGivenAmount = resolvedInitGive,
+                                        initiallyAskedAmount = resolvedInitAsk,
+                                        htlcState = refreshedState,
                                         lastUpdatedAtMs = orderSweepNowMs
                                     )
                                     seenDexOrdersCache[gone.orderKey] = refreshedEntity
                                     seenUpdatesToPersist.add(refreshedEntity)
                                 }
-                                existingOrdersById[gone.orderKey]?.let { prev ->
+                                val refreshedImpliedMlPerToken = when {
+                                    liveGiveIsCoin && !liveAskIsCoin && updatedAsk > 0.0 -> updatedGive / updatedAsk
+                                    !liveGiveIsCoin && liveAskIsCoin && updatedGive > 0.0 -> updatedAsk / updatedGive
+                                    liveGiveIsCoin && !liveAskIsCoin && resolvedInitAsk > 0.0 -> resolvedInitGive / resolvedInitAsk
+                                    !liveGiveIsCoin && liveAskIsCoin && resolvedInitGive > 0.0 -> resolvedInitAsk / resolvedInitGive
+                                    else -> prevKnownOrder?.impliedMlPerToken ?: 0.0
+                                }
+                                val refreshedImpliedTokenUsd = refreshedImpliedMlPerToken * spotUsd
+                                if (prevKnownOrder != null) {
+                                    val prev = prevKnownOrder
+                                    val refreshedMlAmount = when {
+                                        prev.giveAssetSymbol.equals("ML", ignoreCase = true) -> updatedGive
+                                        prev.askAssetSymbol.equals("ML", ignoreCase = true) -> updatedAsk
+                                        else -> prev.mlAmount
+                                    }
+                                    val refreshedCounterAmount = when {
+                                        !prev.giveAssetSymbol.equals("ML", ignoreCase = true) -> updatedGive
+                                        !prev.askAssetSymbol.equals("ML", ignoreCase = true) -> updatedAsk
+                                        else -> prev.counterTokenAmount
+                                    }
+                                    val refreshedCounterDecimals = when {
+                                        !liveGiveIsCoin -> liveGiveDecs
+                                        !liveAskIsCoin -> liveAskDecs
+                                        else -> prev.counterTokenDecimals
+                                    }
                                     parsedDexOrders.add(
                                         prev.copy(
+                                            mlAmount = refreshedMlAmount,
                                             giveAmount = updatedGive,
+                                            initiallyGivenAmount = resolvedInitGive,
                                             askAmount = updatedAsk,
+                                            initiallyAskedAmount = resolvedInitAsk,
+                                            fillPercent = refreshedFillPctInt,
+                                            fillProgressPercent = refreshedFillProgressPct,
+                                            htlcState = refreshedState,
                                             lockedMlAmount = if (prev.giveAssetSymbol.equals("ML", ignoreCase = true)) updatedGive else 0.0,
                                             askedMlAmount = if (prev.askAssetSymbol.equals("ML", ignoreCase = true)) updatedAsk else 0.0,
+                                            counterTokenDecimals = refreshedCounterDecimals,
+                                            counterTokenAmount = refreshedCounterAmount,
+                                            impliedMlPerToken = refreshedImpliedMlPerToken,
+                                            impliedTokenUsdPrice = refreshedImpliedTokenUsd,
+                                            giveTokenDecimals = liveGiveDecs,
+                                            askTokenDecimals = liveAskDecs,
                                             askBalanceAtoms = liveAskAtoms ?: prev.askBalanceAtoms
+                                        )
+                                    )
+                                } else {
+                                    // Cold-start after Room hydration from seen_dex_orders: reconstruct AtomicSwapOrder
+                                    // from authoritative liveDetail + persisted Room baseline so verified off-page-1
+                                    // unconcluded orders remain visible and up-to-date in liveAtomicSwapOrders.
+                                    val refreshedGiveSym = if (liveGiveIsCoin) "ML" else {
+                                        gone.giveAssetSymbol.ifBlank { liveGiveTid.take(12).ifBlank { "TOKEN" } }
+                                    }
+                                    val refreshedAskSym = if (liveAskIsCoin) "ML" else {
+                                        gone.askAssetSymbol.ifBlank { liveAskTid.take(12).ifBlank { "TOKEN" } }
+                                    }
+                                    val refreshedConcludeDest = (liveDetail.optString("conclude_destination", "")
+                                        .ifBlank { liveDetail.optString("conclude_key", "") })
+                                        .trim()
+                                    val refreshedMakerLabel = classifyAddressHeuristically(refreshedConcludeDest).labelType
+                                    val refreshedMlAmount = when {
+                                        liveGiveIsCoin -> updatedGive
+                                        liveAskIsCoin -> updatedAsk
+                                        else -> 0.0
+                                    }
+                                    val refreshedCounterSym = when {
+                                        !liveGiveIsCoin -> refreshedGiveSym
+                                        !liveAskIsCoin -> refreshedAskSym
+                                        else -> ""
+                                    }
+                                    val refreshedCounterTid = when {
+                                        !liveGiveIsCoin -> liveGiveTid
+                                        !liveAskIsCoin -> liveAskTid
+                                        else -> ""
+                                    }
+                                    val refreshedCounterDecs = when {
+                                        !liveGiveIsCoin -> liveGiveDecs
+                                        !liveAskIsCoin -> liveAskDecs
+                                        else -> 11
+                                    }
+                                    val refreshedCounterAmt = when {
+                                        !liveGiveIsCoin -> updatedGive
+                                        !liveAskIsCoin -> updatedAsk
+                                        else -> 0.0
+                                    }
+                                    val refreshedImpliedMlUsd = if (
+                                        (refreshedCounterSym.equals("USDT", ignoreCase = true) ||
+                                            refreshedCounterSym.equals("USDC", ignoreCase = true)) &&
+                                        refreshedImpliedMlPerToken > 0.0
+                                    ) {
+                                        (1.0 / refreshedImpliedMlPerToken).takeIf { it > 0.00001 && !it.isNaN() && !it.isInfinite() } ?: spotUsd
+                                    } else {
+                                        spotUsd
+                                    }
+                                    parsedDexOrders.add(
+                                        AtomicSwapOrder(
+                                            id = gone.orderKey,
+                                            orderIdBech32 = gone.orderIdBech32,
+                                            direction = "$refreshedGiveSym \u2192 $refreshedAskSym",
+                                            mlAmount = refreshedMlAmount,
+                                            btcAmount = 0.0,
+                                            impliedMlUsdPrice = refreshedImpliedMlUsd,
+                                            cexSpreadBps = 0,
+                                            fillPercent = refreshedFillPctInt,
+                                            htlcState = refreshedState,
+                                            makerWallet = refreshedConcludeDest.ifBlank { gone.orderIdBech32 },
+                                            makerLabel = refreshedMakerLabel,
+                                            btcHtlcScriptAddress = refreshedCounterTid,
+                                            timelockBlocksRemaining = 0,
+                                            guardrailLine = "MINTLAYER API v2 LIVE DEX ORDER (${gone.orderIdBech32})",
+                                            timestamp = if (hasRefreshedDelta) orderSweepNowMs else gone.lastUpdatedAtMs,
+                                            giveAssetSymbol = refreshedGiveSym,
+                                            giveTokenId = liveGiveTid,
+                                            giveAmount = updatedGive,
+                                            initiallyGivenAmount = resolvedInitGive,
+                                            askAssetSymbol = refreshedAskSym,
+                                            askTokenId = liveAskTid,
+                                            askAmount = updatedAsk,
+                                            initiallyAskedAmount = resolvedInitAsk,
+                                            lockedMlAmount = if (liveGiveIsCoin) updatedGive else 0.0,
+                                            askedMlAmount = if (liveAskIsCoin) updatedAsk else 0.0,
+                                            counterTokenSymbol = refreshedCounterSym,
+                                            counterTokenId = refreshedCounterTid,
+                                            counterTokenDecimals = refreshedCounterDecs,
+                                            counterTokenAmount = refreshedCounterAmt,
+                                            fillProgressPercent = refreshedFillProgressPct,
+                                            impliedMlPerToken = refreshedImpliedMlPerToken,
+                                            impliedTokenUsdPrice = refreshedImpliedTokenUsd,
+                                            dexOrBridgeVenue = DexAndBridgeVenue.NATIVE_DEX,
+                                            isRealHtlcContract = false,
+                                            giveTokenDecimals = liveGiveDecs,
+                                            askTokenDecimals = liveAskDecs,
+                                            askBalanceAtoms = liveAskAtoms
                                         )
                                     )
                                 }
@@ -3766,7 +4033,9 @@ class MintlayerRepository(
             }
 
             if (fetchedDexEndpoint || discoveredRealHtlcContracts.isNotEmpty()) {
-                val activeDexCount = parsedDexOrders.count { it.htlcState != "CONCLUDED / FILLED" }
+                val activeDexCount = parsedDexOrders.count {
+                    !it.htlcState.startsWith("CONCLUDED", ignoreCase = true)
+                }
                 _marketOverview.update { cur -> cur.copy(activeDexOrders = activeDexCount) }
                 val merged = (parsedDexOrders + discoveredRealHtlcContracts.valuesSnapshot().sortedByDescending { it.timestamp })
                     .distinctBy { it.id }

@@ -248,14 +248,14 @@ data class PoolOpsCoreUpgradeReadiness(
     }
 
     companion object {
-        const val CORE_RECOMMENDED_VERSION = "1.5.2"
+        const val CORE_RECOMMENDED_VERSION = "1.5.3"
         const val CORE_MAX_AUDITED_VERSION = CORE_RECOMMENDED_VERSION
         const val CORE_MAX_AUDITED_MAJOR = 1
         const val CORE_MAX_AUDITED_MINOR = 5
-        const val CORE_MAX_AUDITED_PATCH = 2
+        const val CORE_MAX_AUDITED_PATCH = 3
         const val CORE_V150_TARGET_VERSION = CORE_RECOMMENDED_VERSION
         const val CORE_V150_MAINNET_FORK_HEIGHT = 806_500L
-        const val SUPPORTED_CORE_RANGE = "v1.5.0-v1.5.2 (>=1.5.0 <=1.5.2)"
+        const val SUPPORTED_CORE_RANGE = "v1.5.0-v1.5.3 (>=1.5.0 <=1.5.3)"
         const val COMPAT_STATUS_COMPATIBLE = "compatible"
         const val COMPAT_STATUS_UPGRADE_REQUIRED = "upgrade_required_below_min"
         const val COMPAT_STATUS_UNSUPPORTED_NEWER = "unsupported_newer_core"
@@ -266,8 +266,8 @@ data class PoolOpsCoreUpgradeReadiness(
         )
 
         /**
-         * Normalizes target version labels (e.g. `"v1.5.2"`, `"vv1.5.2"`, `"1.5.2"`) by stripping
-         * leading `v`/`V` prefixes so UI strings never render `"vv1.5.2"`.
+         * Normalizes target version labels (e.g. `"v1.5.3"`, `"vv1.5.3"`, `"1.5.3"`) by stripping
+         * leading `v`/`V` prefixes so UI strings never render `"vv1.5.3"`.
          */
         fun normalizeTargetVersion(raw: String?): String {
             val cleaned = raw?.trim().orEmpty().trimStart('v', 'V').trim()
@@ -291,7 +291,7 @@ data class PoolOpsCoreUpgradeReadiness(
 
         /**
          * Classifies a Mintlayer Core version string against the ML-PoolOps audited stable-only
-         * compatibility policy (`>=1.5.0 <=1.5.2`, no prereleases; blocks unaudited `v1.5.3+`
+         * compatibility policy (`>=1.5.0 <=1.5.3`, no prereleases; blocks unaudited `v1.5.4+`
          * and `v1.6.0+` until a new ML-PoolOps release audits and approves them).
          */
         fun classifyCoreCompatibility(
@@ -321,9 +321,9 @@ data class PoolOpsCoreUpgradeReadiness(
 
         /**
          * Checks whether a Mintlayer Core `node_version` string (e.g.
-         * `"mintlayer-core v1.5.1 (RBB Lab Official)"`, `"1.5.0"`, `"v1.5.2"`) satisfies the
-         * ML-PoolOps audited stable Core range `>=1.5.0 <=1.5.2` (rejecting prereleases
-         * such as `-rc1` and unaudited newer releases `>=1.5.3`).
+         * `"mintlayer-core v1.5.1 (RBB Lab Official)"`, `"1.5.0"`, `"v1.5.3"`) satisfies the
+         * ML-PoolOps audited stable Core range `>=1.5.0 <=1.5.3` (rejecting prereleases
+         * such as `-rc1` and unaudited newer releases `>=1.5.4`).
          * Returns `null` when no semver can be parsed.
          */
         fun isVersionAtLeast(

@@ -320,11 +320,29 @@ fun ExplorerEntityDetailSheet(
                 }
 
                 is ExplorerEntityResult.DexOrder -> {
+                    val orderStateLabel = when {
+                        entity.isConcluded -> "CONCLUDED"
+                        entity.isFrozen -> "FROZEN"
+                        entity.isFilledUnconcluded -> "FILLED (UNCONCLUDED)"
+                        else -> "ACTIVE"
+                    }
+                    val orderStateColor = when {
+                        entity.isConcluded -> TextSecondary
+                        entity.isFrozen -> FieryRed
+                        entity.isFilledUnconcluded -> WhaleGold
+                        else -> MintlayerGreen
+                    }
+                    val giveScaleUnknown = !entity.giveCurrencyLabel.equals("ML", ignoreCase = true) && entity.giveDecimals == null
+                    val askScaleUnknown = !entity.askCurrencyLabel.equals("ML", ignoreCase = true) && entity.askDecimals == null
                     EntityMetricBox {
                         EntityKv("PAIR", "${entity.giveCurrencyLabel} → ${entity.askCurrencyLabel}", MintlayerGreen)
+                        EntityKv("ORDER STATUS", orderStateLabel, orderStateColor)
                         EntityKv("REMAINING / INITIAL GIVE", "${entity.remainingGive} / ${entity.initiallyGiven}", TextPrimary)
                         EntityKv("REMAINING / INITIAL ASK", "${entity.remainingAsk} / ${entity.initiallyAsked}", NeonCyan)
-                        EntityKv("FILL PROGRESS / NONCE", "${String.format(Locale.US, "%.1f%%", entity.fillPercent)} filled • nonce ${entity.nextNonce}", WhaleGold)
+                        if (giveScaleUnknown || askScaleUnknown) {
+                            EntityKv("TOKEN PRECISION", "UNKNOWN (UNISSUED • RAW ATOMS)", WhaleGold)
+                        }
+                        EntityKv("FILL PROGRESS / NONCE", "${String.format(Locale.US, "%.1f%%", entity.fillPercent)} filled • nonce ${entity.nonceDisplay}", WhaleGold)
                     }
                     ExpandableRawMetadataDrawer(
                         label = "CONCLUDE KEY & ORDER METADATA",

@@ -75,7 +75,9 @@ fun NativeDexOrderBookSection(
 ) {
     val spacing = currentCardSpacing()
     val openOrders = remember(dexOrders) {
-        dexOrders.filter { !it.isRealHtlcContract && it.htlcState != "CONCLUDED / FILLED" }
+        dexOrders.filter {
+            !it.isRealHtlcContract && !it.htlcState.startsWith("CONCLUDED", ignoreCase = true)
+        }
     }
     val availablePairs = remember(openOrders) {
         val pairs = openOrders.map { order ->
@@ -210,7 +212,17 @@ fun NativeDexOrderBookSection(
                                 fontSize = 12.sp
                             )
                         }
-                        if (onFillOrder != null && order.orderIdBech32.startsWith("mordr1", ignoreCase = true)) {
+                        val isAskExplicitlyExhausted =
+                            (order.askBalanceAtoms != null && order.askBalanceAtoms <= java.math.BigInteger.ZERO) ||
+                            (order.initiallyAskedAmount > 0.0 && order.askAmount <= 0.0)
+                        val isGiveExplicitlyExhausted =
+                            order.initiallyGivenAmount > 0.0 && order.giveAmount <= 0.0
+                        val isFillableOrder = !isAskExplicitlyExhausted &&
+                            !isGiveExplicitlyExhausted &&
+                            !order.htlcState.startsWith("FROZEN", ignoreCase = true) &&
+                            !order.htlcState.startsWith("FILLED", ignoreCase = true) &&
+                            !order.htlcState.startsWith("CONCLUDED", ignoreCase = true)
+                        if (onFillOrder != null && isFillableOrder && order.orderIdBech32.startsWith("mordr1", ignoreCase = true)) {
                             Spacer(modifier = Modifier.width(8.dp))
                             Tactile3dButton(
                                 onClick = { onFillOrder(order) },

@@ -2154,7 +2154,7 @@ data class CoreDevelopmentItem(
 )
 
 data class CoreNodeReleaseInfo(
-    val latestReleaseTag: String = "v1.5.2",
+    val latestReleaseTag: String = "v1.5.3",
     val releaseTitle: String,
     val publishedDateLabel: String,
     val latestCommitHash: String,
@@ -2164,10 +2164,10 @@ data class CoreNodeReleaseInfo(
     val officialRoadmapUrl: String = "https://github.com/mintlayer",
     val lastSyncedTimestamp: Long = System.currentTimeMillis(),
     val isLiveSynced: Boolean = true,
-    val currentMilestoneTitle: String = "v1.5.2 RBB Lab Mainnet Consensus & Block #806,500 Upgrade",
+    val currentMilestoneTitle: String = "v1.5.3 RBB Lab Mainnet Consensus & Block #806,500 Upgrade",
     val milestoneProgressPercent: Int = 100,
     val milestoneStageIndex: Int = 3, // 0: CORE DEV, 1: QA AUDIT, 2: TESTNET RC, 3: MAINNET
-    val milestoneStageLabel: String = "STAGE 4/4 • CORE v1.5.2 MAINNET",
+    val milestoneStageLabel: String = "STAGE 4/4 • CORE v1.5.3 MAINNET",
     val mergedPrCount: Int = 24,
     val totalMilestonePrCount: Int = 24,
     val subsystemProgress: List<CoreSubsystemProgress> = emptyList(),

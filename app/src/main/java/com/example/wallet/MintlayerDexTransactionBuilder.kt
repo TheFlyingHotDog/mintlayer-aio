@@ -270,8 +270,22 @@ class MintlayerDexTransactionBuilder(
         } else {
             null
         }
-        if (liveJson?.optBoolean("is_frozen", false) == true) {
+        if (liveJson != null && MintlayerApiV2Client.isOrderConcluded(liveJson)) {
+            return@withContext Result.failure(IllegalStateException("This order is already concluded on-chain and cannot be filled."))
+        }
+        if (liveJson != null && MintlayerApiV2Client.isOrderFrozen(liveJson)) {
             return@withContext Result.failure(IllegalStateException("This order is frozen on-chain and cannot be filled."))
+        }
+        if (liveJson == null) {
+            if (order.htlcState.startsWith("CONCLUDED", ignoreCase = true)) {
+                return@withContext Result.failure(IllegalStateException("This order is already concluded on-chain and cannot be filled."))
+            }
+            if (order.htlcState.startsWith("FROZEN", ignoreCase = true)) {
+                return@withContext Result.failure(IllegalStateException("This order is frozen on-chain and cannot be filled."))
+            }
+            if (order.htlcState.startsWith("FILLED", ignoreCase = true)) {
+                return@withContext Result.failure(IllegalStateException("This order has no remaining unfilled balance."))
+            }
         }
         val inclusionHeight = resolveInclusionHeight(snapshot)
         val parsed = parseOrderStateFromJsonOrFallback(liveJson, order, inclusionHeight)
@@ -464,6 +478,9 @@ class MintlayerDexTransactionBuilder(
                 )
         } else {
             null
+        }
+        if (liveJson != null && MintlayerApiV2Client.isOrderConcluded(liveJson)) {
+            return@withContext Result.failure(IllegalStateException("This order has already been concluded on-chain."))
         }
         val inclusionHeight = resolveInclusionHeight(snapshot)
         val parsed = parseOwnOrderStateFromJsonOrFallback(liveJson, ownOrder, inclusionHeight)
@@ -904,16 +921,18 @@ class MintlayerDexTransactionBuilder(
             val giveTid = giveCurr?.optString("token_id", "")?.trim()?.takeIf { it.isNotEmpty() }
             val askTid = askCurr?.optString("token_id", "")?.trim()?.takeIf { it.isNotEmpty() }
             val giveDec = if (giveTid == null) {
-                11
+                MintlayerApiV2Client.parseExplicitOrderDecimalsOrNull(liveJson, "give_decimals") ?: 11
             } else {
-                giveCurr?.optInt("number_of_decimals", -1)?.takeIf { it in 0..18 }
+                MintlayerApiV2Client.parseExplicitOrderDecimalsOrNull(liveJson, "give_decimals")
+                    ?: giveCurr?.optInt("number_of_decimals", -1)?.takeIf { it in 0..18 }
                     ?: resolveTokenDecimalsOrNull(giveTid)
                     ?: fallback.giveTokenDecimals.coerceIn(0, 18)
             }
             val askDec = if (askTid == null) {
-                11
+                MintlayerApiV2Client.parseExplicitOrderDecimalsOrNull(liveJson, "ask_decimals") ?: 11
             } else {
-                askCurr?.optInt("number_of_decimals", -1)?.takeIf { it in 0..18 }
+                MintlayerApiV2Client.parseExplicitOrderDecimalsOrNull(liveJson, "ask_decimals")
+                    ?: askCurr?.optInt("number_of_decimals", -1)?.takeIf { it in 0..18 }
                     ?: resolveTokenDecimalsOrNull(askTid)
                     ?: fallback.askTokenDecimals.coerceIn(0, 18)
             }
@@ -995,16 +1014,18 @@ class MintlayerDexTransactionBuilder(
             val giveTid = giveCurr?.optString("token_id", "")?.trim()?.takeIf { it.isNotEmpty() } ?: ownOrder.giveTokenId
             val askTid = askCurr?.optString("token_id", "")?.trim()?.takeIf { it.isNotEmpty() } ?: ownOrder.askTokenId
             val giveDec = if (giveTid == null) {
-                11
+                MintlayerApiV2Client.parseExplicitOrderDecimalsOrNull(liveJson, "give_decimals") ?: 11
             } else {
-                giveCurr?.optInt("number_of_decimals", -1)?.takeIf { it in 0..18 }
+                MintlayerApiV2Client.parseExplicitOrderDecimalsOrNull(liveJson, "give_decimals")
+                    ?: giveCurr?.optInt("number_of_decimals", -1)?.takeIf { it in 0..18 }
                     ?: resolveTokenDecimalsOrNull(giveTid)
                     ?: ownOrder.giveDecimals.coerceIn(0, 18)
             }
             val askDec = if (askTid == null) {
-                11
+                MintlayerApiV2Client.parseExplicitOrderDecimalsOrNull(liveJson, "ask_decimals") ?: 11
             } else {
-                askCurr?.optInt("number_of_decimals", -1)?.takeIf { it in 0..18 }
+                MintlayerApiV2Client.parseExplicitOrderDecimalsOrNull(liveJson, "ask_decimals")
+                    ?: askCurr?.optInt("number_of_decimals", -1)?.takeIf { it in 0..18 }
                     ?: resolveTokenDecimalsOrNull(askTid)
                     ?: ownOrder.askDecimals.coerceIn(0, 18)
             }
