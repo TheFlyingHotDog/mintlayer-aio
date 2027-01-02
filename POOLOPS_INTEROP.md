@@ -1,6 +1,6 @@
 # Mintlayer AIO ↔ ML-PoolOps Interoperability Contract (`v1`)
 
-> **Purpose**: Define the versioned interoperability contract between **`ML-PoolOps`** (v1.7.14+ Windows desktop node & staking-pool operations console) and **`Mintlayer AIO`** (`com.aistudio.mlsurveillance.qwnxkr`, v2.2.12+ Android mobile app) so operators can monitor their Mintlayer Core nodes, staking pools, delegations, Core 1.5.x (v1.5.3 recommended) upgrade readiness, and cold-decommission workflows while away from home — while keeping Mintlayer AIO 100% self-sufficient for standalone users who do not run `ML-PoolOps`.
+> **Purpose**: Define the versioned interoperability contract between **`ML-PoolOps`** (v1.7.15+ Windows desktop node & staking-pool operations console) and **`Mintlayer AIO`** (`com.aistudio.mlsurveillance.qwnxkr`, v2.2.13+ Android mobile app) so operators can monitor their Mintlayer Core nodes, staking pools, delegations, Core 1.5.x (v1.5.3 recommended) upgrade readiness, and cold-decommission workflows while away from home — while keeping Mintlayer AIO 100% self-sufficient for standalone users who do not run `ML-PoolOps`.
 
 ---
 
